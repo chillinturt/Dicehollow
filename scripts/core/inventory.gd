@@ -153,7 +153,7 @@ static func display_name(entry: Dictionary) -> String:
 	if str(entry.get("base", "")) != "" and d.has("name_fmt"):
 		nm = (str(d.name_fmt) % str(base_def(entry).get("name", entry.base))) if "%s" in str(d.name_fmt) else str(d.name_fmt)
 	if str(entry.get("spell", "")) != "":
-		nm = "Scroll of %s" % str(Data.spell(str(entry.spell)).get("name", entry.spell))
+		nm = ("Scrivener's Scroll of %s" if str(entry.get("scriv", "")) != "" else "Scroll of %s") % str(Data.spell(str(entry.spell)).get("name", entry.spell))
 	if str(entry.get("dtype", "")) != "":
 		nm += " (%s)" % str(entry.dtype)
 	return nm
@@ -204,7 +204,7 @@ static func stackable(entry: Dictionary) -> bool:
 	return true
 
 static func _same_stack(a: Dictionary, b: Dictionary) -> bool:
-	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused"]:
+	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv"]:
 		if str(a.get(k, "")) != str(b.get(k, "")):
 			return false
 	return bool(a.get("eq", false)) == bool(b.get("eq", false)) and bool(a.get("alt", false)) == bool(b.get("alt", false)) \
@@ -244,7 +244,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 		return {}
 	var e := {"id": id, "qty": qty}
 	for k in extra:
-		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit"] and extra[k] != null and str(extra[k]) != "":
+		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv"] and extra[k] != null and str(extra[k]) != "":
 			e[k] = extra[k]
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
@@ -277,7 +277,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["base", "spell", "dtype", "charges", "stored"]:
+	for k in ["base", "spell", "dtype", "charges", "stored", "scriv"]:
 		if src.has(k):
 			extra[k] = src[k]
 	return add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
@@ -983,6 +983,8 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 				return "Unpack it first."
 			if str(e.get("infused", "")) == "replicate_magic_item":
 				return "A replicated item only exists while your infusion lasts: it can't be sold."
+			if str(e.get("scriv", "")) != "":
+				return "Nobody but its scribe can read a scrivener's scroll, and it fades at the next long rest: no shop will buy it."
 			var qty := clampi(int(op.get("qty", 1)), 1, int(e.get("qty", 1)))
 			var got := sell_total(e, shop, qty)
 			take(h, str(e.uid), qty)
@@ -1613,7 +1615,8 @@ static func copy_spell(sheet: Dictionary, h: Dictionary, e: Dictionary, arcana: 
 	var r: Dictionary = Dice.roll_d20(0)
 	var total := int(r.roll) + arcana
 	var dc := 10 + lv
-	var head := "%d hours and %s of inks later" % [2 * lv, fmt_cp(5000 * lv)]
+	# The Wizardly Quill (Order of Scribes) copies in 2 minutes per spell level instead of 2 hours.
+	var head := ("%d minutes with the Wizardly Quill and %s of inks later" if Crafting.has_wizardly_quill(sheet) else "%d hours and %s of inks later") % [2 * lv, fmt_cp(5000 * lv)]
 	if total < dc:
 		return {"ok": false, "text": "%s, the copy of %s won't hold (Arcana %d vs DC %d): the scroll is spent." % [head, str(sp.get("name", sid)), total, dc]}
 	if not sheet.has("spellbook"):
@@ -1963,7 +1966,7 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 			if not a.is_empty():
 				out.append(a)
 		elif d.has("scroll") and str(e.get("spell", "")) != "":
-			var a := _cast_action(eng, c, e, str(e.spell), int(d.scroll.level), d.scroll)
+			var a := _cast_action(eng, c, e, str(e.spell), int(d.scroll.level), _scriv_info(eng, c) if str(e.get("scriv", "")) != "" else d.scroll)
 			if not a.is_empty():
 				out.append(a)
 		elif fx.has("pearl") and active(e):
@@ -2081,8 +2084,16 @@ static func _cast_action(eng: CombatEngine, c: Dictionary, e: Dictionary, sid: S
 	if d.has("scroll"):
 		slots = [level]
 		a.name = "%s (scroll)" % str(sp.name)
+		if str(e.get("scriv", "")) != "":
+			# Master Scrivener (Tasha's): only its scribe can read it; the spell counts as one level higher.
+			a.name = "%s (scrivener's scroll, level %d)" % [str(sp.name), level]
+			if str(e.scriv) != str(c.id):
+				a.enabled = false
+				a.reason = "Unintelligible to anyone but its scribe"
+				a.slots = slots
+				return a
 		# 2014 rules: the spell must be on one of your classes' spell lists.
-		if not _on_class_list(c, sp):
+		elif not _on_class_list(c, sp):
 			a.enabled = false
 			a.reason = "Not on your class's spell list"
 			a.slots = slots
@@ -2122,6 +2133,9 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 	if d.has("scroll"):
 		var lv := int(d.scroll.level)
 		take(c, str(e.uid), 1)
+		if str(e.get("scriv", "")) != "":
+			eng.log_line("%s reads a scrivener's scroll; the spell vanishes from it." % eng.nm(c))
+			return true
 		if lv > int(_max_castable(c)):
 			var ab := _casting_ability(c)
 			var r: Dictionary = Dice.roll_d20(0, c.get("tags", {}).has("halfling_lucky"))
@@ -2633,3 +2647,8 @@ static func receive_loot(eng: CombatEngine, c: Dictionary, loot: Dictionary) -> 
 			var qn := int(g.get("qty", 1))
 			bits.append(("[color=%s]%s[/color]" % [rarity_color(got), nm]) if is_magic(def(got)) else (("%d× %s" % [qn, nm]) if qn > 1 else nm))
 	return ", ".join(bits)
+
+## A scrivener's scroll is cast with its scribe's own wizard save DC and spell attack.
+static func _scriv_info(eng: CombatEngine, c: Dictionary) -> Dictionary:
+	var w: Dictionary = eng.caster_entry(c, "wizard") if not c.get("casting", []).is_empty() else {}
+	return {"dc": int(w.get("dc", 13)), "attack": int(w.get("attack", 5))}

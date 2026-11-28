@@ -29,6 +29,8 @@ func _ready() -> void:
 	_crafting_core()
 	_session()
 	_fabricate()
+	_scrolls()
+	_restcasting()
 	print("CRAFTING DONE passed=%d failed=%d" % [passes, fails])
 	get_tree().quit(1 if fails > 0 else 0)
 
@@ -282,3 +284,160 @@ func _fabricate() -> void:
 	Session.request({"type": "craft", "cid": str(rogue.id), "op": "fabricate", "id": "rope_hempen"})
 	check(Inventory.count(rogue, "rope_hempen") == r_ropes, "a rogue without Fabricate can't")
 	Session.request({"type": "dm_fabricate_free", "on": false})
+
+func _scrolls() -> void:
+	print("== spell scrolls")
+	check(Crafting.scribe_cost(1, false) == 2500 and Crafting.scribe_halves(1, false) == 2, "a 1st-level scroll: 25 gp and a day (Xanathar's)")
+	check(Crafting.scribe_cost(3, false) == 50000 and Crafting.scribe_halves(3, false) == 10, "a 3rd-level scroll: 500 gp and a workweek")
+	check(Crafting.scribe_cost(1, true) == 1250 and Crafting.scribe_halves(1, true) == 1, "Master Scrivener: half the gold and half a day")
+	check(Crafting.scribe_cost(3, true) == 25000 and Crafting.scribe_halves(3, true) == 5, "Master Scrivener: a 3rd-level scroll for 250 gp in 2½ days")
+	check(Crafting.fmt_halves(1) == "½ day" and Crafting.fmt_halves(2) == "1 day" and Crafting.fmt_halves(5) == "2½ days", "half days read nicely")
+	# A 10th-level Order of Scribes wizard.
+	var ch := Rules.new_character()
+	ch.name = "Scrivener Test"
+	ch.id = "craft_test_scribe"
+	ch.background = "sage"   # Arcana and History
+	ch.classes = [{"id": "wizard", "level": 10, "subclass": "scribes"}]
+	ch.spellbook = ["magic_missile", "shield", "scorching_ray", "misty_step", "mage_armor", "fireball"]
+	ch.spells = {"wizard": ["magic_missile", "shield", "scorching_ray", "misty_step"]}
+	var cid := Session.add_character(ch, 1, Vector2i(7, 3))
+	var c: Dictionary = Session.engine.C(cid)
+	var sh: Dictionary = Session.sheets[cid]
+	check(Crafting.is_master_scrivener(sh) and Crafting.has_wizardly_quill(sh), "Order of Scribes 10th level: Wizardly Quill and Master Scrivener")
+	check("arcana" in Rules.derive(sh).skill_prof, "a sage is proficient in Arcana")
+	c.coins = {"pp": 0, "gp": 100, "ep": 0, "sp": 0, "cp": 0}
+	Session.request({"type": "craft", "cid": cid, "op": "scribe", "spell": "fireball"})
+	check(Crafting.projects(sh).is_empty(), "a spell in the book but not prepared: no scroll")
+	Session.request({"type": "craft", "cid": cid, "op": "scribe", "spell": "magic_missile"})
+	var projs := Crafting.projects(sh)
+	check(projs.size() == 1 and Crafting.is_scroll(projs[0]) and int(projs[0].need) == 1, "scribing Magic Missile: half a day of work")
+	check(Inventory.wealth_cp(c.coins) == 10000 - 1250, "12 gp 5 sp of inks and parchment (half of 25 gp)")
+	Session.request({"type": "dm_downtime", "cids": [cid], "days": 1})
+	var before := Inventory.list(c).filter(func(e): return str(e.get("spell", "")) == "magic_missile").size()
+	Session.request({"type": "craft", "cid": cid, "op": "work", "pid": str(projs[0].pid), "days": 1})
+	var scrolls := Inventory.list(c).filter(func(e): return str(e.get("spell", "")) == "magic_missile" and str(e.id) == "spell_scroll_1")
+	check(Crafting.projects(sh).is_empty() and scrolls.size() == before + 1, "done: a scroll of Magic Missile in the pack")
+	check(Crafting.half_days(sh) == 1 and Crafting.downtime(sh) == 0, "half a day of downtime is left over")
+	Session.request({"type": "craft", "cid": cid, "op": "scribe", "spell": "shield"})
+	var p2: Dictionary = Crafting.projects(sh)[0]
+	Session.request({"type": "craft", "cid": cid, "op": "work", "pid": str(p2.pid), "days": 1})
+	check(Crafting.projects(sh).is_empty() and Crafting.half_days(sh) == 0, "the half day writes a scroll of Shield")
+	# 75 gp left: not enough for a 2nd-level scroll (125 gp with the quill).
+	Session.request({"type": "craft", "cid": cid, "op": "scribe", "spell": "scorching_ray"})
+	check(Crafting.projects(sh).is_empty() and Inventory.wealth_cp(c.coins) == 7500, "can't afford Scorching Ray's 125 gp")
+	c.coins.gp = 200
+	Session.request({"type": "craft", "cid": cid, "op": "scribe", "spell": "scorching_ray"})
+	var p3: Dictionary = Crafting.projects(sh)[0] if not Crafting.projects(sh).is_empty() else {}
+	check(int(p3.get("need", 0)) == 3 and int(p3.get("paid", 0)) == 12500, "Scorching Ray: 1½ days and 125 gp")
+	Session.request({"type": "craft", "cid": cid, "op": "abandon", "pid": str(p3.get("pid", ""))})
+	# A plain wizard: full price and time.
+	var ch2 := Rules.new_character()
+	ch2.name = "Plain Wizard"
+	ch2.id = "craft_test_plainwiz"
+	ch2.background = "sage"
+	ch2.classes = [{"id": "wizard", "level": 5, "subclass": "evocation"}]
+	ch2.spellbook = ["magic_missile", "shield"]
+	ch2.spells = {"wizard": ["magic_missile"]}
+	var cid2 := Session.add_character(ch2, 1, Vector2i(8, 3))
+	var c2: Dictionary = Session.engine.C(cid2)
+	c2.coins = {"pp": 0, "gp": 100, "ep": 0, "sp": 0, "cp": 0}
+	Session.request({"type": "craft", "cid": cid2, "op": "scribe", "spell": "magic_missile"})
+	var pp := Crafting.projects(Session.sheets[cid2])
+	check(pp.size() == 1 and int(pp[0].need) == 2 and Inventory.wealth_cp(c2.coins) == 7500, "an evoker pays 25 gp and needs a whole day")
+	# No Arcana: no scrolls.
+	var ch3 := Rules.new_character()
+	ch3.name = "Unlearned Cleric"
+	ch3.id = "craft_test_cleric_noarc"
+	ch3.background = "soldier"
+	ch3.classes = [{"id": "cleric", "level": 3, "subclass": "life"}]
+	ch3.skills = ["insight", "medicine"]
+	var cid3 := Session.add_character(ch3, 1, Vector2i(9, 3))
+	var c3: Dictionary = Session.engine.C(cid3)
+	c3.coins = {"pp": 0, "gp": 100, "ep": 0, "sp": 0, "cp": 0}
+	var known: Array = Crafting.scribable(c3)
+	if not known.is_empty() and not "arcana" in Rules.derive(Session.sheets[cid3]).skill_prof:
+		Session.request({"type": "craft", "cid": cid3, "op": "scribe", "spell": str(known[0])})
+		check(Crafting.projects(Session.sheets[cid3]).is_empty(), "without proficiency in Arcana: no scroll")
+	# Master Scrivener.
+	print("== master scrivener")
+	check(not c.get("scriv_ready", false), "no scrivener's scroll before the first long rest")
+	Session.request({"type": "craft", "cid": cid, "op": "scrivener", "spell": "scorching_ray"})
+	check(Inventory.list(c).filter(func(e): return str(e.get("scriv", "")) != "").is_empty(), "refused before a long rest")
+	Session.request({"type": "dm_long_rest"})
+	check(c.get("scriv_ready", false), "after a long rest the wizard can write one")
+	check(not "misty_step" in Crafting.scrivener_spells(sh) and "scorching_ray" in Crafting.scrivener_spells(sh) and not "fireball" in Crafting.scrivener_spells(sh), "1st or 2nd level, casting time 1 action, from the book")
+	Session.request({"type": "craft", "cid": cid, "op": "scrivener", "spell": "misty_step"})
+	check(Inventory.list(c).filter(func(e): return str(e.get("scriv", "")) != "").is_empty(), "Misty Step (a bonus action) can't go on one")
+	Session.request({"type": "craft", "cid": cid, "op": "scrivener", "spell": "scorching_ray"})
+	var sv := Inventory.list(c).filter(func(e): return str(e.get("scriv", "")) == cid)
+	check(sv.size() == 1 and str(sv[0].id) == "spell_scroll_3" and str(sv[0].spell) == "scorching_ray", "a scrivener's scroll of Scorching Ray, one level higher (3rd)")
+	check(Inventory.display_name(sv[0]) == "Scrivener's Scroll of Scorching Ray", "named as a scrivener's scroll")
+	Session.request({"type": "craft", "cid": cid, "op": "scrivener", "spell": "magic_missile"})
+	check(Inventory.list(c).filter(func(e): return str(e.get("scriv", "")) != "").size() == 1, "only one per long rest")
+	var acts := Inventory.actions(Session.engine, c).filter(func(a): return str(a.get("item_uid", "")) == str(sv[0].uid))
+	check(acts.size() == 1 and acts[0].enabled and acts[0].slots == [3], "its scribe can cast it at 3rd level")
+	var w: Dictionary = Session.engine.caster_entry(c, "wizard")
+	check(int(acts[0].dc) == int(w.dc), "with the wizard's own save DC")
+	# Hand it to the evoker: unintelligible.
+	var moved := Inventory.take(c, str(sv[0].uid), 1)
+	var e2 := Inventory.add_entry(c2, moved)
+	check(str(e2.get("scriv", "")) == cid, "it stays a scrivener's scroll when handed over")
+	var acts2 := Inventory.actions(Session.engine, c2).filter(func(a): return str(a.get("item_uid", "")) == str(e2.uid))
+	check(acts2.size() == 1 and not acts2[0].enabled, "nobody else can read it")
+	check(Inventory.apply_op(c2, {"op": "sell", "uid": str(e2.uid), "qty": 1}, {"shop": {"kind": "magic", "buyback": 50}}) != "", "no shop buys it")
+	Session.request({"type": "dm_long_rest"})
+	check(Inventory.list(c2).filter(func(e): return str(e.get("scriv", "")) != "").is_empty(), "the next long rest fades it, wherever it is")
+	check(c.get("scriv_ready", false), "and the wizard can write a new one")
+
+func _restcasting() -> void:
+	print("== restcasting")
+	var ch := Rules.new_character()
+	ch.name = "Restcasting Cleric"
+	ch.id = "craft_test_restcaster"
+	ch.classes = [{"id": "cleric", "level": 3, "subclass": "life"}]
+	ch.spells = {"cleric": ["aid", "bless", "cure_wounds"]}
+	var cid := Session.add_character(ch, 1, Vector2i(10, 3))
+	var c: Dictionary = Session.engine.C(cid)
+	var eng: CombatEngine = Session.engine
+	check(eng.knows_spell(c, "aid"), "the cleric has Aid prepared")
+	var base_max := int(c.max_hp)
+	# Without restcasting: Aid cast before the rest is gone after it.
+	eng.execute(cid, "sp:aid", {"targets": [cid], "slot": 2})
+	check(int(c.get("aid_bonus", 0)) > 0 and int(c.slots_used[1]) == 1, "Aid cast before resting")
+	Session.request({"type": "dm_long_rest"})
+	check(int(c.get("aid_bonus", 0)) == 0 and int(c.max_hp) == base_max, "a plain long rest ends it")
+	# With restcasting.
+	Session.request({"type": "dm_long_rest", "window": true})
+	check(str(eng.resting().get("kind", "")) == "long", "the DM starts a long rest with a casting window")
+	eng.execute(cid, "sp:aid", {"targets": [cid], "slot": 2})
+	check(int(c.get("aid_bonus", 0)) > 0 and int(c.slots_used[1]) == 1, "Aid cast at the end of the rest")
+	check(int(eng.resting().get("cast_s", 0)) == 6, "an action of casting counted (6 seconds)")
+	Session.request({"type": "dm_long_rest", "window": true})
+	check(int(eng.resting().get("cast_s", 0)) == 6, "a second rest can't start over the first")
+	Session.request({"type": "dm_finish_rest"})
+	check(eng.resting().is_empty(), "the DM finishes the rest")
+	check(int(c.slots_used[1]) == 0, "the slot comes back")
+	check(int(c.get("aid_bonus", 0)) > 0 and int(c.max_hp) > base_max and int(c.hp) == int(eng.eff_max_hp(c)), "Aid lasts, and its extra hit points are healed")
+	# An hour of casting spoils the rest.
+	Session.request({"type": "dm_long_rest", "window": true})
+	Session.state.resting.cast_s = 3595
+	var used := int(c.slots_used[0])
+	eng.execute(cid, "sp:bless", {"targets": [cid], "slot": 1})
+	check(int(c.slots_used[0]) == used, "a spell that would make an hour of casting isn't cast")
+	Session.request({"type": "dm_interrupt_rest"})
+	check(eng.resting().is_empty(), "the DM can interrupt a rest")
+	# A fight breaks a short rest, not a long one.
+	Session.request({"type": "dm_short_rest", "window": true})
+	var gob := Session.add_monster("goblin", Vector2i(15, 9))
+	Session.request({"type": "dm_start_combat"})
+	check(eng.resting().is_empty(), "a fight breaks a short rest")
+	Session.request({"type": "dm_end_combat"})
+	Session.request({"type": "dm_long_rest", "window": true})
+	Session.request({"type": "dm_start_combat"})
+	check(not eng.resting().is_empty(), "a long rest survives a short fight")
+	Session.request({"type": "dm_finish_rest"})
+	check(not eng.resting().is_empty(), "but can't be finished mid-fight")
+	Session.request({"type": "dm_end_combat"})
+	Session.request({"type": "dm_remove", "cid": gob})
+	Session.request({"type": "dm_finish_rest"})
+	check(eng.resting().is_empty(), "finished after the fight")

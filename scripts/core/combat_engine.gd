@@ -38,6 +38,11 @@ func new_turn(c: Dictionary) -> Dictionary:
 func start_combat() -> void:
 	if s.in_combat:
 		return
+	# A fight breaks a short rest (only light activity). A long rest survives less than an hour of fighting
+	# (PHB p.186), so its window stays open for the DM to finish afterwards.
+	if str(resting().get("kind", "")) == "short":
+		s.resting = {}
+		log_line("[color=#ff9c8f]The fight interrupts the short rest: no benefit from it.[/color]")
 	# Arcane Recovery has to be used right after the short rest, not in the middle of a fight.
 	# The same goes for spending hit dice.
 	for c in all_combatants():
@@ -1893,6 +1898,9 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 	elif spell_block_reason(c, cost, lv) != "":
 		a.enabled = false
 		a.reason = spell_block_reason(c, cost, lv)
+	elif restcast_block(sp) != "":
+		a.enabled = false
+		a.reason = restcast_block(sp)
 	# Feeblemind: no spells at all. Silence: no spells with a verbal component.
 	if mod_any(c, "no_spells"):
 		a.enabled = false
@@ -3190,9 +3198,13 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		log_line("[color=#888]%s has no %s left for %s.[/color]" % [c.name, cost, sp.name])
 		return false
 	var block := spell_block_reason(c, cost, int(a.level))
+	if block == "":
+		block = restcast_block(sp)
 	if block != "":
 		log_line("[color=#888]%s can't cast %s: %s.[/color]" % [c.name, sp.name, block])
 		return false
+	if not resting().is_empty() and not s.in_combat:
+		s.resting.cast_s = int(s.resting.get("cast_s", 0)) + cast_seconds(sp)
 	if meta != "":
 		spend_res(c, "sorcery_points", mm_cost)
 		log_line("%s uses %s Spell (%d SP)." % [nm(c), meta.capitalize(), mm_cost])
@@ -5362,7 +5374,51 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 
 # ================================================================ rests & DM tools
 
+# ---------------------------------------------------------------- rests and restcasting
+# A rest runs in two steps so casters can "restcast" (PHB p.186, 2014 rules): begin_*_rest lets the hours
+# pass (shorter spells and effects run out), then, while s.resting is open, the party may cast spells; the rest
+# ends with finish_rest, which recovers slots, hit points and features. A spell cast in that last stretch
+# lasts from then on, and the slot it used comes back: Aid's extra hit points are healed too, an 8-hour Mage
+# Armor is up on waking. A long rest is interrupted by at least 1 hour of casting (or walking, fighting...),
+# so all casting in the window must total less than an hour; a short rest is only an hour long, so the same
+# cap applies. A fight breaks a short rest; a long rest survives less than an hour of it (see start_combat).
+# short_rest() / long_rest() do both steps at once.
+
+const REST_CAST_CAP := 3600   # seconds of casting that interrupt the rest
+## Casting times the data only gives as "minute" or "hour", in seconds, where it isn't 1 minute / 1 hour.
+const CAST_SECONDS := {"find_steed": 600, "find_greater_steed": 600, "fabricate": 600, "prayer_of_healing": 600,
+	"heroes_feast": 600, "mordenkainens_private_sanctum": 600, "forbiddance": 600, "guards_and_wards": 600,
+	"contingency": 600, "planar_ally": 600, "awaken": 28800, "hallow": 86400, "simulacrum": 43200}
+
+## The rest in progress ({} when none): {"kind": "short" | "long", "cast_s": seconds cast so far, "who": ids
+## that will benefit}.
+func resting() -> Dictionary:
+	var r = s.get("resting", {})
+	return r if r is Dictionary else {}
+
+static func cast_seconds(sp: Dictionary) -> int:
+	if CAST_SECONDS.has(str(sp.get("id", ""))):
+		return int(CAST_SECONDS[str(sp.id)])
+	match str(sp.get("casting_time", "action")):
+		"minute": return 60
+		"hour": return 3600
+	return 6
+
+## Why casting `sp` now would spoil the rest in progress ("" if it's fine, or no rest is on).
+func restcast_block(sp: Dictionary) -> String:
+	var r := resting()
+	if r.is_empty() or s.in_combat:
+		return ""
+	if int(r.get("cast_s", 0)) + cast_seconds(sp) >= REST_CAST_CAP:
+		return "An hour of casting would interrupt the rest"
+	return ""
+
 func short_rest() -> void:
+	begin_short_rest()
+	finish_rest()
+
+## The hour of a short rest passes. Casters may cast until the DM finishes it (finish_rest).
+func begin_short_rest() -> void:
 	if s.in_combat:
 		end_combat()
 	_end_all_ropes()
@@ -5376,8 +5432,17 @@ func short_rest() -> void:
 	for c in all_combatants():
 		remove_effects_where(c, func(e): return int(e.get("rounds", 0)) <= 600 or e.get("cond", "") == "prone")
 	s.zones = s.zones.filter(func(z): return int(z.get("rounds", 0)) <= 0 or int(z.get("rounds", 0)) > 600)
+	var who: Array = []
 	for c in all_combatants():
-		if not alive(c):
+		if alive(c):
+			who.append(c.id)
+	s.clock = int(s.get("clock", 0)) + 600  # an hour
+	s.resting = {"kind": "short", "cast_s": 0, "who": who}
+	log_line("[color=#8fd0ff]The party settles down for a short rest.[/color]")
+
+func _finish_short_rest(who: Array) -> void:
+	for c in all_combatants():
+		if not alive(c) or not c.id in who:
 			continue
 		for k in c.resources:
 			if c.resources[k].reset == "short":
@@ -5400,10 +5465,30 @@ func short_rest() -> void:
 		if c.features.has("arcane_recovery") and res_left(c, "arcane_recovery") > 0:
 			c.arcane_budget = ceili(c.class_levels.get("wizard", 1) / 2.0)
 			log_line("%s can use Arcane Recovery to regain up to %d levels of spell slots." % [nm(c), c.arcane_budget])
-	s.clock = int(s.get("clock", 0)) + 600  # an hour
 	log_line("[color=#8fd0ff]The party takes a short rest.[/color]")
 	# Attunement changes queued for a rest (Inventory).
 	Inventory.rest_attunements(self)
+
+## End the rest in progress: the party recovers. Returns false when no rest is on.
+func finish_rest() -> bool:
+	var r := resting()
+	if r.is_empty():
+		return false
+	s.resting = {}
+	if str(r.get("kind", "")) == "short":
+		_finish_short_rest(r.get("who", []))
+	else:
+		_finish_long_rest(r.get("who", []))
+	return true
+
+## The DM calls off the rest in progress (an ambush, an hour of travel...): the hours spent are gone, nobody
+## recovers anything.
+func interrupt_rest() -> bool:
+	if resting().is_empty():
+		return false
+	s.resting = {}
+	log_line("[color=#ff9c8f]The rest is interrupted: no benefit from it.[/color]")
+	return true
 
 ## Hit dice still unspent, by die size ("10": count).
 func hit_dice_left(c: Dictionary) -> Dictionary:
@@ -5472,7 +5557,16 @@ func _rest_time_passes(c: Dictionary, rounds: int) -> void:
 	c.form = {}
 
 func long_rest() -> void:
+	begin_long_rest()
+	finish_rest()
+
+## The eight hours of a long rest pass: spells and effects of 8 hours or less run out. Casters may cast until
+## the DM finishes it (finish_rest).
+func begin_long_rest() -> void:
+	if s.in_combat:
+		end_combat()
 	_end_all_ropes()
+	var who: Array = []
 	for c in all_combatants():
 		if c.death.dead or c.dead:
 			continue
@@ -5488,15 +5582,29 @@ func long_rest() -> void:
 			else:
 				log_line("[color=#ff9c8f]%s is dying at 0 HP and gets no benefit from the long rest.[/color]" % nm(c))
 			continue
+		who.append(c.id)
 		# Aid's 8-hour max HP boost is gone after a long rest.
 		c.max_hp = int(c.max_hp) - int(c.get("aid_bonus", 0))
 		c.aid_bonus = 0
+		c.temp_hp = 0
+		c.effects = c.effects.filter(func(e): return int(e.get("rounds", 0)) > 4800 and e.get("cond", "") != "prone")
+		c.conc = {}
+		c.form = {}
+		c.ward = 0
+	s.zones = []
+	s.clock = int(s.get("clock", 0)) + 4800  # eight hours
+	s.resting = {"kind": "long", "cast_s": 0, "who": who}
+	log_line("[color=#8fd0ff]The party settles in for a long rest.[/color]")
+
+func _finish_long_rest(who: Array) -> void:
+	for c in all_combatants():
+		if c.death.dead or c.dead or not c.id in who or int(c.hp) <= 0:
+			continue
 		# Harm's cut to the hit point maximum lasts until a long rest.
 		c.max_hp = int(c.max_hp) + int(c.get("max_hp_cut", 0))
 		c.max_hp_cut = 0
 		c.rr_uses = 0
 		_frenzy_check(c)
-		c.temp_hp = 0
 		# Regain spent hit dice up to half the character's total (at least one), largest dice first.
 		if c.get("hd_used", null) is Dictionary and c.has("hd_max"):
 			var total_hd = 0
@@ -5517,21 +5625,19 @@ func long_rest() -> void:
 		c.pact_used = 0
 		# Dawn: wands regain charges, a pearl of power can be used again (Inventory).
 		Inventory.dawn(c)
-		c.effects = c.effects.filter(func(e): return int(e.get("rounds", 0)) > 4800 and e.get("cond", "") != "prone")
 		# A long rest (with food and drink) removes one level of exhaustion.
 		if remove_exhaustion_level(c):
 			log_line("%s shakes off a level of exhaustion (%d left)." % [nm(c), exhaustion(c)])
+		# Full hit points, counting an Aid cast during the rest.
 		c.hp = eff_max_hp(c)
-		c.conc = {}
-		c.form = {}
-		c.ward = 0
+		# An Arcane Ward made while resting stays up, and can be made again.
 		c.ward_made = false
 		c.legendary_res = 3 if c.tags.has("legendary_resistance") else 0
 		c.erase("arcane_budget")
 		c.erase("hd_window")
-	s.zones = []
-	s.clock = int(s.get("clock", 0)) + 4800  # eight hours
 	log_line("[color=#8fd0ff]The party takes a long rest and recovers fully.[/color]")
+	# Master Scrivener: last rest's scrolls fade, a new one can be written (Crafting).
+	Crafting.scrivener_rest(self, who)
 	# Attunement changes queued for a rest (Inventory).
 	Inventory.rest_attunements(self)
 

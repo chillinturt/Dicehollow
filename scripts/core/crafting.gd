@@ -22,6 +22,10 @@ extends RefCounted
 ## can work on one project, each spending their own days. A character may maintain a modest lifestyle while
 ## crafting without paying for it, so downtime days cost nothing else. The DM grants downtime days (the sheet's
 ## `downtime`); projects are kept on the sheet as `crafting`.
+##
+## Spell scrolls (Xanathar's p.133): a caster proficient in Arcana scribes a spell they have prepared, for the
+## table's gold and days; an Order of Scribes wizard of 10th level halves both and gets a free Master Scrivener
+## scroll after each long rest (see the spell scrolls section).
 
 const CP_PER_DAY := 500         # 5 gp of progress per day of work
 const MAX_PROJECTS := 6
@@ -383,6 +387,27 @@ static func project(sh: Dictionary, pid: String) -> Dictionary:
 static func downtime(sh: Dictionary) -> int:
 	return int(sh.get("downtime", 0))
 
+## Downtime in half days: whole days plus the half day an Order of Scribes wizard can have left after a quick
+## scroll (`dt_half`). Only scroll scribing spends half days.
+static func half_days(sh: Dictionary) -> int:
+	return downtime(sh) * 2 + clampi(int(sh.get("dt_half", 0)), 0, 1)
+
+static func set_half_days(sh: Dictionary, n: int) -> void:
+	n = maxi(0, n)
+	sh.downtime = n / 2
+	if n % 2 == 1:
+		sh.dt_half = 1
+	else:
+		sh.erase("dt_half")
+
+## "3 days", "½ day", "1½ days".
+static func fmt_halves(n: int) -> String:
+	var whole := n / 2
+	var half := n % 2 == 1
+	if whole == 0 and half:
+		return "½ day"
+	return "%d%s day%s" % [whole, "½" if half else "", "" if whole == 1 and not half else "s"]
+
 ## Why `h` (the one holding the coins and gear) with tool proficiencies `profs` can't start making `qty` lots of
 ## `id` ("" if it can).
 static func start_problem(sh: Dictionary, h: Dictionary, profs: Array, id: String, qty: int) -> String:
@@ -419,16 +444,24 @@ static func start(sh: Dictionary, h: Dictionary, id: String, qty: int) -> Dictio
 	sh.crafting.append(p)
 	return p
 
-## Days of work the project still needs.
+## Days of work the project still needs (a scroll's half day counts as a day here; see halves_left).
 static func days_left(p: Dictionary) -> int:
+	if is_scroll(p):
+		return int(ceil(halves_left(p) / 2.0))
 	return maxi(0, int(ceil((int(p.need) - int(p.done)) / float(CP_PER_DAY))))
 
-## Why a worker (their sheet `wsh`, proficiencies `profs`, gear `wh`) can't spend `days` on project `p`.
+## Why a worker (their sheet `wsh`, proficiencies `profs`, gear `wh`) can't spend `days` on project `p`. A spell
+## scroll has no tool; the caller checks that the worker is its scribe and still has the spell prepared.
 static func work_problem(wsh: Dictionary, wh: Dictionary, profs: Array, p: Dictionary, days: int) -> String:
 	if p.is_empty():
 		return "That project is gone."
 	if days < 1:
 		return "Spend at least one day."
+	if is_scroll(p):
+		var want := mini(days * 2, halves_left(p))
+		if half_days(wsh) < want:
+			return "Only %s of downtime left (the DM grants downtime)." % fmt_halves(half_days(wsh))
+		return ""
 	if downtime(wsh) < days:
 		return "Only %d day%s of downtime left (the DM grants downtime)." % [downtime(wsh), "" if downtime(wsh) == 1 else "s"]
 	if not str(p.tool) in profs:
@@ -437,8 +470,14 @@ static func work_problem(wsh: Dictionary, wh: Dictionary, profs: Array, p: Dicti
 		return "You need %s with you." % tool_name(str(p.tool))
 	return ""
 
-## Spend `days` of the worker's downtime on project `p` (no more than it needs). Returns the days used.
+## Spend `days` of the worker's downtime on project `p` (no more than it needs). Returns the days used (half
+## days for a spell scroll).
 static func work(wsh: Dictionary, p: Dictionary, days: int) -> int:
+	if is_scroll(p):
+		var h := mini(days * 2, halves_left(p))
+		set_half_days(wsh, half_days(wsh) - h)
+		p.done = int(p.done) + h
+		return h
 	var used := mini(days, days_left(p))
 	wsh.downtime = downtime(wsh) - used
 	p.done = mini(int(p.need), int(p.done) + used * CP_PER_DAY)
@@ -452,6 +491,10 @@ static func complete(sh: Dictionary, h: Dictionary, pid: String) -> String:
 	var p := project(sh, pid)
 	if p.is_empty() or not finished(p):
 		return ""
+	if is_scroll(p):
+		var se := Inventory.add(h, str(p.id), 1, {"spell": str(p.spell)})
+		sh.crafting.erase(p)
+		return Inventory.display_name(se)
 	var d := Data.item(str(p.id))
 	var pieces := int(p.qty) * maxi(1, Inventory.bundle_of(d))
 	Inventory.add(h, str(p.id), pieces)
@@ -471,6 +514,8 @@ static func abandon(sh: Dictionary, h: Dictionary, pid: String) -> int:
 
 ## "Longsword: 6 of 15 gp done (2 days left)".
 static func describe(p: Dictionary) -> String:
+	if is_scroll(p):
+		return "%s: %s of %s done (%s left)" % [scroll_name(p), fmt_halves(int(p.done)), fmt_halves(int(p.need)), fmt_halves(halves_left(p))]
 	var d := Data.item(str(p.id))
 	var pieces := int(p.qty) * maxi(1, Inventory.bundle_of(d))
 	return "%s%s: %s of %s done (%d day%s left)" % [("%d× " % pieces) if pieces > 1 else "", str(d.get("name", p.id)),
@@ -542,3 +587,140 @@ static func fabricate(c: Dictionary, id: String, free: bool) -> String:
 	var pieces := maxi(1, Inventory.bundle_of(d))
 	Inventory.add(c, id, pieces)
 	return ("%d× %s" % [pieces, d.name]) if pieces > 1 else str(d.name)
+
+# ================================================================ spell scrolls
+
+## Scribing a spell scroll (Xanathar's Guide to Everything p.133, the 2014-era rule the DMG's spell scroll
+## points to): proficiency in Arcana, the spell prepared (or known) on every day of the work, and the time and
+## gold below, by spell level. Cantrips and 1st-level spells take a day; a workweek is 5 days. The gold pays
+## for the inks and parchment up front, like crafting's materials. Only the scribe works on it.
+## Order of Scribes (Tasha's, Master Scrivener, 10th level): the gold and time are halved with the Wizardly
+## Quill, which the wizard can conjure at will, so always. Time is kept in half days for that reason.
+const SCRIBE_DAYS := [1, 1, 3, 5, 10, 20, 40, 80, 160, 240]
+const SCRIBE_GP := [15, 25, 250, 500, 2500, 5000, 15000, 25000, 50000, 250000]
+
+static func is_scroll(p: Dictionary) -> bool:
+	return str(p.get("kind", "")) == "scroll"
+
+## Half days of work a scroll project still needs.
+static func halves_left(p: Dictionary) -> int:
+	return maxi(0, int(p.need) - int(p.done))
+
+static func scroll_name(p: Dictionary) -> String:
+	return "Scroll of %s" % str(Data.spell(str(p.get("spell", ""))).get("name", Data.pretty(str(p.get("spell", "")))))
+
+## The scribes' discount: an Order of Scribes wizard of 10th level or more (Master Scrivener).
+static func is_master_scrivener(sh: Dictionary) -> bool:
+	for c in sh.get("classes", []):
+		if str(c.get("id", "")) == "wizard" and str(c.get("subclass", "")) == "scribes" and int(c.get("level", 0)) >= 10:
+			return true
+	return false
+
+## The Wizardly Quill (Order of Scribes, 2nd level): copying a spell into the spellbook takes 2 minutes per level.
+static func has_wizardly_quill(sh: Dictionary) -> bool:
+	for c in sh.get("classes", []):
+		if str(c.get("id", "")) == "wizard" and str(c.get("subclass", "")) == "scribes" and int(c.get("level", 0)) >= 2:
+			return true
+	return false
+
+## What scribing a scroll of a level `lv` spell costs, in cp, and how long it takes, in half days.
+static func scribe_cost(lv: int, scrivener: bool) -> int:
+	var cp := int(SCRIBE_GP[clampi(lv, 0, 9)]) * 100
+	return cp / 2 if scrivener else cp
+
+static func scribe_halves(lv: int, scrivener: bool) -> int:
+	var h := int(SCRIBE_DAYS[clampi(lv, 0, 9)]) * 2
+	return maxi(1, h / 2) if scrivener else h
+
+## Spells `c` could scribe: those it has prepared or knows, from its classes (not items), sorted by level, name.
+static func scribable(c: Dictionary) -> Array:
+	var out: Array = []
+	for e in c.get("casting", []):
+		if str(e.get("class", "")) == "item":
+			continue
+		for sid in e.get("spells", []) + e.get("at_will", []):
+			if Data.spells.has(str(sid)) and not str(sid) in out:
+				out.append(str(sid))
+	out.sort_custom(func(a, b):
+		var la := int(Data.spell(a).get("level", 0))
+		var lb := int(Data.spell(b).get("level", 0))
+		return la < lb if la != lb else str(Data.spell(a).name) < str(Data.spell(b).name))
+	return out
+
+## Why `c` (sheet `sh`; `arcana`: proficient in Arcana; `knows`: has the spell prepared) can't start scribing a
+## scroll of `sid` ("" if it can).
+static func scribe_problem(sh: Dictionary, c: Dictionary, sid: String, knows: bool, arcana: bool) -> String:
+	var sp := Data.spell(sid)
+	if sp.is_empty():
+		return "Unknown spell."
+	var lv := int(sp.get("level", 0))
+	if Data.item("spell_scroll_%d" % lv).is_empty():
+		return "There's no scroll for a spell of that level."
+	if not arcana:
+		return "Scribing a spell scroll takes proficiency in Arcana."
+	if not knows:
+		return "You must have %s prepared (or know it) to scribe it." % str(sp.name)
+	if projects(sh).size() >= MAX_PROJECTS:
+		return "Finish or abandon a project first (at most %d at a time)." % MAX_PROJECTS
+	var cost := scribe_cost(lv, is_master_scrivener(sh))
+	if Inventory.wealth_cp(c.get("coins", {})) < cost:
+		return "The inks and parchment cost %s." % Inventory.fmt_cp(cost)
+	return ""
+
+## Start scribing a scroll of `sid`: pays from `c` and puts the project on the sheet. Returns the project.
+static func start_scroll(sh: Dictionary, c: Dictionary, sid: String) -> Dictionary:
+	var lv := int(Data.spell(sid).get("level", 0))
+	var scriv := is_master_scrivener(sh)
+	var cost := scribe_cost(lv, scriv)
+	if not Inventory.pay(c, cost):
+		return {}
+	var n := int(sh.get("craft_seq", 0)) + 1
+	sh.craft_seq = n
+	var p := {"pid": "cr%d" % n, "kind": "scroll", "id": "spell_scroll_%d" % lv, "spell": sid, "qty": 1, "tool": "",
+		"need": scribe_halves(lv, scriv), "done": 0, "paid": cost}
+	if not sh.get("crafting", null) is Array:
+		sh.crafting = []
+	sh.crafting.append(p)
+	return p
+
+# ---------------------------------------------------------------- Master Scrivener
+
+## Master Scrivener (Tasha's, Order of Scribes 10th level): whenever the wizard finishes a long rest, they can
+## copy one 1st- or 2nd-level spell with a casting time of 1 action from the spellbook onto blank parchment
+## with the Wizardly Quill. The spell counts as one level higher; only the wizard can read the scroll, and the
+## spell vanishes when it's cast or when the wizard finishes their next long rest. The combatant's
+## `scriv_ready` says the one scroll for this rest hasn't been made yet; the scroll entry's `scriv` is its
+## scribe's id.
+static func scrivener_spells(sh: Dictionary) -> Array:
+	return Rules.wizard_spellbook(sh).filter(func(sid):
+		var sp := Data.spell(str(sid))
+		return int(sp.get("level", 0)) in [1, 2] and str(sp.get("casting_time", "")) == "action")
+
+static func scrivener_problem(sh: Dictionary, c: Dictionary, sid: String) -> String:
+	if not is_master_scrivener(sh):
+		return "Only an Order of Scribes wizard of 10th level can do that."
+	if not c.get("scriv_ready", false):
+		return "You've made your scroll for this rest: make another after your next long rest."
+	if not sid in scrivener_spells(sh):
+		return "Choose a 1st- or 2nd-level spell from your spellbook with a casting time of 1 action."
+	return ""
+
+## Make the scroll: a scroll entry one level above the spell. Returns its name.
+static func scrivener_make(c: Dictionary, sid: String) -> String:
+	var lv := int(Data.spell(sid).get("level", 1)) + 1
+	var e := Inventory.add(c, "spell_scroll_%d" % lv, 1, {"spell": sid, "scriv": str(c.id)})
+	c.scriv_ready = false
+	return Inventory.display_name(e)
+
+## At the end of a long rest: the scrolls made by the rested wizards `ids` lose their spells, from every pack
+## in the scene; the wizards may make a new one.
+static func scrivener_rest(eng: CombatEngine, ids: Array) -> void:
+	for o in eng.all_combatants():
+		for e in Inventory.list(o).duplicate():
+			if str(e.get("scriv", "")) in ids:
+				Inventory.take(o, str(e.uid))
+				eng.log_line("The spell fades from %s's scrivener's scroll of %s." % [eng.nm(o), str(Data.spell(str(e.get("spell", ""))).get("name", ""))])
+	for o in eng.all_combatants():
+		if str(o.id) in ids and o.get("features", {}).has("master_scrivener"):
+			o.scriv_ready = true
+			eng.log_line("[color=#c8a0ff]%s can write a scrivener's scroll (🔨 Crafting).[/color]" % eng.nm(o))

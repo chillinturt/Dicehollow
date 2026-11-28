@@ -93,6 +93,9 @@ var _inspect_key := ""
 var map_pick: OptionButton
 var map_name_edit: LineEdit
 var hidden_lbl: Label
+var rest_lbl: Label
+var rest_btns: Array = []   # [finish, interrupt] buttons on the DM's Combat tab
+var dm_restcast := true     # rests pause before the end so casters can restcast
 var labels_box: VBoxContainer   # DM map tab: the map's place names
 var _ending := false
 var top_bar: PanelContainer
@@ -518,8 +521,23 @@ func _build_dm() -> void:
 	cv.add_child(UIKit.check("Monsters play automatically", Session.auto_monsters, func(p): Session.request({"type": "dm_auto_monsters", "on": p})))
 	cv.add_child(UIKit.check("Free-move tokens (ignore movement)", false, func(p): free_move = p))
 	cv.add_child(HSeparator.new())
-	cv.add_child(UIKit.btn("Short Rest (everyone)", func(): Session.request({"type": "dm_short_rest"})))
-	cv.add_child(UIKit.btn("Long Rest (everyone)", func(): Session.request({"type": "dm_long_rest"})))
+	var rr = UIKit.hbox(4)
+	rr.add_child(UIKit.expand(UIKit.btn("Short Rest (everyone)", func(): Session.request({"type": "dm_short_rest", "window": dm_restcast}))))
+	rr.add_child(UIKit.expand(UIKit.btn("Long Rest (everyone)", func(): Session.request({"type": "dm_long_rest", "window": dm_restcast}))))
+	cv.add_child(rr)
+	var rc = UIKit.check("Pause before the rest ends (restcasting)", dm_restcast, func(p): dm_restcast = p)
+	rc.tooltip_text = "The hours pass, then the rest waits for you to finish it: casters can cast spells first and get the slots back when it ends, and spells cast then last from that moment (Aid, Mage Armor...). PHB p.186: less than an hour of casting in all. Untick to rest in one click."
+	cv.add_child(rc)
+	rest_lbl = UIKit.lbl("", 13, UIKit.MUTED)
+	rest_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	cv.add_child(rest_lbl)
+	var rf = UIKit.hbox(4)
+	var rfin = UIKit.btn("✔ Finish rest", func(): Session.request({"type": "dm_finish_rest"}), "End the rest: everyone who rested recovers (slots, hit points, features).")
+	var rint = UIKit.btn("✖ Interrupt", func(): Session.request({"type": "dm_interrupt_rest"}), "Call the rest off (an ambush, a long march): nobody recovers anything.")
+	rf.add_child(UIKit.expand(rfin))
+	rf.add_child(UIKit.expand(rint))
+	rest_btns = [rfin, rint]
+	cv.add_child(rf)
 	cv.add_child(UIKit.btn("Remove defeated monsters", func(): Session.request({"type": "dm_clear_dead"})))
 	cv.add_child(HSeparator.new())
 	var selr = UIKit.hbox(4)
@@ -1586,6 +1604,13 @@ func _refresh_ui() -> void:
 	selected_ids = selected_ids.filter(func(id): return not _find(id).is_empty() and id != selected_cid)
 	if selected_cid == "" and not selected_ids.is_empty():
 		selected_cid = selected_ids.pop_front()
+	if rest_lbl != null:
+		var rs = Session.state.get("resting", {})
+		var on: bool = rs is Dictionary and not rs.is_empty()
+		rest_lbl.text = ("🌙 %s rest under way: %d of 60 minutes of casting used. Finish it when the casters are done." % ["Long" if str(rs.get("kind", "")) == "long" else "Short", int(rs.get("cast_s", 0)) / 60]) if on else "No rest under way."
+		for b in rest_btns:
+			if is_instance_valid(b):
+				b.disabled = not on
 	if hidden_lbl != null:
 		var nh: int = st.get("reserve", {}).size()
 		hidden_lbl.text = "%d hidden monster%s waiting" % [nh, "" if nh == 1 else "s"] if nh > 0 else "No hidden monsters"

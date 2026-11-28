@@ -820,10 +820,31 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm and state.in_combat: engine.end_combat()
 		"dm_next_turn":
 			if dm and state.in_combat: engine.end_turn()
-		"dm_short_rest":
-			if dm: engine.short_rest()
-		"dm_long_rest":
-			if dm: engine.long_rest()
+		# Rests: {"window": true} stops before the end so casters can restcast; the DM then finishes it
+		# (dm_finish_rest) or calls it off (dm_interrupt_rest). Without it the rest is over at once.
+		"dm_short_rest", "dm_long_rest":
+			if dm:
+				var is_long: bool = str(req.type) == "dm_long_rest"
+				if not engine.resting().is_empty():
+					_tell(peer, "A rest is already under way: finish it first.")
+				elif bool(req.get("window", false)):
+					if is_long:
+						engine.begin_long_rest()
+					else:
+						engine.begin_short_rest()
+					engine.log_line("[color=#c8a0ff]🌙 Before the rest ends, casters may cast spells (restcasting): the slots come back when it ends, and spells cast now last from now. Less than an hour of casting in all, or the rest is spoiled. The DM finishes the rest.[/color]")
+				elif is_long:
+					engine.long_rest()
+				else:
+					engine.short_rest()
+		"dm_finish_rest":
+			if dm:
+				if state.in_combat:
+					_tell(peer, "End the fight first.")
+				else:
+					engine.finish_rest()
+		"dm_interrupt_rest":
+			if dm: engine.interrupt_rest()
 		"dm_auto_monsters":
 			if dm: auto_monsters = req.on
 		"dm_clear_dead":
@@ -1814,7 +1835,7 @@ const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remov
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
 	"dm_background"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
-	"dm_short_rest", "dm_long_rest", "dm_place_character", "dm_owner", "dm_init"]
+	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "dm_place_character", "dm_owner", "dm_init"]
 
 func is_backstage() -> bool:
 	return not _edit.is_empty()
@@ -2005,7 +2026,7 @@ func _set_sheet(peer: int, c: Dictionary, incoming, label: String) -> void:
 	sheet.inventory = old.get("inventory", []).duplicate(true)
 	sheet.coins = old.get("coins", {}).duplicate()
 	# So are downtime days (the DM grants them) and crafting projects (worked on with them).
-	for k in ["downtime", "crafting", "craft_seq"]:
+	for k in ["downtime", "dt_half", "crafting", "craft_seq"]:
 		if old.has(k):
 			sheet[k] = old[k].duplicate(true) if old[k] is Array else old[k]
 		else:
@@ -2356,17 +2377,45 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			if why != "":
 				_tell(peer, why)
 				return
+			if Crafting.is_scroll(p):
+				# Only the scribe writes a scroll, with the spell prepared on each day of the work (Xanathar's).
+				if owner_c.id != c.id:
+					_tell(peer, "Only its scribe can write a spell scroll.")
+					return
+				if not engine.knows_spell(c, str(p.spell)):
+					_tell(peer, "You must have %s prepared on each day you work on the scroll." % str(Data.spell(str(p.spell)).get("name", p.spell)))
+					return
 			var used := Crafting.work(sh, p, days)
 			var helping: bool = owner_c.id != c.id
-			engine.log_line("[color=#ffd166]🔨 %s spends %d day%s %s %s.[/color]" % [c.name, used, "" if used == 1 else "s",
+			engine.log_line("[color=#ffd166]🔨 %s spends %s %s %s.[/color]" % [c.name, Crafting.fmt_halves(used if Crafting.is_scroll(p) else used * 2),
 				"helping %s with" % owner_c.name if helping else "on", Crafting.describe(p)])
 			if Crafting.finished(p):
 				var made := Crafting.complete(osh, owner_c, str(p.pid))
-				engine.log_line("[color=#7fdc7f][b]%s finishes crafting %s.[/b][/color]" % [owner_c.name, made])
+				engine.log_line("[color=#7fdc7f][b]%s finishes %s %s.[/b][/color]" % [owner_c.name, "scribing" if Crafting.is_scroll(p) else "crafting", made])
 				engine.sfx("pickup", owner_c.id)
 			_commit_gear(c)
 			if helping:
 				_commit_gear(owner_c)
+		"scribe":
+			var sid := str(req.get("spell", ""))
+			var why: String = Crafting.scribe_problem(sh, c, sid, engine.knows_spell(c, sid), "arcana" in Rules.derive(sh).get("skill_prof", []))
+			if why != "":
+				_tell(peer, why)
+				return
+			var p: Dictionary = Crafting.start_scroll(sh, c, sid)
+			engine.log_line("[color=#ffd166]📜 %s starts scribing a %s (inks and parchment %s; %s of work%s).[/color]" % [c.name, Crafting.scroll_name(p),
+				Inventory.fmt_cp(int(p.paid)), Crafting.fmt_halves(int(p.need)), ", halved by the Wizardly Quill" if Crafting.is_master_scrivener(sh) else ""])
+			_commit_gear(c)
+		"scrivener":
+			var sid := str(req.get("spell", ""))
+			var why: String = Crafting.scrivener_problem(sh, c, sid)
+			if why != "":
+				_tell(peer, why)
+				return
+			var made: String = Crafting.scrivener_make(c, sid)
+			engine.log_line("[color=#c8a0ff]🪶 %s touches the Wizardly Quill to blank parchment: %s.[/color]" % [c.name, made])
+			engine.sfx("pickup", c.id)
+			_commit_gear(c)
 		"abandon":
 			var p := Crafting.project(sh, str(req.get("pid", "")))
 			if p.is_empty():

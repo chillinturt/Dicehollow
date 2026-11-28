@@ -55,8 +55,8 @@ func refresh() -> void:
 	var profs: Array = c.get("tools", [])
 	var days := Crafting.downtime(sh)
 	_body.add_child(_wl("Pay half an item's price in raw materials to start; each day of downtime you spend adds 5 gp of its price, and when the work reaches the price the item is yours. You need proficiency with the tool it's made with, and the tool. Party members proficient with the same tool can help.", 12))
-	_body.add_child(UIKit.lbl("⏳ Downtime: %d day%s   ·   Coins: %s" % [days, "" if days == 1 else "s", Inventory.fmt_coins(Inventory.coins(c))], 15, UIKit.GOLD))
-	if days <= 0:
+	_body.add_child(UIKit.lbl("⏳ Downtime: %s   ·   Coins: %s" % [Crafting.fmt_halves(Crafting.half_days(sh)), Inventory.fmt_coins(Inventory.coins(c))], 15, UIKit.GOLD))
+	if Crafting.half_days(sh) <= 0:
 		_body.add_child(_wl("No downtime yet: the DM grants days between adventures (DM toolbox → Party).", 12, Color("#e8b84a")))
 	if Session.state.get("in_combat", false):
 		_body.add_child(_wl("Crafting is downtime work: wait until the fight is over.", 12, Color("#e8b84a")))
@@ -98,6 +98,7 @@ func refresh() -> void:
 			free_slots += Session.engine.slots_free(c, lv)
 		_body.add_child(UIKit.lbl("Slots of 4th level or higher left: %d   ·   Materials: %s" % [free_slots,
 			"on hand, free (DM)" if _fab_free else "half the item's price"], 13, UIKit.GOLD if _fab_slot > 0 else UIKit.MUTED))
+	_scroll_sections(c, sh)
 	# Everything this character can make.
 	_body.add_child(UIKit.header("Start a project", 16))
 	var qr := UIKit.hbox(6)
@@ -138,9 +139,21 @@ func _project_row(c: Dictionary, sh: Dictionary, p: Dictionary, owner_id: String
 	bar.show_percentage = false
 	row.add_child(bar)
 	var n := mini(_days, Crafting.days_left(p))
-	var wb := UIKit.btn("Work %d day%s" % [n, "" if n == 1 else "s"], func(): _ask({"op": "work", "pid": str(p.pid), "owner": owner_id, "days": n}),
-		"Spend %d of your downtime days on it (%s of progress)." % [n, Inventory.fmt_cp(n * Crafting.CP_PER_DAY)])
-	var why := Crafting.work_problem(sh, c, profs, p, n)
+	var wb: Button
+	var why := ""
+	if Crafting.is_scroll(p):
+		var h: int = mini(n * 2, Crafting.halves_left(p))
+		wb = UIKit.btn("Work %s" % Crafting.fmt_halves(h), func(): _ask({"op": "work", "pid": str(p.pid), "owner": owner_id, "days": n}),
+			"Spend %s of your downtime writing it. You must have the spell prepared on each day of the work." % Crafting.fmt_halves(h))
+		if owner_id != str(c.id):
+			why = "Only its scribe can write a spell scroll."
+		elif not Session.engine.knows_spell(c, str(p.spell)):
+			why = "Prepare %s first: you need it prepared on each day of the work." % str(Data.spell(str(p.spell)).get("name", p.spell))
+	else:
+		wb = UIKit.btn("Work %d day%s" % [n, "" if n == 1 else "s"], func(): _ask({"op": "work", "pid": str(p.pid), "owner": owner_id, "days": n}),
+			"Spend %d of your downtime days on it (%s of progress)." % [n, Inventory.fmt_cp(n * Crafting.CP_PER_DAY)])
+	if why == "":
+		why = Crafting.work_problem(sh, c, profs, p, n)
 	if why != "" or Session.state.get("in_combat", false):
 		wb.disabled = true
 		wb.tooltip_text = why if why != "" else "Not during a fight."
@@ -179,6 +192,63 @@ func _recipe_row(c: Dictionary, sh: Dictionary, profs: Array, r: Dictionary) -> 
 			fb.tooltip_text = fwhy
 		row.add_child(fb)
 	return row
+
+## Master Scrivener's free scroll and scribing spell scrolls (Xanathar's), for a character who casts spells.
+func _scroll_sections(c: Dictionary, sh: Dictionary) -> void:
+	var fighting: bool = Session.state.get("in_combat", false)
+	if Crafting.is_master_scrivener(sh):
+		_body.add_child(UIKit.header("🪶 Master Scrivener", 16))
+		var can_make: bool = c.get("scriv_ready", false)
+		_body.add_child(_wl("After each long rest, copy one 1st- or 2nd-level spell (casting time 1 action) from your spellbook onto blank parchment with your Wizardly Quill. It's cast one level higher, with your own save DC; only you can read it, and the spell fades when you cast it or finish your next long rest." +
+			("" if can_make else "  You've made this rest's scroll (or haven't finished a long rest since reaching 10th level)."), 12))
+		if can_make:
+			var sr := UIKit.hbox(4)
+			for sid in Crafting.scrivener_spells(sh):
+				var sp := Data.spell(str(sid))
+				var b := UIKit.btn("%s (→ %d)" % [str(sp.name), int(sp.level) + 1], func(): _ask({"op": "scrivener", "spell": str(sid)}),
+					"Write a scrivener's scroll of %s, cast as a level %d spell." % [str(sp.name), int(sp.level) + 1])
+				b.disabled = fighting
+				sr.add_child(b)
+				if sr.get_child_count() >= 4:
+					_body.add_child(sr)
+					sr = UIKit.hbox(4)
+			if sr.get_child_count() > 0:
+				_body.add_child(sr)
+	var spells: Array = Crafting.scribable(c)
+	if spells.is_empty():
+		return
+	var arcana: bool = "arcana" in Rules.derive(sh).get("skill_prof", [])
+	var scriv: bool = Crafting.is_master_scrivener(sh)
+	_body.add_child(UIKit.header("📜 Scribe a spell scroll", 16))
+	_body.add_child(_wl("Xanathar's Guide: you need proficiency in Arcana and the spell prepared (or known) on each day of the work. The gold pays for inks and parchment when you start. 1st level: 1 day, 25 gp · 2nd: 3 days, 250 gp · 3rd: 5 days, 500 gp · 4th: 10 days, 2,500 gp · 5th: 20 days, 5,000 gp…" +
+		(" Your Wizardly Quill halves the gold and the time (Master Scrivener)." if scriv else ""), 12))
+	if not arcana:
+		_body.add_child(_wl("You aren't proficient in Arcana, so you can't scribe scrolls.", 12, Color("#e8b84a")))
+		return
+	var shown := 0
+	for sid in spells:
+		var sp := Data.spell(str(sid))
+		if _search != "" and not str(sp.name).to_lower().contains(_search):
+			continue
+		if shown >= 30:
+			_body.add_child(UIKit.lbl("… search to narrow the list down.", 12, UIKit.MUTED))
+			break
+		shown += 1
+		var lv := int(sp.get("level", 0))
+		var row := UIKit.hbox(6)
+		row.add_child(UIKit.expand(UIKit.lbl("Scroll of %s" % str(sp.name), 14, UIKit.INK)))
+		row.add_child(UIKit.lbl("cantrip" if lv == 0 else "level %d" % lv, 12, UIKit.MUTED))
+		var cost: int = Crafting.scribe_cost(lv, scriv)
+		var h: int = Crafting.scribe_halves(lv, scriv)
+		row.add_child(UIKit.lbl("%s · %s" % [Inventory.fmt_cp(cost), Crafting.fmt_halves(h)], 12, UIKit.GOLD))
+		var b := UIKit.btn("Scribe", func(): _ask({"op": "scribe", "spell": str(sid)}),
+			"Pay %s for inks and parchment; %s of work." % [Inventory.fmt_cp(cost), Crafting.fmt_halves(h)])
+		var why: String = Crafting.scribe_problem(sh, c, str(sid), true, arcana)
+		if why != "" or fighting:
+			b.disabled = true
+			b.tooltip_text = why if why != "" else "Not during a fight."
+		row.add_child(b)
+		_body.add_child(row)
 
 func _ask(r: Dictionary) -> void:
 	var q: Dictionary = r.duplicate()
