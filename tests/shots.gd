@@ -74,7 +74,7 @@ func _ready() -> void:
 	b.control_cid = pc.id
 	b.selected_cid = pc.id
 	Session.request({"type": "dm_grant_level"})
-	b.dm_tabs.current_tab = 3
+	b.dm_tabs.current_tab = 4
 	b._refresh_ui()
 	await _snap("battle_party_tab")
 	var sw = b._open_sheet(pc.id)

@@ -83,6 +83,8 @@ const DEFAULTS := {
 	"endless": false,       # grow new ground as the party nears an edge (MapStream; outdoor, cave and town maps)
 	"endless_max": 100,     # largest the map gets on a side before far ground is dropped
 	"endless_foes": 0.0,    # chance that new ground holds a few wandering monsters
+	"light": "bright",      # the map's ambient light (a Lighting.AMBIENTS id)
+	"fog": "heavy",         # fog of war the map starts with (a Fog.PRESETS id)
 }
 
 var s: Dictionary
@@ -189,7 +191,9 @@ func _run(settings: Dictionary) -> Dictionary:
 			nm = str(structures[0].name)
 		else:
 			nm = "%s %d" % [t.name, int(s.seed) % 10000]
+	var light := str(s.get("light", "bright"))
 	var out := {"name": nm, "w": w, "h": h, "cells": Array(cells), "monsters": monsters, "spawns": sp, "theme": theme_for(s), "bg": "",
+		"light": light if light in Lighting.AMBIENTS else "bright", "fog": Fog.preset(str(s.get("fog", Fog.DEFAULT_PRESET))),
 		"custom_monsters": custom, "report": {"encounter": enc, "terrain": s.terrain, "placed": monsters.size(), "seed": int(s.seed),
 			"structures": structures, "place_name": place_name}}
 	if Array(ground).any(func(g): return g != G_NONE) or not props.is_empty() or not labels.is_empty():

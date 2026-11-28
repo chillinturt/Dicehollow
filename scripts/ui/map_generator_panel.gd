@@ -6,6 +6,7 @@ extends PanelContainer
 
 signal applied(map_name: String)
 signal saved(map_name: String)
+signal scene_added(map_name: String)
 signal closed
 
 const MapViewScript := preload("res://scripts/ui/map_view.gd")
@@ -121,6 +122,7 @@ func _build() -> void:
 		regenerate(), "Keep the layout, pick a different set of monsters"))
 	br.add_child(UIKit.expand(Control.new()))
 	br.add_child(UIKit.btn("Save as map", _save, "Save to your map list without loading it"))
+	br.add_child(UIKit.btn("＋ Add as scene", _add_scene, "Add this map to the game's scenes without loading it: prepare it now and move the party there later (Scenes tab)"))
 	var ap = UIKit.btn("✔ Apply to table", _apply, "Load this map: monsters on the current map are replaced and characters move to the start points")
 	ap.add_theme_color_override("font_color", UIKit.GOLD)
 	br.add_child(ap)
@@ -141,6 +143,21 @@ func _note(text: String) -> Label:
 	var l = UIKit.lbl(text, 12, UIKit.MUTED)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD
 	return l
+
+## A labelled dropdown bound to settings[key] (`items`: [id, label] pairs).
+func _choice_row(v: VBoxContainer, label: String, items: Array, key: String, fallback: String, tip := "") -> OptionButton:
+	var row = UIKit.hbox()
+	var l = UIKit.lbl(label, 14)
+	l.custom_minimum_size = Vector2(150, 0)
+	row.add_child(l)
+	var o: OptionButton = UIKit.option(items, str(settings.get(key, fallback)), func(id):
+		settings[key] = id
+		_changed())
+	o.fit_to_longest_item = false
+	o.tooltip_text = tip
+	row.add_child(UIKit.expand(o))
+	v.add_child(row)
+	return o
 
 ## A labelled slider bound to settings[key]. `fmt` turns the value into the text shown beside it.
 func _slider(v: VBoxContainer, label: String, key: String, mn: float, mx: float, step: float, fmt: Callable, tip := "") -> HSlider:
@@ -363,6 +380,11 @@ func _build_environment() -> VBoxContainer:
 	v.add_child(rooms_row)
 	river_chk = UIKit.check("River crossing between the party and the enemy (bridges in town, fords in the wild)", bool(settings.river), func(p): settings.river = p; _changed())
 	v.add_child(river_chk)
+	_section(v, "Light & fog of war")
+	_choice_row(v, "Lighting", [["bright", "Bright light"], ["daylight", "Daylight (sunlight)"], ["dim", "Dim light"], ["dark", "Darkness"]], "light", "bright",
+		"The light the rules use once the map is loaded. Darkness: characters without darkvision see only what torches and other lights reveal.")
+	_choice_row(v, "Fog of war", Fog.PRESET_CHOICES, "fog", Fog.DEFAULT_PRESET, Fog.PRESET_TIP)
+	v.add_child(_note("Set before loading, so the party never glimpses more than it should. You can still change both on the Map tab."))
 	_section(v, "Interactables")
 	_slider(v, "Objects", "interactables", 0, 1, 0.05, _pct, "Breakable crates and barrels, weak walls to smash through, and rocks, branches, bottles or torches to pick up and fight with")
 	_section(v, "Treasure")
@@ -628,6 +650,9 @@ func _update_summary() -> void:
 	var enc: Dictionary = rep.get("encounter", {})
 	var lines: Array = []
 	lines.append("[b]%s[/b]  ·  %s, %d×%d squares, %d start points, seed %d" % [result.name, t.name, result.w, result.h, result.spawns.size(), int(settings.seed)])
+	var fog_id := str(settings.get("fog", Fog.DEFAULT_PRESET))
+	var fog_txt := "no fog of war" if fog_id == "off" else "%s fog of war" % fog_id
+	lines.append("  [color=#a59cb5]%s  ·  %s[/color]" % [Lighting.LABELS.get(str(settings.get("light", "bright")), "Bright light"), fog_txt])
 	var objs: Array = result.get("objects", [])
 	if not objs.is_empty() or result.has("stream"):
 		var chests := objs.filter(func(o): return o.k == "chest").size()
@@ -688,8 +713,10 @@ func _update_summary() -> void:
 			lines.append("  %d start hidden (ambush)." % hidden)
 		for n in enc.notes:
 			lines.append("[color=#a59cb5]• %s[/color]" % n)
-	if Session.state.get("in_combat", false):
+	if Session.vstate.get("in_combat", false):
 		lines.append("[color=#ff9c8f]Applying ends the current combat.[/color]")
+	if Session.is_backstage():
+		lines.append("[color=#c9a7ff]Applying replaces %s, the scene you are editing backstage: the players won't see it.[/color]" % str(Session.vstate.get("name", "")))
 	summary.text = "\n".join(lines)
 
 # ---------------------------------------------------------------- output
@@ -714,6 +741,16 @@ func _save() -> void:
 		return
 	CharacterStore.save_map(nm, m)
 	saved.emit(nm.validate_filename())
+
+## Put the map in the scene book (hidden from players) and roll a fresh layout for the next one.
+func _add_scene() -> void:
+	var m := map_data()
+	Session.request({"type": "dm_scene_add", "map": m})
+	scene_added.emit(str(m.name))
+	settings.seed = randi() % 100000
+	if seed_spin:
+		seed_spin.set_value_no_signal(settings.seed)
+	regenerate()
 
 func close() -> void:
 	closed.emit()
@@ -776,16 +813,23 @@ class MapPreview extends Control:
 					draw_circle(r.get_center(), cs * 0.14, col.darkened(0.4))
 		if not props.is_empty():
 			MapDecor.draw_props(self, props, off, cs)
+		# A player's view of a place: ground the party hasn't explored stays black.
+		var explored = map.get("explored", null)
+		if (explored is PackedByteArray or explored is Array) and explored.size() == w * h:
+			for y in h:
+				for x in w:
+					if int(explored[y * w + x]) == 0:
+						draw_rect(Rect2(off + Vector2(x, y) * cs, Vector2(cs, cs)).grow(0.5), Color(0.02, 0.016, 0.03))
 		if cs >= 8:
 			for x in w + 1:
 				draw_line(off + Vector2(x * cs, 0), off + Vector2(x * cs, h * cs), th.grid, 1)
 			for y in h + 1:
 				draw_line(off + Vector2(0, y * cs), off + Vector2(w * cs, y * cs), th.grid, 1)
-		for p in map.spawns:
+		for p in map.get("spawns", []):
 			var r2 := Rect2(off + Vector2(p[0], p[1]) * cs, Vector2(cs, cs)).grow(-cs * 0.12)
 			draw_rect(r2, Color(0.3, 0.7, 1, 0.55))
 			draw_rect(r2, Color(0.6, 0.85, 1), false, 1)
-		for m in map.monsters:
+		for m in map.get("monsters", []):
 			var md: Dictionary = Data.monster(str(m.mid))
 			var sz: int = CombatantFactory.SIZE_CELLS.get(str(md.get("size", "medium")), 1)
 			var cen := off + (Vector2(m.x, m.y) + Vector2(sz, sz) * 0.5) * cs

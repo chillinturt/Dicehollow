@@ -123,7 +123,7 @@
   "ritual": false,
   "duration_rounds": 10,
   "summary": "Conjure up to four floating torch-bright lights within 120 ft that you can move 60 ft as a bonus action.",
-  "combat": null
+  "combat": {"target": "point", "area": {"shape": "cube", "size": 5}, "zone": {"trigger": "none", "light": {"bright": 0, "ft": 10}}, "repeat": {"cost": "bonus", "label": "Move Dancing Lights", "desc": "Move the lights up to 60 ft to a spot within 120 ft.", "range": 120, "move": 60, "combat": {"target": "point", "move_zone": true}}}
  },
  {
   "id": "druidcraft",
@@ -270,7 +270,7 @@
   "ritual": false,
   "duration_rounds": 600,
   "summary": "A touched object sheds bright light 20 ft and dim light 20 ft more for 1 hour; DEX save if held by a hostile creature.",
-  "combat": null
+  "combat": {"target": "ally", "special": "light_spell", "light": {"bright": 20, "ft": 40}}
  },
  {
   "id": "mage_hand",
@@ -3921,7 +3921,7 @@
   "ritual": false,
   "duration_rounds": 144000,
   "summary": "A heatless torch-bright flame burns on a touched object until dispelled.",
-  "combat": null
+  "combat": {"target": "ally", "special": "light_spell", "light": {"bright": 20, "ft": 40}}
  },
  {
   "id": "cordon_of_arrows",
@@ -4014,6 +4014,7 @@
   "summary": "Magical darkness fills a 15-ft radius sphere within 60 ft for 10 minutes; darkvision can't see through it.",
   "combat": {
    "target": "point",
+   "special": "darkness",
    "area": {
     "shape": "sphere",
     "size": 15
@@ -4044,7 +4045,7 @@
   "ritual": false,
   "duration_rounds": 4800,
   "summary": "A touched willing creature gains 60-ft darkvision for 8 hours.",
-  "combat": null
+  "combat": {"target": "ally", "special": "darkvision_spell"}
  },
  {
   "id": "detect_thoughts",
@@ -4253,6 +4254,7 @@
    "upcast_dice": "1d6",
    "zone": {
     "trigger": "end_turn",
+    "light": {"bright": 20, "ft": 40},
     "save": "dex",
     "half_on_save": true,
     "damage": [

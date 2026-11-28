@@ -140,7 +140,7 @@ func _build_head() -> void:
 	UIKit.expand(v)
 	head_box.add_child(v)
 	v.add_child(UIKit.lbl(str(sheet.get("name", "")), 22, UIKit.GOLD))
-	var who := "%s %s  ·  %s" % [CombatantFactory._race_name(sheet), Rules.class_summary(sheet), Data.pretty(str(sheet.get("background", "")))]
+	var who := "%s %s  ·  %s" % [CombatantFactory._race_name(sheet), Rules.class_summary(sheet), Crafting.bg_name(sheet)]
 	if str(sheet.get("player", "")) != "":
 		who += "  ·  played by " + str(sheet.player)
 	v.add_child(DialogPanel.wrap_lbl(who, 14))
@@ -278,7 +278,21 @@ func _tab_overview() -> void:
 	# Proficiencies and choices.
 	var pr := "[b]Armor:[/b] %s\n[b]Weapons:[/b] %s" % [", ".join(st.armor_prof.map(func(x): return Data.pretty(x))) if not st.armor_prof.is_empty() else "none", ", ".join(st.weapon_prof.map(func(x): return Data.pretty(x)))]
 	var tl: Array = st.get("tools", [])
-	pr += "\n[b]Tools:[/b] %s" % (", ".join(tl.map(func(x): return str(Data.item(str(x)).get("name", x)))) if not tl.is_empty() else "none")
+	var tx: Array = st.get("tool_exp", [])
+	pr += "\n[b]Tools:[/b] %s" % (", ".join(tl.map(func(x): return Crafting.tool_name(str(x)) + (" (expertise)" if x in tx else ""))) if not tl.is_empty() else "none")
+	var langs := Crafting.bg_languages(sheet)
+	if not langs.is_empty():
+		pr += "\n[b]Languages (background):[/b] " + ", ".join(langs)
+	var bgf := Crafting.bg_feature(sheet)
+	if not bgf.is_empty():
+		pr += "\n[b]Background feature — %s:[/b] %s" % [bgf[0], bgf[1]]
+	# Downtime and crafting (PHB p.187): days the DM granted, and projects under way.
+	var dt := Crafting.downtime(sheet)
+	var projs := Crafting.projects(sheet)
+	if dt > 0 or not projs.is_empty():
+		pr += "\n[b]Downtime:[/b] %d day%s" % [dt, "" if dt == 1 else "s"]
+		for p in projs:
+			pr += "\n  🔨 " + Crafting.describe(p)
 	if not st.resist.is_empty():
 		pr += "\n[b]Resistances:[/b] " + ", ".join(st.resist)
 	for key in ["fighting_styles", "maneuvers", "metamagic", "invocations", "infusions"]:

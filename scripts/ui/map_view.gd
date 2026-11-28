@@ -40,6 +40,7 @@ var show_labels := true
 ## Fog of war (a Fog.view_for result; {} = none). fog_dm: the DM sees through it, only shaded.
 var fog: Dictionary = {}
 var fog_dm := false
+var light := PackedByteArray()   # light level per cell (Lighting); empty when the whole map is brightly lit
 
 func _ready() -> void:
 	Session.bg_arrived.connect(func(_k): queue_redraw())
@@ -173,7 +174,7 @@ func _draw() -> void:
 		draw_string(ThemeDB.fallback_font, rr.position + Vector2(3, CELL - 5), str(rp.get("name", "Rope Trick")), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.8))
 	# Auras around casters.
 	for c in state.get("combatants", {}).values():
-		if c.get("dead", false) or not (fog.is_empty() or fog_dm or Fog.sees(fog, Session.engine, c)):
+		if c.get("dead", false) or not (fog.is_empty() or fog_dm or Fog.sees(fog, Session.vengine, c)):
 			continue
 		for e in c.effects:
 			var a: Dictionary = e.get("aura", {})
@@ -185,6 +186,7 @@ func _draw() -> void:
 				draw_arc(cen, rad, 0, TAU, 64, Color(col2, 0.5), 2)
 	if show_labels:
 		MapDecor.draw_labels(self, state.get("labels", []), Vector2.ZERO, CELL)
+	_draw_light(w, h)
 	_draw_fog(w, h)
 	if show_spawns:
 		for p in state.get("spawns", []):
@@ -263,3 +265,19 @@ func _draw_fog(w: int, h: int) -> void:
 					var band := 10.0
 					var br := Rect2(r.position + Vector2(maxf(0, d.x) * (CELL - band), maxf(0, d.y) * (CELL - band)), Vector2(float(CELL) if d.x == 0 else band, float(CELL) if d.y == 0 else band))
 					draw_rect(br, edge)
+
+## Darkness and dim light (Lighting): dark cells deep shadow, dim cells a lighter one. Drawn under the fog.
+func _draw_light(w: int, h: int) -> void:
+	if light.size() != w * h:
+		return
+	var shades := [Color(0.02, 0.02, 0.07, 0.62), Color(0.04, 0.03, 0.10, 0.30)]
+	for y in h:
+		var x := 0
+		while x < w:
+			var lv: int = light[y * w + x]
+			var x2 := x + 1
+			while x2 < w and light[y * w + x2] == lv:
+				x2 += 1
+			if lv < 2:
+				draw_rect(Rect2(x * CELL, y * CELL, (x2 - x) * CELL, CELL), shades[lv])
+			x = x2

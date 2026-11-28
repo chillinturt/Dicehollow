@@ -941,6 +941,16 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 		dis = true
 	if obscured_between(t, a):
 		adv = true
+	# Darkness is heavily obscured too (PHB p.183): a target the attacker can't see by the light there is
+	# attacked at disadvantage, and an attacker the target can't see attacks with advantage. A torch-bearer
+	# stands in its own light, so creatures in the dark see it while it can't see them.
+	if Lighting.hidden_by_dark(self, a, t):
+		dis = true
+	if Lighting.hidden_by_dark(self, t, a) and conscious(t):
+		adv = true
+	# Sunlight Sensitivity (drow, kobolds...): disadvantage on attack rolls in direct sunlight.
+	if Lighting.sunlit(s) and a.get("tags", {}).has("sunlight_sensitivity"):
+		dis = true
 	if adv and not dis: return 1
 	if dis and not adv: return -1
 	return 0
@@ -1001,6 +1011,9 @@ func can_see(o: Dictionary, t: Dictionary) -> bool:
 	if has_cond(t, "invisible") and not (_has_sense(o, "blindsight") or _has_sense(o, "truesight")):
 		return false
 	if obscured_between(o, t):
+		return false
+	# Darkness (or dim light beyond what darkvision reaches): see Lighting.
+	if Lighting.hidden_by_dark(self, o, t):
 		return false
 	if t.get("hidden", false) and hostile(o, t):
 		return false

@@ -537,7 +537,8 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			else:
 				var adv := -1 if eng.has_cond(c, "poisoned") or eng.has_cond(c, "frightened") or eng.exhaustion(c) >= 1 else 0
 				var rr: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
-				var b := int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0)
+				# A PC: proficiency, expertise (rogue, artificer) or Jack of All Trades (Crafting.check_bonus).
+				var b := Crafting.check_bonus(c, "thieves_tools", "dex") if c.get("kind", "") == "pc" and c.has("tools") else int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0)
 				total = int(rr.roll) + b
 				what = "Thieves' tools %d" % total
 				eng.dice_event(c.id, "Thieves' tools", EngineBase.d20_faces(rr), b, total, "SUCCESS" if total >= dc else "FAIL")

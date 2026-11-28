@@ -92,11 +92,24 @@ func _show_host() -> void:
 	var port: SpinBox = _form_row(right, "Port", UIKit.spin(1024, 65535, Session.DEFAULT_PORT))
 	var w: SpinBox = _form_row(right, "Map width (squares)", UIKit.spin(8, 80, 28))
 	var h: SpinBox = _form_row(right, "Map height (squares)", UIKit.spin(8, 60, 18))
+	# Hosting a game again under the same name brings back its scenes (the DM's Scenes tab).
+	var book_lbl = UIKit.lbl("", 13, UIKit.MUTED)
+	book_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(book_lbl)
+	var show_book := func(t: String):
+		var book: Dictionary = CharacterStore.load_campaign(t)
+		var n: int = book.get("scenes", {}).size()
+		var act = book.get("scenes", {}).get(str(book.get("active", "")), {})
+		book_lbl.text = "" if n == 0 else "This game has %d saved scene%s; it resumes at %s." % [n, "" if n == 1 else "s", str(act.get("name", "the first one")) if act is Dictionary else "the first one"]
+		book_lbl.visible = n > 0
+	gname.text_changed.connect(show_book)
+	show_book.call(gname.text)
 	var ips = UIKit.lbl("Your local IP addresses: " + ", ".join(_local_ips()), 13, UIKit.MUTED)
 	ips.autowrap_mode = TextServer.AUTOWRAP_WORD
 	right.add_child(ips)
 	var go = UIKit.btn("Start Hosting", func():
 		if Session.host(dm_name.text, gname.text, int(port.value), int(w.value), int(h.value)) == OK:
+			Session.open_campaign(gname.text)
 			get_tree().change_scene_to_file("res://scenes/battle.tscn"))
 	go.custom_minimum_size = Vector2(0, 44)
 	right.add_child(go)

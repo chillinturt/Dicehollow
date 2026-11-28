@@ -457,7 +457,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "A 60-ft sphere of bright light (dim for 60 more) that dispels magical darkness of 3rd level or lower.",
-    "combat": null
+    "combat": {"target": "point", "special": "daylight", "area": {"shape": "cube", "size": 5}, "zone": {"trigger": "none", "light": {"bright": 60, "ft": 120}}}
   },
   {
     "id": "dispel_magic",
@@ -2541,7 +2541,7 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 0,
-    "summary": "Turn raw materials into finished items of the same material.",
+    "summary": "Turn raw materials into finished items of the same material: one item or lot per casting, out of combat (🔨 Crafting window).",
     "combat": null
   },
   {

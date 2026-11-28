@@ -230,7 +230,7 @@ func _best_plan(c: Dictionary, costs: Array) -> Dictionary:
 			best = plan
 	return best
 
-func _candidate_cells(c: Dictionary, t: Dictionary, rng: int, reach: Dictionary, ranged: bool) -> Dictionary:
+func _candidate_cells(c: Dictionary, t: Dictionary, rng: int, reach: Dictionary, ranged: bool, sight := false) -> Dictionary:
 	# Cheapest cell from which `t` is within range and visible. Ranged attackers avoid melee.
 	var saved: Vector2i = c.pos
 	var best = {}
@@ -239,7 +239,8 @@ func _candidate_cells(c: Dictionary, t: Dictionary, rng: int, reach: Dictionary,
 		if reach[cell].get("occupied", false):
 			continue
 		c.pos = cell
-		if eng.dist(c, t) <= rng and (t.id == c.id or eng.los(c, t)):
+		# Spells that need "a creature you can see" also need the target in sight from there (light, darkness).
+		if eng.dist(c, t) <= rng and (t.id == c.id or eng.los(c, t)) and (not sight or t.id == c.id or eng.can_see(c, t)):
 			var score: float = reach[cell].cost
 			if ranged:
 				for o in eng.enemies_of(c):
@@ -327,7 +328,7 @@ func _eval_area(c: Dictionary, a: Dictionary, reach: Dictionary, dmg: Array, dc:
 		# Single-target save.
 		var best1 = {}
 		for t in eng.enemies_of(c):
-			var pos = _candidate_cells(c, t, maxi(5, int(a.range)), reach, true)
+			var pos = _candidate_cells(c, t, maxi(5, int(a.range)), reach, true, eng.sight_needed(a))
 			if pos.is_empty():
 				continue
 			var fail = 1.0 if save == "" else 1.0 - eng.save_chance(t, save, dc)
@@ -422,7 +423,7 @@ func _eval_spell(c: Dictionary, a: Dictionary, reach: Dictionary, override: Dict
 			if missing <= 0 or o.death.dead:
 				continue
 			var urgency = 3.0 if o.hp <= 0 else (1.5 if o.hp < o.max_hp * 0.35 else 0.4)
-			var pos = _candidate_cells(c, o, maxi(5, int(a.range)), reach, false)
+			var pos = _candidate_cells(c, o, maxi(5, int(a.range)), reach, false, eng.sight_needed(a))
 			if pos.is_empty():
 				continue
 			var v = minf(Dice.average(cbd.heal) + float(caster_mod(c, a)), float(missing)) * urgency - cost_pen + (12.0 if o.hp <= 0 else 0.0)
@@ -446,7 +447,7 @@ func _eval_spell(c: Dictionary, a: Dictionary, reach: Dictionary, override: Dict
 		var t = _nearest_enemy(c)
 		if t.is_empty():
 			return {}
-		var pos = _candidate_cells(c, t, int(a.range), reach, true)
+		var pos = _candidate_cells(c, t, int(a.range), reach, true, eng.sight_needed(a))
 		if pos.is_empty():
 			return {}
 		return {"aid": a.id, "value": 3.5 * (3 + slot - 1) - cost_pen, "targets": [t.id], "cell": pos.cell, "slot": slot}
@@ -566,7 +567,7 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 		"lay_on_hands", "healing_hands", "hand_of_healing", "healing_light":
 			for o in eng.allies_of(c):
 				if (o.hp <= 0 or o.hp < o.max_hp * 0.3) and not o.death.dead and not (a.id == "lay_on_hands" and str(o.get("type", "")) in ["undead", "construct"]):
-					var pos = _candidate_cells(c, o, maxi(5, int(a.range)), reach, false)
+					var pos = _candidate_cells(c, o, maxi(5, int(a.range)), reach, false, eng.sight_needed(a))
 					if not pos.is_empty():
 						return {"aid": a.id, "value": 15.0 if o.hp <= 0 else 7.0, "targets": [o.id], "cell": pos.cell}
 		"action_surge":

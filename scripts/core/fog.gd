@@ -16,6 +16,36 @@ const DM_REVEAL := "*"
 
 static var _cache := {}   # vision key -> PackedByteArray
 
+## One-pick fog settings for new maps and scenes (the map generator, the scene book). Heavy is the default
+## so a fresh map never shows the party more than its characters can see.
+const PRESETS := {
+	"heavy": {"mode": "hard", "shared": true, "range": 60},
+	"medium": {"mode": "hard", "shared": true, "range": 0},
+	"light": {"mode": "soft", "shared": true, "range": 0},
+	"off": {"mode": "off", "shared": true, "range": 0},
+}
+const DEFAULT_PRESET := "heavy"
+## [id, label] pairs for dropdowns, heaviest first.
+const PRESET_CHOICES := [
+	["heavy", "Heavy: unexplored ground hidden, sight 60 ft"],
+	["medium", "Medium: unexplored ground hidden"],
+	["light", "Light: terrain visible, creatures hidden"],
+	["off", "Off: players see everything"],
+]
+const PRESET_TIP := "Heavy: ground the party hasn't seen stays black, and without darkvision characters see 60 ft.\nMedium: ground the party hasn't seen stays black; sight is limited only by walls.\nLight: the whole map is visible, but only the creatures the party can see.\nOff: players see the whole map and every creature."
+
+## The fog settings for a preset id (Heavy for an unknown one).
+static func preset(id: String) -> Dictionary:
+	return PRESETS.get(id, PRESETS[DEFAULT_PRESET]).duplicate()
+
+## The preset that matches fog settings exactly, or "custom".
+static func preset_of(f: Dictionary) -> String:
+	var mine := settings({"fog": f})
+	for id in PRESETS:
+		if PRESETS[id] == mine:
+			return id
+	return "custom"
+
 static func settings(s: Dictionary) -> Dictionary:
 	var f: Dictionary = s.get("fog", {})
 	return {"mode": str(f.get("mode", "off")), "shared": bool(f.get("shared", true)), "range": int(f.get("range", 0))}
@@ -30,74 +60,37 @@ static func special_sight_ft(c: Dictionary) -> int:
 	var best := 0
 	var re := RegEx.new()
 	re.compile("(darkvision|blindsight|tremorsense|truesight)\\s*(\\d+)")
-	for m in re.search_all(str(c.get("senses", "")).to_lower()):
+	for m in re.search_all(Lighting.senses_text(c)):
 		best = maxi(best, int(m.get_string(2)))
+	if "devils_sight" in c.get("invocations", []):
+		best = maxi(best, 120)
 	return best
 
 static func _sense_ft(c: Dictionary, sense: String) -> int:
-	var re := RegEx.new()
-	re.compile(sense + "\\s*(\\d+)")
-	var m := re.search(str(c.get("senses", "")).to_lower())
-	return int(m.get_string(1)) if m else 0
+	return Lighting.sense_ft(c, sense)
 
 ## How many cells `c` sees in the dark on its own (grid distance), or -1 for no limit. Light from torches and
 ## lanterns is shared by everyone who can see the lit cells (see light_mask), so it isn't counted here.
+## When the DM has made the map dark (Lighting), a creature sees only as far as its darkvision (or other
+## special senses) reaches, plus whatever is lit; in dim or bright light the fog's sight range applies.
 static func sight_cells(s: Dictionary, c: Dictionary) -> int:
 	var rng: int = settings(s).range
+	if Lighting.ambient(s) == Lighting.DARK:
+		return special_sight_ft(c) / 5
 	if rng <= 0:
 		return -1
 	return maxi(rng, special_sight_ft(c)) / 5
 
-## Every light on the map: [{"cid", "pos", "ft", "cone", "dir"}] (Inventory.light_sources of each creature;
-## a bullseye lantern's beam points where its bearer last moved or aimed).
-static func lights(eng: EngineBase) -> Array:
-	var out: Array = []
-	for c in eng.all_combatants():
-		if not eng.alive(c) or not c.has("pos") or eng.rope_space(c) != "":
-			continue
-		for src in Inventory.light_sources(c):
-			var f = c.get("facing", [1, 0])
-			var dir := Vector2i(int(f[0]), int(f[1])) if f is Array and f.size() == 2 and (int(f[0]) != 0 or int(f[1]) != 0) else Vector2i(1, 0)
-			out.append({"cid": c.id, "pos": c.pos, "ft": int(src.ft), "cone": bool(src.cone), "dir": dir})
-	return out
-
-## The cells lit right now, for everyone (a w*h byte mask): each light shines out to its reach, stopped by walls
-## and heavily obscured zones; a bullseye lantern only within its cone (as wide as it is long, PHB p.153).
+## The cells lit by light sources right now, for everyone (a w*h byte mask): torches, lanterns, light spells...
+## each shines out to its reach (bright + dim), stopped by walls and heavily obscured zones; a bullseye lantern
+## only within its cone. Magical darkness stays unlit. See Lighting.
 static func light_mask(eng: EngineBase) -> PackedByteArray:
-	var s: Dictionary = eng.s
-	var w: int = s.w
-	var h: int = s.h
-	var ls := lights(eng)
-	var key := "L|%d|%d|%d|%d|%s" % [w, h, hash(s.cells), _zone_hash(s), str(ls)]
-	if _cache.has(key):
-		return _cache[key]
+	var lit: PackedByteArray = Lighting.maps(eng).lit
 	var out := PackedByteArray()
-	out.resize(w * h)
-	if not ls.is_empty():
-		var opaque := opacity(eng, true)
-		for l in ls:
-			var c: Dictionary = eng.C(str(l.cid))
-			var r: int = int(l.ft) / 5
-			var m := PackedByteArray()
-			m.resize(w * h)
-			for q in eng.occupied_cells(c):
-				if eng.in_bounds(q):
-					m[q.y * w + q.x] = 1
-					_shadowcast(m, opaque, w, h, q, r)
-			if l.cone:
-				var o: Vector2 = Vector2(l.pos) + Vector2(0.5, 0.5)
-				var dir := Vector2(l.dir).normalized()
-				var half := atan(0.5) + 0.05
-				for i in m.size():
-					if not m[i]:
-						continue
-					var v := Vector2(i % w, i / w) + Vector2(0.5, 0.5) - o
-					if v.length() > 0.75 and absf(v.angle_to(dir)) > half + 0.45 / maxf(v.length(), 0.5):
-						m[i] = 0
-			out = _or_into(out, m)
-	if _cache.size() > 512:
-		_cache.clear()
-	_cache[key] = out
+	out.resize(lit.size())
+	for i in lit.size():
+		if lit[i] > 0:
+			out[i] = 1
 	return out
 
 ## Whether `c` can see anything at all right now (alive, awake, not tucked away in a pocket space).

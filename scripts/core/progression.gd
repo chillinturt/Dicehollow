@@ -336,6 +336,112 @@ static func expertise_limit(ch: Dictionary) -> int:
 		n += 1
 	return n
 
+## Skills granted outright (background and race): these never use up a choice.
+static func auto_skills(ch: Dictionary) -> Array:
+	var out: Array = []
+	for s in Crafting.bg_skills(ch) + Data.race(str(ch.get("race", ""))).get("skills", []):
+		if not s in out:
+			out.append(s)
+	return out
+
+## Where a character's skill choices come from: [{source, count, list}] (list ["*"] = any skill).
+## First class: its skill count from its list; each later class: its multiclass skill (PHB p.164);
+## race skill choices (half-elf, variant human, custom lineage); the Skill Expert feat.
+static func skill_pools(ch: Dictionary) -> Array:
+	var out: Array = []
+	var cls: Array = ch.get("classes", [])
+	for i in cls.size():
+		var cid := str(cls[i].get("id", ""))
+		var cd := Data.cls(cid)
+		var n: int = int(cd.get("skill_count", 2)) if i == 0 else int(MC_SKILLS.get(cid, 0))
+		if n > 0:
+			out.append({"source": str(cd.get("name", cid)), "count": n, "list": cd.get("skill_list", [])})
+	var race := Data.race(str(ch.get("race", "")))
+	if int(race.get("skill_choices", 0)) > 0:
+		out.append({"source": str(race.get("name", "Race")), "count": int(race.skill_choices), "list": ["*"]})
+	if "skill_expert" in Rules.all_feats(ch):
+		out.append({"source": "Skill Expert", "count": 1, "list": ["*"]})
+	return out
+
+## How many of `skills` can be placed in the pools' slots at once (bipartite matching: a skill on
+## two lists goes wherever it leaves room for the others).
+static func skills_placed(pools: Array, skills: Array) -> int:
+	var slots: Array = []
+	for p in pools:
+		for k in int(p.count):
+			slots.append(p.list)
+	var owner: Array = []
+	owner.resize(slots.size())
+	owner.fill(-1)
+	var placed := 0
+	for i in skills.size():
+		if _place_skill(i, skills, slots, owner, {}):
+			placed += 1
+	return placed
+
+static func _place_skill(i: int, skills: Array, slots: Array, owner: Array, seen: Dictionary) -> bool:
+	for j in slots.size():
+		if seen.has(j):
+			continue
+		var lst: Array = slots[j]
+		if not ("*" in lst or skills[i] in lst):
+			continue
+		seen[j] = true
+		if int(owner[j]) == -1 or _place_skill(int(owner[j]), skills, slots, owner, seen):
+			owner[j] = i
+			return true
+	return false
+
+## The chosen skills (ch.skills minus the automatic ones).
+static func chosen_skills(ch: Dictionary) -> Array:
+	var auto := auto_skills(ch)
+	var out: Array = []
+	for s in ch.get("skills", []):
+		if not s in auto and not s in out:
+			out.append(s)
+	return out
+
+## Skill choices a character must make: how many skills can be chosen at most (all slots, unless the
+## lists run out of skills not already granted).
+static func skill_choice_count(ch: Dictionary) -> int:
+	var auto := auto_skills(ch)
+	var cand: Array = Data.SKILLS.keys().filter(func(s): return not s in auto)
+	return skills_placed(skill_pools(ch), cand)
+
+## Expertise options a character could take: proficient skills, and thieves' tools for a rogue.
+static func expertise_options(ch: Dictionary) -> Array:
+	var st := Rules.derive(ch)
+	var out: Array = st.skill_prof.duplicate()
+	if Rules.class_level(ch, "rogue") > 0 and "thieves_tools" in st.tools:
+		out.append("thieves_tools")
+	return out
+
+## "" when skill proficiencies and expertise are exactly what the character's class, race, background
+## and feats allow, else what to fix.
+static func proficiency_problem(ch: Dictionary) -> String:
+	if str(ch.get("background", "")) == "custom":
+		var why := Crafting.custom_problem(ch)
+		if why != "":
+			return "Background: " + why
+	var chosen := chosen_skills(ch)
+	var pools := skill_pools(ch)
+	var need := skill_choice_count(ch)
+	if skills_placed(pools, chosen) < chosen.size():
+		return "Some chosen skills aren't on your lists, or there are too many: untick %s." % ("one" if chosen.size() - skills_placed(pools, chosen) == 1 else "some")
+	if chosen.size() < need:
+		return "Choose %d more skill%s." % [need - chosen.size(), "" if need - chosen.size() == 1 else "s"]
+	var ex: Array = ch.get("expertise", [])
+	var opts := expertise_options(ch)
+	for e in ex:
+		if not e in opts:
+			return "Expertise in %s needs proficiency in it." % Data.pretty(str(e))
+	var lim := mini(expertise_limit(ch), opts.size())
+	if ex.size() > expertise_limit(ch):
+		return "Too much Expertise: untick %d." % (ex.size() - expertise_limit(ch))
+	if ex.size() < lim:
+		return "Choose %d more Expertise." % (lim - ex.size())
+	return ""
+
 ## Keyed choices a newly gained feature asks for (draconic ancestry, armor model...).
 static func feature_choices(features: Array) -> Array:
 	var out: Array = []

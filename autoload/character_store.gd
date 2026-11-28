@@ -8,6 +8,7 @@ const PORTRAIT_SIZE := 256
 const MONSTER_DIR := "user://monsters"
 const BG_DIR := "user://backgrounds"
 const BG_MAX := 2560
+const CAMPAIGN_DIR := "user://campaigns"   # the DM's scene book for each game (see Session "scenes")
 
 var _tex_cache := {}
 var portrait_bytes := {}  # key -> PackedByteArray (received over the network or loaded)
@@ -15,7 +16,7 @@ var bg_bytes := {}   # key -> jpg bytes
 var _bg_cache := {}
 
 func _ready() -> void:
-	for d in [CHAR_DIR, PORTRAIT_DIR, MAP_DIR, MONSTER_DIR, BG_DIR]:
+	for d in [CHAR_DIR, PORTRAIT_DIR, MAP_DIR, MONSTER_DIR, BG_DIR, CAMPAIGN_DIR]:
 		DirAccess.make_dir_recursive_absolute(d)
 	for m in list_custom_monsters():
 		Data.register_monster(m)
@@ -163,6 +164,45 @@ func load_map(name: String) -> Dictionary:
 	var d = Data.normalize(JSON.parse_string(FileAccess.get_file_as_string(p)))
 	return d if d is Dictionary else {}
 
+# ---------------------------------------------------------------- scene books
+# One file per game name, in Godot's binary variant format (scenes hold creatures with Vector2i cells and
+# fog-of-war masks, which JSON would flatten).
+
+func _campaign_path(game: String) -> String:
+	return CAMPAIGN_DIR + "/" + game.strip_edges().validate_filename() + ".scenes"
+
+## Games with a saved scene book (file names).
+func list_campaigns() -> Array:
+	var out: Array = []
+	var dir = DirAccess.open(CAMPAIGN_DIR)
+	if dir:
+		for f in dir.get_files():
+			if f.ends_with(".scenes"):
+				out.append(f.get_basename())
+	out.sort()
+	return out
+
+func save_campaign(game: String, book: Dictionary) -> void:
+	if game.strip_edges().validate_filename() == "":
+		return
+	DirAccess.make_dir_recursive_absolute(CAMPAIGN_DIR)
+	var f = FileAccess.open(_campaign_path(game), FileAccess.WRITE)
+	if f:
+		f.store_var(book)
+
+func load_campaign(game: String) -> Dictionary:
+	var p := _campaign_path(game)
+	if game.strip_edges().validate_filename() == "" or not FileAccess.file_exists(p):
+		return {}
+	var f = FileAccess.open(p, FileAccess.READ)
+	if f == null:
+		return {}
+	var d = f.get_var()
+	return d if d is Dictionary and d.get("scenes", null) is Dictionary else {}
+
+func delete_campaign(game: String) -> void:
+	if FileAccess.file_exists(_campaign_path(game)):
+		DirAccess.remove_absolute(_campaign_path(game))
 
 # ---------------------------------------------------------------- custom monsters
 

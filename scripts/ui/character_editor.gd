@@ -139,6 +139,14 @@ func _add_premades() -> void:
 	_reload_list()
 
 func _save() -> void:
+	ch.skills = Progression.chosen_skills(ch)
+	var why := Progression.proficiency_problem(ch)
+	if why != "":
+		title_lbl.text = "Not saved: " + why
+		for t in tabs.get_tab_count():
+			if tabs.get_tab_title(t) == ("Basics" if why.begins_with("Background") else "Skills"):
+				tabs.current_tab = t
+		return
 	_backup_before_save()
 	CharacterStore.save_character(ch)
 	_reload_list(ch.id)
@@ -346,7 +354,18 @@ func _tab_basics() -> void:
 	var bgs: Array = []
 	for b in Data.BACKGROUNDS:
 		bgs.append([b, "%s  (%s)" % [Data.pretty(b), ", ".join(Data.BACKGROUNDS[b].map(func(s): return Data.pretty(s)))]])
-	_row(form, "Background", UIKit.option(bgs, ch.background, func(id): ch.background = id; _changed(true)))
+	bgs.append(["custom", "Custom background…  (PHB p.125: pick your own)"])
+	_row(form, "Background", UIKit.option(bgs, ch.background, func(id):
+		if id == "custom" and Crafting.custom_bg(ch).is_empty():
+			ch.custom_bg = Crafting.new_custom_bg(str(ch.background))
+		ch.background = id
+		_changed(true)))
+	if ch.background == "custom":
+		_custom_bg_form(form)
+	var feat_bg := Crafting.bg_feature(ch)
+	if not feat_bg.is_empty():
+		var fl := _wl("Feature: %s. %s" % [feat_bg[0], feat_bg[1]], 13, UIKit.MUTED)
+		form.add_child(fl)
 	_row(form, "Alignment", UIKit.line(str(ch.get("alignment", "")), "e.g. Neutral Good", func(t): ch.alignment = t))
 	var notes = TextEdit.new()
 	notes.text = str(ch.get("notes", ""))
@@ -358,6 +377,59 @@ func _tab_basics() -> void:
 	for t in race.get("traits", []) + Data.subrace(ch.race, ch.subrace).get("traits", []):
 		traits += "[b]%s.[/b] %s\n" % [t.name, t.desc]
 	v.add_child(UIKit.rich("[color=#c9a14a]Racial traits[/color]\n" + traits))
+
+## A custom background (PHB p.125): a name, two skills, two tool proficiencies or languages, one background's
+## feature and one background's starting equipment.
+func _custom_bg_form(form: Control) -> void:
+	var cb: Dictionary = Crafting.custom_bg(ch)
+	_row(form, "  Name", UIKit.line(str(cb.get("name", "")), "e.g. Exiled Alchemist", func(t): cb.name = t; ch.custom_bg = cb; _changed()))
+	var sk_items: Array = []
+	for s in Data.SKILLS:
+		sk_items.append([s, "%s (%s)" % [Data.pretty(s), str(Data.SKILLS[s]).to_upper()]])
+	var skills: Array = cb.get("skills", ["athletics", "insight"])
+	while skills.size() < 2:
+		skills.append("perception")
+	var sh = UIKit.hbox(4)
+	for i in 2:
+		var idx := i
+		sh.add_child(UIKit.expand(UIKit.option(sk_items, skills[i], func(id):
+			skills[idx] = id
+			cb.skills = skills
+			ch.custom_bg = cb
+			_changed(true))))
+	_row(form, "  Two skills", sh)
+	var tl_items: Array = []
+	for t in Crafting.all_tools():
+		tl_items.append([t, Crafting.tool_name(t)])
+	for l in Crafting.LANGUAGES:
+		tl_items.append(["lang:" + l, "Language: " + l])
+	var tools: Array = cb.get("tools", [])
+	while tools.size() < 2:
+		tools.append("lang:" + str(Crafting.LANGUAGES[tools.size() + 1]))
+	var th = UIKit.hbox(4)
+	for i in 2:
+		var idx := i
+		var o = UIKit.option(tl_items, tools[i], func(id):
+			tools[idx] = id
+			cb.tools = tools
+			ch.custom_bg = cb
+			_changed(true))
+		o.fit_to_longest_item = false
+		th.add_child(UIKit.expand(o))
+	_row(form, "  Two tools or languages", th)
+	var bg_items: Array = []
+	for b in Crafting.BACKGROUND_FEATURES:
+		bg_items.append([b, "%s (%s)" % [Crafting.BACKGROUND_FEATURES[b][0], Data.pretty(b)]])
+	_row(form, "  Feature", UIKit.option(bg_items, str(cb.get("feature", "soldier")), func(id): cb.feature = id; ch.custom_bg = cb; _changed(true)))
+	var kit_items: Array = []
+	for b in Inventory.BACKGROUND_KIT:
+		kit_items.append([b, "%s's (%d gp)" % [Data.pretty(b), int(Inventory.BACKGROUND_GOLD.get(b, 10))]])
+	var ko = UIKit.option(kit_items, str(cb.get("kit", "soldier")), func(id): cb.kit = id; ch.custom_bg = cb; _changed())
+	ko.tooltip_text = "Whose starting equipment and gold you get (Inventory tab: Reset to starting equipment)."
+	_row(form, "  Equipment as", ko)
+	var why := Crafting.custom_problem(ch)
+	if why != "":
+		form.add_child(_wl(why, 13, UIKit.BAD))
 
 func _default_subrace() -> void:
 	var race = Data.race(ch.race)
@@ -493,27 +565,11 @@ func _tab_classes() -> void:
 			asi.pop_back()
 	# Class options.
 	var st = Rules.derive(ch)
-	var f: Dictionary = st.features
-	if f.has("fighting_style") or f.has("additional_fighting_style") or "fighting_initiate" in st.feats:
-		var n = 1 + (1 if f.has("additional_fighting_style") else 0) + (1 if "fighting_initiate" in st.feats else 0)
-		_multi_pick(v, "Fighting Styles (pick %d)" % n, Data.FIGHTING_STYLES, "fighting_styles", n)
-	if f.has("combat_superiority"):
-		var fl: int = st.class_levels.get("fighter", 3)
-		_multi_pick(v, "Maneuvers (pick %d)" % (3 if fl < 7 else (5 if fl < 10 else (7 if fl < 15 else 9))), Data.MANEUVERS, "maneuvers", 9)
-	if f.has("metamagic"):
-		var sl2: int = st.class_levels.get("sorcerer", 3)
-		_multi_pick(v, "Metamagic (pick %d)" % (2 if sl2 < 10 else (3 if sl2 < 17 else 4)), Data.METAMAGIC, "metamagic", 4)
-	if f.has("eldritch_invocations"):
-		_multi_pick(v, "Eldritch Invocations", Data.INVOCATIONS, "invocations", 8)
-	if f.has("infuse_item"):
-		_multi_pick(v, "Infusions (active)", Data.INFUSIONS, "infusions", 6)
-	if f.has("dragon_ancestor") or f.has("draconic_resilience"):
-		var types: Array = []
-		for t in ["acid", "cold", "fire", "lightning", "poison"]:
-			types.append([t, t.capitalize()])
-		_row(v, "Draconic ancestry", UIKit.option(types, ch.choices.get("dragon_ancestor", "fire"), func(id): ch.choices.dragon_ancestor = id; _changed()))
-	if f.has("armor_model"):
-		_row(v, "Armor model", UIKit.option([["guardian", "Guardian (Thunder Gauntlets)"], ["infiltrator", "Infiltrator (Lightning Launcher)"]], ch.choices.get("armor_model", "guardian"), func(id): ch.choices.armor_model = id; _changed()))
+	for o in Progression.option_limits(ch):
+		_multi_pick(v, str(o.title), o.options, str(o.key), int(o.limit))
+	for fc in Progression.feature_choices(st.features.keys()):
+		var key := str(fc.key)
+		_row(v, str(fc.title), UIKit.option(fc.items, ch.choices.get(key, fc.default), func(id): ch.choices[key] = id; _changed()))
 	if "elemental_adept" in st.feats:
 		var t2: Array = []
 		for t in ["acid", "cold", "fire", "lightning", "thunder"]:
@@ -526,10 +582,21 @@ func _tab_classes() -> void:
 		txt += "[b]%s[/b] [color=#8a7fa0](%s)[/color]%s\n%s\n\n" % [fi.name, fi.src, "  [color=#5cc892]⚙ automated[/color]" if fi.auto else "", fi.desc]
 	v.add_child(UIKit.rich(txt))
 
+## Checkboxes for a limited class choice: once `limit` are ticked, the rest are disabled.
 func _multi_pick(parent: Control, title: String, options: Dictionary, key: String, limit: int) -> void:
-	parent.add_child(UIKit.lbl(title, 16, UIKit.GOLD))
+	if not ch.get(key, null) is Array:
+		ch[key] = []
+	var head = UIKit.lbl("", 16, UIKit.GOLD)
+	parent.add_child(head)
 	var grid = GridContainer.new()
 	grid.columns = 2
+	var boxes: Array = []
+	var sync := func():
+		var arr: Array = ch[key]
+		head.text = "%s: %d / %d chosen" % [title, arr.size(), limit]
+		head.add_theme_color_override("font_color", UIKit.BAD if arr.size() > limit else UIKit.GOLD)
+		for b in boxes:
+			b.disabled = not b.button_pressed and arr.size() >= limit
 	for id in options:
 		var oid: String = id
 		var cb = UIKit.check(Data.pretty(oid), oid in ch[key], func(p):
@@ -538,9 +605,12 @@ func _multi_pick(parent: Control, title: String, options: Dictionary, key: Strin
 				arr.append(oid)
 			elif not p:
 				arr.erase(oid)
+			sync.call()
 			_changed())
 		cb.tooltip_text = options[id]
+		boxes.append(cb)
 		grid.add_child(cb)
+	sync.call()
 	parent.add_child(grid)
 
 ## The class's starting weapons and armor. A new character (never saved) also gets its starting inventory:
@@ -608,36 +678,119 @@ func _tab_abilities() -> void:
 
 func _tab_skills() -> void:
 	var v = _page("Skills")
-	var cd = Data.cls(ch.classes[0].id)
-	var allowed: Array = cd.get("skill_list", [])
-	var bg_sk: Array = Data.BACKGROUNDS.get(ch.background, [])
-	var race_sk: Array = Data.race(ch.race).get("skills", [])
-	var n = int(cd.get("skill_count", 2)) + int(Data.race(ch.race).get("skill_choices", 0))
-	v.add_child(_wl("Choose %d skills (%s class list%s). Background and racial skills are automatic." % [n, cd.name, " + race" if Data.race(ch.race).get("skill_choices", 0) else ""], 14, UIKit.MUTED))
+	# Skills granted by background or race never use a choice: drop stale duplicates.
+	var bg_sk: Array = Crafting.bg_skills(ch)
+	ch.skills = Progression.chosen_skills(ch)
+	var pools := Progression.skill_pools(ch)
+	var need := Progression.skill_choice_count(ch)
+	var exp_lim := Progression.expertise_limit(ch)
+	var src: PackedStringArray = []
+	for p in pools:
+		src.append("%d from %s" % [int(p.count), "any skill (%s)" % p.source if "*" in p.list else "the %s list" % p.source])
+	v.add_child(_wl("Skills: %d / %d chosen (%s). Background and racial skills are automatic.%s" % [ch.skills.size(), need, ", ".join(src),
+		"\nExpertise: %d / %d chosen." % [ch.expertise.size(), exp_lim] if exp_lim > 0 or not ch.expertise.is_empty() else ""], 14, UIKit.GOLD))
+	var why := Progression.proficiency_problem(ch)
+	if why != "":
+		v.add_child(_wl(why, 14, UIKit.BAD))
 	var st = Rules.derive(ch)
+	var show_exp: bool = exp_lim > 0 or not ch.expertise.is_empty()
+	var full: bool = ch.skills.size() >= need
 	var grid = GridContainer.new()
-	grid.columns = 4
+	grid.columns = 4 if show_exp else 3
 	grid.add_theme_constant_override("h_separation", 16)
-	for h in ["Skill", "Proficient", "Expertise", "Bonus"]:
+	for h in (["Skill", "Proficient", "Expertise", "Bonus"] if show_exp else ["Skill", "Proficient", "Bonus"]):
 		grid.add_child(UIKit.lbl(h, 13, UIKit.MUTED))
 	for s in Data.SKILLS:
 		var sk: String = s
-		var auto: bool = sk in bg_sk or sk in race_sk
-		var on_list: bool = "*" in allowed or sk in allowed
-		grid.add_child(UIKit.lbl("%s (%s)%s" % [Data.pretty(sk), Data.SKILLS[sk].to_upper(), "  •" if on_list else ""], 15, UIKit.INK if on_list else UIKit.MUTED))
-		var pc = UIKit.check("auto" if auto else "", auto or sk in ch.skills, func(p):
+		var auto: String = "background" if sk in bg_sk else ("race" if sk in st.skill_prof and not sk in ch.skills else "")
+		var mine: bool = sk in ch.skills
+		var can_add: bool = auto == "" and not mine and Progression.skills_placed(pools, ch.skills + [sk]) > ch.skills.size()
+		grid.add_child(UIKit.lbl("%s (%s)" % [Data.pretty(sk), Data.SKILLS[sk].to_upper()], 15, UIKit.INK if auto != "" or mine or can_add else UIKit.MUTED))
+		var pc = UIKit.check(auto, auto != "" or mine, func(p):
 			if p and not sk in ch.skills: ch.skills.append(sk)
-			elif not p: ch.skills.erase(sk)
+			elif not p:
+				ch.skills.erase(sk)
+				ch.expertise.erase(sk)
 			_changed(true))
-		pc.disabled = auto
+		pc.disabled = auto != "" or not (mine or can_add)
+		if auto == "" and not mine and not can_add:
+			pc.tooltip_text = "All your skill choices are used: untick one first." if full else "Not on a skill list you can still choose from."
 		grid.add_child(pc)
-		grid.add_child(UIKit.check("", sk in ch.expertise, func(p):
-			if p and not sk in ch.expertise: ch.expertise.append(sk)
-			elif not p: ch.expertise.erase(sk)
-			_changed(true)))
+		if show_exp:
+			var has_exp: bool = sk in ch.expertise
+			var ec = UIKit.check("", has_exp, func(p):
+				if p and not sk in ch.expertise: ch.expertise.append(sk)
+				elif not p: ch.expertise.erase(sk)
+				_changed(true))
+			ec.disabled = not has_exp and (not sk in st.skill_prof or ch.expertise.size() >= exp_lim)
+			grid.add_child(ec)
 		grid.add_child(UIKit.lbl(Rules.fmt_mod(int(st.skills[sk])), 16, UIKit.GOLD))
 	v.add_child(grid)
-	v.add_child(_wl("Chosen: %d / %d   (• = on your class list; Expertise comes from Rogue, Bard and some feats)" % [ch.skills.size(), n], 14, UIKit.MUTED))
+	_tools_section(v, st)
+
+## Tool proficiencies: what class, background and race grant (choosing where they let you choose), extras from
+## feats or training, and a rogue's Expertise with thieves' tools.
+func _tools_section(v: Control, st: Dictionary) -> void:
+	v.add_child(UIKit.header("Tool proficiencies", 18))
+	v.add_child(_wl("Proficiency with a tool adds your proficiency bonus to checks made with it, and lets you craft items with it during downtime (🔨 Crafting in a game).", 13, UIKit.MUTED))
+	var grid = GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 16)
+	for g in Crafting.grants(ch):
+		var gr: Dictionary = g
+		grid.add_child(UIKit.lbl(str(gr.source), 14, UIKit.MUTED))
+		if gr.has("id"):
+			grid.add_child(UIKit.lbl(Crafting.tool_name(str(gr.id)), 15))
+			continue
+		var items: Array = []
+		for t in Crafting.all_tools(gr.of):
+			items.append([t, Crafting.tool_name(t)])
+		var o = UIKit.option(items, Crafting.pick_of(ch, gr), func(id):
+			var picks = ch.get("tool_picks", {})
+			if not picks is Dictionary:
+				picks = {}
+			picks[gr.key] = id
+			ch.tool_picks = picks
+			_changed(true))
+		o.tooltip_text = "Choose a %s." % Crafting.pick_label(gr.of)
+		grid.add_child(o)
+	v.add_child(grid)
+	# Extras: a feat, downtime training (PHB p.187: 250 days and 250 gp), or the DM's say-so.
+	var own: Array = ch.get("tools", []) if ch.get("tools", []) is Array else []
+	var eh = UIKit.hbox(6)
+	eh.add_child(UIKit.lbl("Other tools (feats, training, the DM):", 14, UIKit.MUTED))
+	for t in own:
+		var tid := str(t)
+		eh.add_child(UIKit.btn("%s ✕" % Crafting.tool_name(tid), func():
+			own.erase(tid)
+			ch.tools = own
+			_changed(true), "Remove this proficiency"))
+	v.add_child(eh)
+	var add_items: Array = []
+	for t in Crafting.all_tools():
+		if not t in st.tools:
+			add_items.append([t, Crafting.tool_name(t)])
+	if not add_items.is_empty():
+		var pick := [str(add_items[0][0])]
+		var ah = UIKit.hbox(6)
+		var ao = UIKit.option(add_items, pick[0], func(id): pick[0] = id)
+		ao.fit_to_longest_item = false
+		ah.add_child(UIKit.expand(ao))
+		ah.add_child(UIKit.btn("Add proficiency", func():
+			if not pick[0] in own:
+				own.append(pick[0])
+			ch.tools = own
+			_changed(true), "A tool proficiency from somewhere else: a feat, learning it in downtime (250 days, 250 gp), the DM."))
+		v.add_child(ah)
+	# PHB p.96: a rogue's Expertise can go on thieves' tools instead of a skill.
+	if Rules.class_level(ch, "rogue") > 0 and "thieves_tools" in st.tools:
+		var has_tt: bool = "thieves_tools" in ch.expertise
+		var tt = UIKit.check("Expertise with thieves' tools (uses one of your Expertise choices)", has_tt, func(p):
+			if p and not "thieves_tools" in ch.expertise: ch.expertise.append("thieves_tools")
+			elif not p: ch.expertise.erase("thieves_tools")
+			_changed(true))
+		tt.disabled = not has_tt and ch.expertise.size() >= Progression.expertise_limit(ch)
+		v.add_child(tt)
 
 # ---------------------------------------------------------------- inventory
 
@@ -902,7 +1055,7 @@ func _refresh_sheet() -> void:
 		return
 	var st = Rules.derive(ch)
 	var t = "[font_size=22][color=#c9a14a]%s[/color][/font_size]\n" % ch.get("name", "")
-	t += "[color=#a59cb5]%s %s • %s[/color]\n\n" % [CombatantFactory._race_name(ch), Rules.class_summary(ch), Data.pretty(ch.get("background", ""))]
+	t += "[color=#a59cb5]%s %s • %s[/color]\n\n" % [CombatantFactory._race_name(ch), Rules.class_summary(ch), Crafting.bg_name(ch)]
 	t += "[b]HP[/b] %d   [b]AC[/b] %d [color=#8a7fa0](%s)[/color]   [b]Speed[/b] %d ft   [b]Init[/b] %s   [b]PB[/b] +%d\n" % [st.max_hp, st.ac, st.ac_note, st.speed, Rules.fmt_mod(st.initiative), st.prof]
 	t += "[b]Passive Perception[/b] %d%s\n\n" % [st.passive_perception, ("   [b]Darkvision[/b] %d ft" % st.darkvision) if st.darkvision > 0 else ""]
 	t += "[table=6]"
@@ -918,7 +1071,18 @@ func _refresh_sheet() -> void:
 	var sk: PackedStringArray = []
 	for s in st.skill_prof:
 		sk.append("%s %s" % [Data.pretty(s), Rules.fmt_mod(st.skills[s])])
-	t += "[b]Skills[/b] " + ", ".join(sk) + "\n\n"
+	t += "[b]Skills[/b] " + ", ".join(sk) + "\n"
+	var tl: PackedStringArray = []
+	for tid in st.tools:
+		var ab := str(Crafting.TOOL_ABILITY.get(tid, "dex"))
+		tl.append("%s %s" % [Crafting.tool_name(tid), Rules.fmt_mod(Crafting.check_bonus({"mods": st.mods, "prof": st.prof, "tools": st.tools,
+			"tool_exp": st.get("tool_exp", []), "features": st.features}, tid, ab))])
+	if not tl.is_empty():
+		t += "[b]Tools[/b] " + ", ".join(tl) + "\n"
+	var langs := Crafting.bg_languages(ch)
+	if not langs.is_empty():
+		t += "[b]Languages[/b] " + ", ".join(langs) + "\n"
+	t += "\n"
 	t += "[color=#c9a14a]Attacks[/color]\n"
 	for w in st.weapons:
 		var dmg: PackedStringArray = []

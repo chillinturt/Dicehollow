@@ -58,17 +58,7 @@ const BACKGROUND_KIT := {"acolyte": ["holy_symbol_amulet", "book", "robes", "clo
 	"haunted_one": ["chest", "clothes_common", "pouch"], "far_traveler": ["clothes_travelers", "lute", "pouch"],
 	"city_watch": ["manacles", "signal_whistle", "clothes_common", "pouch"], "clan_crafter": ["smiths_tools", "clothes_travelers", "pouch"],
 	"cloistered_scholar": ["robes", "ink", "ink_pen", "parchment", "pouch"]}
-## Tool proficiencies (PHB chapters 2-4). Where a class, background or race lets you pick one ("an artisan's
-## tool of your choice", "one gaming set"), the first listed is the default: a sheet can name others in its
-## "tools" list. First class / multiclassing into the class.
-const CLASS_TOOLS := {"rogue": ["thieves_tools"], "artificer": ["thieves_tools", "tinkers_tools"], "druid": ["herbalism_kit"],
-	"bard": ["lute", "flute", "lyre"], "monk": ["brewers_supplies"]}
-const MC_CLASS_TOOLS := {"rogue": ["thieves_tools"], "artificer": ["thieves_tools", "tinkers_tools"], "bard": ["lute"]}
-const BACKGROUND_TOOLS := {"charlatan": ["disguise_kit", "forgery_kit"], "criminal": ["dice_set", "thieves_tools"],
-	"entertainer": ["disguise_kit", "lute"], "folk_hero": ["carpenters_tools"], "guild_artisan": ["smiths_tools"],
-	"hermit": ["herbalism_kit"], "noble": ["playing_cards"], "outlander": ["flute"], "sailor": ["navigators_tools"],
-	"soldier": ["dice_set"], "urchin": ["disguise_kit", "thieves_tools"], "far_traveler": ["lute"], "clan_crafter": ["smiths_tools"]}
-const RACE_TOOLS := {"dwarf": ["smiths_tools"], "gnome/rock": ["tinkers_tools"]}
+## Tool proficiencies (which class, background and race grant what, and the player's picks): see Crafting.
 ## Artificer infusions (Tasha's Cauldron) put on one chosen item each. WEAPON_INFUSIONS go on a weapon.
 const WEAPON_INFUSIONS := ["enhanced_weapon", "repeating_shot", "radiant_weapon"]
 ## Replicate Magic Item: what an artificer of at least this level can make (the ones the game has).
@@ -687,26 +677,10 @@ static func attune_problem(h: Dictionary, entry: Dictionary, info: Dictionary) -
 			return "Only a %s can attune to it." % req
 	return ""
 
-## The tools a character is proficient with (item ids): class, background and race grants, plus any the sheet
-## lists in "tools" (the player's own picks).
+## The tools a character is proficient with (item ids, and vehicles): class, background and race grants with the
+## player's picks, plus any extras the sheet lists in "tools". See Crafting.tool_profs.
 static func tool_profs(ch: Dictionary) -> Array:
-	var out: Array = []
-	var add_all := func(arr: Array) -> void:
-		for t in arr:
-			if not str(t) in out and not Data.item(str(t)).is_empty():
-				out.append(str(t))
-	var i := 0
-	for c in ch.get("classes", []):
-		add_all.call((CLASS_TOOLS if i == 0 else MC_CLASS_TOOLS).get(str(c.get("id", "")), []))
-		i += 1
-	add_all.call(BACKGROUND_TOOLS.get(str(ch.get("background", "")), []))
-	var race := str(ch.get("race", ""))
-	add_all.call(RACE_TOOLS.get(race, []))
-	add_all.call(RACE_TOOLS.get("%s/%s" % [race, str(ch.get("subrace", ""))], []))
-	var own = ch.get("tools", [])
-	if own is Array:
-		add_all.call(own)
-	return out
+	return Crafting.tool_profs(ch)
 
 ## Whether `c` (a combatant or sheet) carries item `id` where it can use it (not packed in a bag of holding).
 static func has_item(c: Dictionary, id: String) -> bool:
@@ -1181,7 +1155,7 @@ static func _take_stock(shop: Dictionary, id: String, qty: int) -> void:
 ## roll_starting_gold.)
 static func starting_inventory(ch: Dictionary) -> void:
 	ch.inventory = []
-	ch.coins = {"pp": 0, "gp": int(BACKGROUND_GOLD.get(str(ch.get("background", "")), 10)), "ep": 0, "sp": 0, "cp": 0}
+	ch.coins = {"pp": 0, "gp": int(BACKGROUND_GOLD.get(Crafting.bg_kit(ch), 10)), "ep": 0, "sp": 0, "cp": 0}
 	var eq: Dictionary = ch.get("equipment", {})
 	var ab := int(eq.get("armor_bonus", 0))
 	var wb := int(eq.get("weapon_bonus", 0))
@@ -1205,8 +1179,11 @@ static func starting_inventory(ch: Dictionary) -> void:
 	for kid in CLASS_KIT.get(first, []):
 		add(ch, str(kid), 1)
 	# The background's own kit (clothes, tools, a pouch for the gold...), skipping what the class already gave.
-	for bid in BACKGROUND_KIT.get(str(ch.get("background", "")), []):
-		var bd := Data.item(str(bid))
+	# A tool "of your choice" in the kit is the one the player picked (Crafting.kit_swaps).
+	var swaps := Crafting.kit_swaps(ch)
+	for kit_id in BACKGROUND_KIT.get(Crafting.bg_kit(ch), []):
+		var bid := str(swaps.get(str(kit_id), kit_id))
+		var bd := Data.item(bid)
 		var owned := count(ch, str(bid)) > 0
 		var unique: bool = str(bd.get("kind", "")) == "weapon" or str(bd.get("cat", "")) in ["tool", "focus"]
 		if not bd.is_empty() and not (owned and unique):
@@ -2223,7 +2200,12 @@ static func light_sources(c: Dictionary) -> Array:
 	var out: Array = []
 	for e in c.get("effects", []):
 		if e.has("light_uid") and int(e.get("light_ft", 0)) > 0:
-			out.append({"ft": int(e.light_ft), "cone": bool(Data.item(str(e.get("light_id", ""))).get("light", {}).get("cone", false))})
+			var li: Dictionary = Data.item(str(e.get("light_id", ""))).get("light", {})
+			out.append({"ft": int(e.light_ft), "bright": int(e.get("light_bright", li.get("bright", int(e.light_ft) / 2))), "cone": bool(li.get("cone", false)), "eid": str(e.get("eid", ""))})
+		elif str(e.get("spell", "")) != "" and int(e.get("light_ft", 0)) > 0:
+			# A light spell on the creature or something it holds (Light, Continual Flame).
+			out.append({"ft": int(e.light_ft), "bright": int(e.get("light_bright", int(e.light_ft) / 2)), "cone": false,
+				"spell": str(e.spell), "level": int(e.get("light_level", Data.spell(str(e.spell)).get("level", 0))), "eid": str(e.get("eid", ""))})
 	if c.get("inventory", null) is Array:
 		for e in c.inventory:
 			if not e.get("eq", false) or not active(e):
@@ -2416,7 +2398,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			if str(li.get("fuel", "")) == "" and not d.has("effects") and not is_magic(d):
 				take(c, str(e.uid), 1)
 				e = {"uid": "burning_" + str(d.id), "id": d.id}
-			eng.add_effect(c, {"name": "%s (lit)" % str(d.name), "src": c.id, "light_uid": str(e.uid), "light_ft": int(li.get("ft", 20)), "light_id": str(d.id),
+			eng.add_effect(c, {"name": "%s (lit)" % str(d.name), "src": c.id, "light_uid": str(e.uid), "light_ft": int(li.get("ft", 20)), "light_bright": int(li.get("bright", int(li.get("ft", 20)) / 2)), "light_id": str(d.id),
 				"rounds": hours * 600, "tick_cid": c.id, "tick_on": "end"})
 			eng.log_line("%s lights %s: light out to %d ft." % [eng.nm(c), _a(str(d.name).to_lower()), int(li.get("ft", 20))])
 		"zone":

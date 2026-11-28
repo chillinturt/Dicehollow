@@ -11,6 +11,8 @@ signal portrait_arrived(key: String)
 signal bg_arrived(key: String)
 signal session_ended(reason: String)
 signal sheets_changed
+signal scenes_changed                                       # server: the scene book changed
+signal scene_view_arrived(view: Dictionary, shown: bool)    # a picture of a scene to look at (see scene_view)
 
 const DEFAULT_PORT := 7777
 const AI_DELAY := 0.7
@@ -38,6 +40,25 @@ var last_end_reason := ""  # why the last game ended (shown on the main menu)
 ## Character sheets of the PCs in the game (cid -> character dictionary without its history), kept in
 ## sync on every peer so party members can read each other's sheets and level plans.
 var sheets := {}
+## The scene book (server only; see "scenes" below): id -> {"id", "name", "shown", "map", "live"}.
+var scenes := {}
+var scene_order: Array = []
+var active_scene := ""
+var campaign_name := ""   # the game the book is saved under ("" = not saved)
+var _scene_seq := 0
+## Backstage editing (server only; see "backstage" below): the scene the DM is working on away from the party.
+var edit_scene := ""
+var _edit: Dictionary = {}     # {"state", "engine", "ai"} of that scene
+var _live: Dictionary = {}     # the live game, set aside while a backstage request runs
+var _backstage := false        # true while `state` / `engine` are the backstage scene's
+var _edit_events: Variant = null
+## What this screen shows: the backstage scene while the DM edits one, otherwise the live game.
+var vstate: Dictionary:
+	get:
+		return _edit.state if not _edit.is_empty() else state
+var vengine: CombatEngine:
+	get:
+		return _edit.engine if not _edit.is_empty() else engine
 
 func _ready() -> void:
 	multiplayer.peer_connected.connect(_on_peer_connected)
@@ -82,6 +103,7 @@ func host(dm_name: String, gname: String, port := DEFAULT_PORT, map_w := 24, map
 	my_name = dm_name
 	game_name = gname
 	players = {1: {"name": dm_name + " (DM)", "cids": []}}
+	_clear_scenes()
 	_set_state(EngineBase.new_state(map_w, map_h))
 	state.name = gname
 	state.advancement = "milestone"
@@ -95,6 +117,7 @@ func start_offline(dm_name: String, map_w := 24, map_h := 16) -> void:
 	my_name = dm_name
 	game_name = "Solo Session"
 	players = {1: {"name": dm_name + " (DM)", "cids": []}}
+	_clear_scenes()
 	_set_state(EngineBase.new_state(map_w, map_h))
 	state.name = game_name
 	state.advancement = "milestone"
@@ -118,6 +141,8 @@ func join(ip: String, port: int, player_name: String, character: Dictionary) -> 
 	return OK
 
 func leave() -> void:
+	if is_dm() and is_server():
+		_save_campaign()
 	if multiplayer.multiplayer_peer:
 		multiplayer.multiplayer_peer.close()
 	_reset()
@@ -127,7 +152,13 @@ func _reset() -> void:
 	role = ""
 	players = {}
 	sheets = {}
+	_clear_scenes()
 	_set_state(EngineBase.new_state(24, 16))
+
+## The DM closing the window keeps the scene book.
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST and role == "dm" and is_server():
+		_save_campaign()
 
 func _default_spawns() -> void:
 	var sp: Array = []
@@ -358,6 +389,11 @@ func _valid_dice(expr: String) -> bool:
 func _broadcast(events: Array) -> void:
 	if not is_server():
 		return
+	if _backstage:
+		# A backstage edit: saved straight into the scene book and shown to the DM only (see _handle_backstage).
+		_commit_backstage()
+		_edit_events = events.duplicate()
+		return
 	if not engine.fix_wait.is_empty():
 		_fix_ask_player()
 		events = []
@@ -373,7 +409,9 @@ func _broadcast(events: Array) -> void:
 	_stream_update(events)
 	# Fog of war: whatever the party sees now (or saw along the way) is remembered.
 	Fog.update_seen(engine, events)
-	state_changed.emit(events)
+	_publish_scenes()
+	# The DM working backstage keeps the live game's log, but its moves and effects belong to another map.
+	state_changed.emit(events if _edit.is_empty() else events.filter(func(e): return e.get("t", "") == "log"))
 	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
 		_rpc_state.rpc(state, events)
 
@@ -481,6 +519,14 @@ func _handle(peer: int, req: Dictionary) -> void:
 	if str(req.get("type", "")) == "fix_choice":
 		_answer_fix(peer, req)
 		return
+	if peer == 1 and not _edit.is_empty():
+		var typ := str(req.get("type", ""))
+		if typ in BACKSTAGE_EDIT:
+			_handle_backstage(req)
+			return
+		if typ in BACKSTAGE_REFUSE:
+			status.emit("You're editing %s backstage. Go back to the party (↩ on the banner) to do that." % str(_edit.state.name))
+			return
 	if not state.get("pending_fix", {}).is_empty():
 		return  # a player is deciding whether to use an ability: the game waits for the answer
 	_fix_begin(func(): _handle(peer, req))
@@ -565,6 +611,11 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				engine.interactive = not _should_auto(c)
 				engine.execute(c.id, req.aid, req.get("params", {}))
 				engine.interactive = false
+		"face":
+			# Turn to aim a bullseye lantern (or any beam): free, on your own turn or out of combat.
+			if can_control(peer, c) and (dm or not state.in_combat or engine.is_turn_of(c)):
+				if not engine.face(c, req.get("to", null)):
+					return
 		"end_turn":
 			var cur = engine.current()
 			if can_control(peer, cur):
@@ -592,6 +643,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			_give(peer, c, engine.C(str(req.get("to", ""))), req)
 		"stash":
 			_stash(peer, c, req)
+		"craft":
+			_craft(peer, c, req)
 		"set_auto_fix":
 			# Switch one roll-fixing ability (Lucky...) between "ask me" and "use it automatically".
 			var fid := str(req.get("id", ""))
@@ -604,6 +657,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					_store_for_owner(c, sheets[c.id], "", {})
 					_broadcast_sheets()
 		# ---------------- DM tools
+		"dm_scene_add", "dm_scene_copy", "dm_scene_blank", "dm_scene_go", "dm_scene_edit", "dm_scene_set", "dm_scene_move", "dm_scene_remove", "dm_scene_show", "dm_scene_import":
+			if dm: _scene_op(req)
 		"dm_advancement":
 			if dm and str(req.get("mode", "")) in ["xp", "milestone"]:
 				state.advancement = req.mode
@@ -618,6 +673,9 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"dm_grant_level":
 			if dm:
 				_grant_level(_pc_targets(req))
+		"dm_downtime":
+			if dm:
+				_grant_downtime(_pc_targets(req), int(req.get("days", 0)))
 		"dm_shop":
 			if dm: _set_shop(req)
 		"dm_give":
@@ -634,6 +692,10 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm:
 				state.attune_free = bool(req.get("on", false))
 				engine.log_line("[color=#a59cb5]Attunement: %s.[/color]" % ("the DM allows attuning without a rest" if state.attune_free else "attuning or ending an attunement takes a short rest (DMG)"))
+		"dm_fabricate_free":
+			if dm:
+				state.fabricate_free = bool(req.get("on", false))
+				engine.log_line("[color=#a59cb5]Fabricate: %s.[/color]" % ("the party has raw materials on hand, so it costs nothing" if state.fabricate_free else "raw materials cost half the item's price"))
 		"dm_encumbrance":
 			if dm and str(req.get("mode", "")) in ["standard", "variant"]:
 				state.encumbrance = str(req.mode)
@@ -829,6 +891,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm: state.theme = req.theme
 		"dm_fog":
 			if dm: _set_fog(req)
+		"dm_light":
+			if dm: _set_light(str(req.get("light", "")))
 		"dm_fog_reset":
 			if dm:
 				Fog.reset(state)
@@ -1012,7 +1076,11 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 		return
 	var kind: String = str(req.get("kind", "check"))
 	var skill: String = str(req.get("skill", ""))
-	var ab: String = str(req.get("ability", Data.SKILLS.get(skill, "dex")))
+	# A check with a tool (thieves' tools, smith's tools, a gaming set...): Crafting.check_bonus.
+	var tool: String = str(req.get("tool", "")) if kind == "check" and Crafting.is_tool_id(str(req.get("tool", ""))) else ""
+	if tool != "":
+		skill = ""
+	var ab: String = str(req.get("ability", Crafting.TOOL_ABILITY.get(tool, Data.SKILLS.get(skill, "dex"))))
 	var dc: int = int(req.get("dc", 0))
 	var dmg_expr: String = str(req.get("damage", "")).strip_edges()
 	var dmg_total := 0
@@ -1023,6 +1091,8 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 			return
 		dmg_total = Dice.roll(dmg_expr).total
 	var what: String = (skill.replace("_", " ").capitalize() if skill != "" else Data.ABILITY_NAMES.get(ab, ab)) + (" save" if kind == "save" else " check")
+	if tool != "":
+		what = "%s (%s) check" % [Data.ABILITY_NAMES.get(ab, ab), Crafting.tool_name(tool)]
 	engine.log_line("[color=#ffd166]%s%s[/color]" % [what, (" (DC %d)" % dc) if dc > 0 else ""])
 	for t in who:
 		if not engine.alive(t):
@@ -1041,13 +1111,23 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 			var b2: int = engine.ability_mod(t, ab)
 			if skill != "":
 				b2 = int(t.get("skills", {}).get(skill, Data.monster(str(t.get("monster_id", ""))).get("skills", {}).get(skill, b2)))
+			var note := ""
+			if tool != "" and t.get("kind", "") == "pc":
+				b2 = Crafting.check_bonus(t, tool, ab)
+				if tool in t.get("tool_exp", []):
+					note = " (expertise)"
+				elif tool in t.get("tools", []):
+					note = " (proficient)"
+				# PHB p.154: the check is made with the tool. Without it, the DM decides; the log says so.
+				if t.get("inventory", null) is Array and not Crafting.VEHICLES.has(tool) and not Inventory.has_item(t, tool):
+					note += " [color=#e8b84a](no %s in the pack)[/color]" % Crafting.tool_name(tool).to_lower()
 			# Disadvantage on ability checks: exhaustion, poisoned, frightened (5e 2014).
 			var dis: bool = engine.exhaustion(t) >= 1 or engine.has_cond(t, "poisoned") or engine.has_cond(t, "frightened")
 			var r2 = Dice.roll_d20(-1 if dis else 0, t.tags.has("halfling_lucky"))
 			var tot: int = int(r2.roll) + b2
 			ok = dc <= 0 or tot >= dc
 			engine.dice_event(t.id, what.replace(" check", "") + ((" · DC %d" % dc) if dc > 0 else ""), EngineBase.d20_faces(r2), b2, tot, ("SUCCESS" if ok else "FAIL") if dc > 0 else "")
-			engine.log_line("  %s: %d%s %s = [b]%d[/b]%s" % [engine.nm(t), r2.roll, " (dis)" if dis else "", Rules.fmt_mod(b2), tot,
+			engine.log_line("  %s: %d%s %s = [b]%d[/b]%s%s" % [engine.nm(t), r2.roll, " (dis)" if dis else "", Rules.fmt_mod(b2), tot, note,
 				("  [color=%s]%s[/color]" % ["#7fdc7f" if ok else "#ff7f7f", "SUCCESS" if ok else "FAIL"]) if dc > 0 else ""])
 		if dmg_total > 0:
 			var amt: int = dmg_total if not ok else (dmg_total / 2 if req.get("half", true) else 0)
@@ -1129,7 +1209,8 @@ func _set_background(key: String, fit := false) -> void:
 		_resize(state.w, roundi(state.w * sz.y / sz.x))
 
 func _send_bg(key: String) -> void:
-	if key != "" and multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+	# Backstage, the image waits: the players get it when the party arrives there (_load_map sends it).
+	if key != "" and not _backstage and multiplayer.multiplayer_peer is ENetMultiplayerPeer:
 		_rpc_bg.rpc(key, CharacterStore.get_bg_bytes(key))
 
 func _resize(w: int, h: int) -> void:
@@ -1161,7 +1242,8 @@ func _resize(w: int, h: int) -> void:
 func _party_level() -> int:
 	var tot := 0
 	var n := 0
-	for c in engine.all_combatants():
+	var eng: CombatEngine = _live.engine if _backstage else engine  # backstage chests are for the real party
+	for c in eng.all_combatants():
 		if c.kind == "pc":
 			tot += int(c.get("level", 1))
 			n += 1
@@ -1189,7 +1271,17 @@ func _set_fog(req: Dictionary) -> void:
 	if f.shared != old.shared:
 		engine.log_line("[color=#a59cb5]%s[/color]" % ("The party shares its vision." if f.shared else "Each player now sees only what their own characters see."))
 	if f.range != old.range:
-		engine.log_line("[color=#a59cb5]%s[/color]" % ("Sight is unlimited (bright light)." if f.range == 0 else "Without darkvision, creatures see %d ft." % f.range))
+		engine.log_line("[color=#a59cb5]%s[/color]" % ("Sight is unlimited." if f.range == 0 else "Without darkvision, creatures see %d ft." % f.range))
+
+## Ambient light for the map (see Lighting): bright, daylight, dim or dark.
+func _set_light(light: String) -> void:
+	if not light in Lighting.AMBIENTS or light == Lighting.ambient_name(state):
+		return
+	state.light = light
+	var says := {"bright": "The area is brightly lit.", "daylight": "Direct sunlight floods the area.",
+		"dim": "Dim light: everything is lightly obscured (disadvantage on Perception that relies on sight).",
+		"dark": "Darkness: creatures without darkvision see only what torches and other lights reveal."}
+	engine.log_line("[color=#a59cb5]%s[/color]" % says[state.light])
 
 func map_snapshot() -> Dictionary:
 	var mons: Array = []
@@ -1206,7 +1298,7 @@ func map_snapshot() -> Dictionary:
 	for m in mons:
 		if Data.custom_monsters.has(m.mid):
 			custom[m.mid] = Data.custom_monsters[m.mid]
-	var snap := {"name": state.name, "w": state.w, "h": state.h, "cells": Array(state.cells), "monsters": mons, "spawns": spawns, "theme": state.get("theme", "stone"), "bg": state.get("bg", ""), "custom_monsters": custom, "fog": Fog.settings(state)}
+	var snap := {"name": state.name, "w": state.w, "h": state.h, "cells": Array(state.cells), "monsters": mons, "spawns": spawns, "theme": state.get("theme", "stone"), "bg": state.get("bg", ""), "custom_monsters": custom, "fog": Fog.settings(state), "light": Lighting.ambient_name(state)}
 	var ground: PackedByteArray = state.get("ground", PackedByteArray())
 	if ground.size() == state.w * state.h or not state.get("props", []).is_empty() or not state.get("labels", []).is_empty():
 		snap.ground = Array(ground) if ground.size() == state.w * state.h else []
@@ -1237,7 +1329,10 @@ func _load_dressing(m: Dictionary, w: int, h: int) -> void:
 				"kind": str(l.get("kind", "")).left(16), "style": str(l.get("style", "")).left(8)})
 	state.labels = labels.slice(0, 200)
 
-func _load_map(m: Dictionary) -> void:
+## Load a map. `live` (from the scene book, see _capture_scene) brings back a scene as the party left it: its
+## creatures with their wounds, hidden monsters, objects (opened chests, smashed walls), things on the ground
+## and what the party had explored. Without it the map's monsters arrive fresh.
+func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 	if state.in_combat:
 		engine.end_combat()
 	var w = int(m.get("w", 24))
@@ -1251,6 +1346,8 @@ func _load_map(m: Dictionary) -> void:
 	_load_dressing(m, w, h)
 	# Interactable objects, and the endless-map record if the map grows as the party explores.
 	MapObjects.load_into(engine, m.get("objects", []))
+	if live.get("objects", null) is Array:
+		state.objects = live.objects.duplicate(true)
 	state.stream = MapStream.clean(m.get("stream", {}))
 	# A new place: nothing explored yet. A map saved with fog settings brings them along.
 	Fog.reset(state)
@@ -1258,6 +1355,9 @@ func _load_map(m: Dictionary) -> void:
 		var mf: Dictionary = m.fog
 		state.fog = {"mode": str(mf.get("mode", "off")) if str(mf.get("mode", "off")) in Fog.MODES else "off",
 			"shared": bool(mf.get("shared", true)), "range": clampi(int(mf.get("range", 0)), 0, 1000)}
+	state.light = str(m.get("light", "bright")) if str(m.get("light", "bright")) in Lighting.AMBIENTS else "bright"
+	if live.get("seen", null) is Dictionary:
+		state.fog_seen = live.seen.duplicate(true)
 	for mid in m.get("custom_monsters", {}):
 		if not Data.monsters.has(mid):
 			CharacterStore.save_custom_monster(m.custom_monsters[mid])
@@ -1272,6 +1372,9 @@ func _load_map(m: Dictionary) -> void:
 	state.reserve = {}
 	state.zones = []
 	state.items = []
+	if not live.is_empty():
+		state.reserve = live.get("reserve", {}).duplicate(true)
+		state.items = live.get("items", []).duplicate(true)
 	# Open Rope Tricks belong to the old map: whoever was inside is back on the ground.
 	for c in engine.all_combatants():
 		engine.remove_effects_where(c, func(e): return e.get("tag", "") == "rope_trick")
@@ -1281,7 +1384,9 @@ func _load_map(m: Dictionary) -> void:
 		sp.append(Vector2i(int(p[0]), int(p[1])))
 	state.spawns = sp
 	var missing: Array = []
-	for mon in m.get("monsters", []):
+	if not live.is_empty():
+		_restore_creatures(live.get("creatures", []))
+	for mon in ([] if not live.is_empty() else m.get("monsters", [])):
 		if Data.monster(str(mon.mid)).is_empty():
 			missing.append(str(mon.mid))
 			continue
@@ -1305,6 +1410,495 @@ func _load_map(m: Dictionary) -> void:
 	engine.log_line("Map \"%s\" loaded." % state.name)
 	if not missing.is_empty():
 		engine.log_line("[color=#ff9c8f]Unknown monsters skipped: %s[/color]" % ", ".join(missing))
+
+# ================================================================ scenes
+# The DM's scene book: several maps prepared for one game (a town, the road, the dungeon). One scene is live
+# in `state`; the rest wait here, on the server only. Moving the party to another scene keeps the one they
+# left exactly as it was (see _capture_scene), so coming back finds the same wounded goblins, opened chests
+# and explored corridors. Players learn only the names of the scenes the DM shows them (state.scene_list)
+# and can look at those places, fog of war applied and never with monsters (scene_view).
+
+## A blank scene's terrain and the default for scenes added from maps saved without fog settings.
+func _blank_map(w: int, h: int) -> Dictionary:
+	var cells: Array = []
+	cells.resize(w * h)
+	cells.fill(EngineBase.FLOOR)
+	var sp: Array = []
+	for i in 6:
+		sp.append([2 + (i % 2), clampi(h / 2 - 3 + i, 0, h - 1)])
+	return {"name": "New scene", "w": w, "h": h, "cells": cells, "monsters": [], "spawns": sp, "theme": state.get("theme", "stone"),
+		"fog": Fog.preset(Fog.DEFAULT_PRESET), "light": "bright"}
+
+func _new_scene_id() -> String:
+	_scene_seq += 1
+	while scenes.has("s%d" % _scene_seq):
+		_scene_seq += 1
+	return "s%d" % _scene_seq
+
+## The live map becomes the book's first scene the first time the DM adds one (the party is there, so the
+## players see it).
+func _ensure_active_scene() -> void:
+	if active_scene != "" and scenes.has(active_scene):
+		return
+	var id := _new_scene_id()
+	scenes[id] = {"id": id, "name": str(state.name), "shown": true, "map": {}, "live": {}}
+	scene_order.push_front(id)
+	active_scene = id
+
+## Add a map (MapGenerator output, a saved map, a snapshot) to the book, hidden from players. A map without
+## fog settings gets the default (heavy) fog, so loading it later never reveals more than the party sees.
+func add_scene(m: Dictionary, shown := false) -> String:
+	_ensure_active_scene()
+	var map := m.duplicate(true)
+	map.erase("report")
+	if not map.get("fog", null) is Dictionary or map.fog.is_empty():
+		map.fog = Fog.preset(Fog.DEFAULT_PRESET)
+	if not str(map.get("light", "")) in Lighting.AMBIENTS:
+		map.light = "bright"
+	var nm := str(map.get("name", "")).strip_edges().left(60)
+	map.name = nm if nm != "" else "Scene %d" % (scenes.size() + 1)
+	var id := _new_scene_id()
+	scenes[id] = {"id": id, "name": map.name, "shown": shown, "map": map, "live": {}}
+	scene_order.append(id)
+	return id
+
+## Creatures that go with the party when it moves: the PCs, creatures the players control, and summons
+## of any of those. Everyone else stays in the scene.
+func _travelers() -> Dictionary:
+	var out := {}
+	for c in engine.all_combatants():
+		if c.kind == "pc" or (str(c.get("team", "")) == "party" and int(c.get("owner", 1)) != 1):
+			out[c.id] = true
+	var grew := true
+	while grew:
+		grew = false
+		for c in engine.all_combatants():
+			if not out.has(c.id) and out.has(str(c.get("summoner", ""))):
+				out[c.id] = true
+				grew = true
+	return out
+
+## Write the live map back into its scene record: the terrain as a map snapshot, plus everything that has
+## changed since it was loaded (see _load_map's `live`).
+func _capture_scene() -> void:
+	if active_scene == "" or not scenes.has(active_scene):
+		return
+	var sc: Dictionary = scenes[active_scene]
+	sc.map = map_snapshot()
+	sc.name = str(state.name)
+	var travel := _travelers()
+	var stay: Array = []
+	var stay_ids := {}
+	for c in engine.all_combatants():
+		if not travel.has(c.id):
+			stay_ids[c.id] = true
+	for c in engine.all_combatants():
+		if travel.has(c.id):
+			continue
+		var d: Dictionary = c.duplicate(true)
+		# Effects that came from someone leaving with the party (a PC's Hex, a grapple) don't stay behind.
+		d.effects = d.get("effects", []).filter(func(e): return str(e.get("src", "")) == "" or stay_ids.has(str(e.src)) or state.get("reserve", {}).has(str(e.src)))
+		stay.append(d)
+	sc.live = {"creatures": stay, "reserve": state.get("reserve", {}).duplicate(true), "items": state.get("items", []).duplicate(true),
+		"objects": state.get("objects", []).duplicate(true), "seen": state.get("fog_seen", {}).duplicate(true)}
+
+## Put a scene's creatures back on the map. An id already in use (a scene from an earlier session) gets a new
+## one; new ids always come after every id in the book.
+func _restore_creatures(list: Array) -> void:
+	for c0 in list:
+		var c: Dictionary = c0.duplicate(true)
+		if state.combatants.has(c.id):
+			c.id = engine.new_id(str(c.id).left(1))
+		c.turn = {}
+		state.combatants[c.id] = c
+	_bump_next_id()
+
+## Keep engine ids unique: next_id goes past every numbered id on the map and in the scene book.
+func _bump_next_id() -> void:
+	var top := int(state.get("next_id", 1)) - 1
+	var ids: Array = state.combatants.keys() + state.get("reserve", {}).keys()
+	for id in scenes:
+		var live: Dictionary = scenes[id].get("live", {})
+		for c in live.get("creatures", []):
+			ids.append(c.id)
+		ids.append_array(live.get("reserve", {}).keys())
+	for id in ids:
+		var digits := str(id).substr(1)
+		if digits.is_valid_int():
+			top = maxi(top, int(digits))
+	state.next_id = top + 1
+
+## Move the party to another scene. The scene they leave is kept as it is; the one they reach comes back as
+## they left it (or fresh, the first time). Arriving shows the scene to the players.
+func go_to_scene(id: String) -> void:
+	if not scenes.has(id) or id == active_scene:
+		return
+	if state.in_combat:
+		engine.end_combat()
+	_capture_scene()
+	var travel := _travelers()
+	# Familiars, summons and the players' other creatures are set aside so loading the map doesn't drop them.
+	var carried: Array = []
+	for cid in travel:
+		var c: Dictionary = state.combatants[cid]
+		if c.kind != "pc":
+			carried.append(c)
+			state.combatants.erase(cid)
+	var sc: Dictionary = scenes[id]
+	active_scene = id
+	sc.shown = true
+	_load_map(sc.map, sc.live)
+	state.name = str(sc.name)
+	for c in carried:
+		var lead: Dictionary = engine.C(str(c.get("summoner", "")))
+		state.combatants[c.id] = c
+		c.pos = _fit_near(c, lead.pos if not lead.is_empty() else _spawn_cell())
+	for c in engine.all_combatants():
+		if travel.has(c.id):
+			engine.remove_effects_where(c, func(e): return str(e.get("src", "")) != "" and not travel.has(str(e.src)))
+	engine.events.append({"t": "scene", "name": str(state.name)})
+	engine.log_line("[color=#ffd166]📍 The party arrives at %s.[/color]" % state.name)
+
+## The DM's list of scenes, in order (the live one reads the state, so it is always current).
+func scene_rows() -> Array:
+	var out: Array = []
+	for id in scene_order:
+		var sc: Dictionary = scenes[id]
+		var act: bool = id == active_scene
+		var m: Dictionary = sc.map
+		out.append({"id": id, "name": str(state.name) if act else str(sc.name), "shown": bool(sc.shown), "active": act,
+			"w": int(state.w) if act else int(m.get("w", 0)), "h": int(state.h) if act else int(m.get("h", 0)),
+			"light": Lighting.ambient_name(state) if act else str(m.get("light", "bright")),
+			"fog": Fog.settings(state) if act else Fog.settings({"fog": m.get("fog", {})}),
+			"visited": act or (not sc.get("live", {}).is_empty() and not sc.live.get("staged", false)), "editing": id == edit_scene})
+	return out
+
+## What players may know about the scene book: the scenes the DM shows them (and the one they're in).
+func _publish_scenes() -> void:
+	var pub: Array = []
+	for r in scene_rows():
+		if r.shown or r.active:
+			pub.append({"id": r.id, "name": r.name, "active": r.active})
+	state.scene_list = pub
+	state.scene = active_scene
+
+func _player_may_see(id: String) -> bool:
+	return scenes.has(id) and (id == active_scene or bool(scenes[id].shown))
+
+## A picture of a scene to look at. `full` (the DM): terrain, start points and monsters. For players: the
+## terrain only, and under hard fog of war only the ground the party has explored there.
+func scene_view(id: String, full: bool) -> Dictionary:
+	if not scenes.has(id):
+		return {}
+	var act: bool = id == active_scene
+	var sc: Dictionary = scenes[id]
+	var m: Dictionary = map_snapshot() if act else sc.map
+	if m.is_empty():
+		return {}
+	var live: Dictionary = {} if act else sc.get("live", {})
+	var seen: Dictionary = state.get("fog_seen", {}) if act else live.get("seen", {})
+	var fog: Dictionary = Fog.settings(state) if act else Fog.settings({"fog": m.get("fog", {})})
+	var w := int(m.w)
+	var h := int(m.h)
+	var v := {"id": id, "name": str(state.name) if act else str(sc.name), "w": w, "h": h, "cells": Array(m.cells), "theme": str(m.get("theme", "stone")),
+		"active": act, "fog": fog.mode, "light": Lighting.ambient_name(state) if act else str(m.get("light", "bright")), "spawns": [], "monsters": []}
+	for k in ["ground", "props", "labels"]:
+		if m.has(k):
+			v[k] = m[k].duplicate(true)
+	v.objects = MapObjects.to_map(live.objects) if live.get("objects", null) is Array else m.get("objects", []).duplicate(true)
+	if full:
+		v.spawns = m.get("spawns", []).duplicate(true)
+		if live.is_empty():
+			v.monsters = m.get("monsters", []).duplicate(true)
+		else:
+			for c in live.get("creatures", []):
+				if c.kind != "pc" and not c.dead:
+					v.monsters.append({"mid": str(c.get("monster_id", "")), "x": c.pos.x, "y": c.pos.y})
+			for c in live.get("reserve", {}).values():
+				v.monsters.append({"mid": str(c.get("monster_id", "")), "x": c.pos.x, "y": c.pos.y, "hidden": true})
+		return v
+	if fog.mode == "hard":
+		var mask := PackedByteArray()
+		mask.resize(w * h)
+		for k in seen:
+			if seen[k] is PackedByteArray and seen[k].size() == w * h:
+				mask = Fog._or_into(mask, seen[k])
+		v.explored = mask
+		var known := func(x: float, y: float) -> bool:
+			var xi := clampi(int(x), 0, w - 1)
+			var yi := clampi(int(y), 0, h - 1)
+			return mask[yi * w + xi] == 1
+		for k in ["props", "objects"]:
+			if v.has(k):
+				v[k] = v[k].filter(func(p): return known.call(float(p.x), float(p.y)))
+		if v.has("labels"):
+			v.labels = v.labels.filter(func(l): return known.call(float(l.x), float(l.y)))
+	return v
+
+## Ask to look at a scene. The answer arrives as scene_view_arrived (players get only scenes they may see).
+func request_scene_view(id: String) -> void:
+	if is_server():
+		var v := scene_view(id, is_dm())
+		if not v.is_empty():
+			scene_view_arrived.emit(v, false)
+	else:
+		_rpc_scene_view_req.rpc_id(1, id)
+
+@rpc("any_peer", "reliable")
+func _rpc_scene_view_req(id: String) -> void:
+	if not is_server() or not _player_may_see(id):
+		return
+	var v := scene_view(id, false)
+	if not v.is_empty():
+		_rpc_scene_view.rpc_id(multiplayer.get_remote_sender_id(), v, false)
+
+## A scene to look at; `shown` when the DM put it on everyone's screen.
+@rpc("authority", "reliable")
+func _rpc_scene_view(view: Dictionary, shown: bool) -> void:
+	scene_view_arrived.emit(view, shown)
+
+## DM scene requests (all "dm_scene_*"). Messages about hidden scenes go to the DM only.
+func _scene_op(req: Dictionary) -> void:
+	var id := str(req.get("id", ""))
+	match str(req.type):
+		"dm_scene_add":
+			if req.get("map", null) is Dictionary and not req.map.is_empty():
+				var nid := add_scene(req.map, bool(req.get("shown", false)))
+				status.emit("Scene added: %s (hidden from players until you show it)." % scenes[nid].name)
+		"dm_scene_copy":
+			var snap := map_snapshot()
+			snap.name = "%s (copy)" % state.name
+			add_scene(snap)
+		"dm_scene_blank":
+			var nid := add_scene(_blank_map(clampi(int(req.get("w", state.w)), 8, 80), clampi(int(req.get("h", state.h)), 8, 60)))
+			if req.get("edit", false):
+				open_backstage(nid)
+		"dm_scene_go":
+			if scenes.has(id) and id != active_scene:
+				close_backstage()
+			go_to_scene(id)
+		"dm_scene_edit":
+			# Work on a scene away from the party ("" goes back to the party's scene).
+			if id == "" or id == active_scene:
+				close_backstage()
+			else:
+				open_backstage(id)
+		"dm_scene_set":
+			if not scenes.has(id):
+				return
+			var sc: Dictionary = scenes[id]
+			var act: bool = id == active_scene
+			if id == edit_scene:
+				# The backstage copy is the scene: change it there and save it back into the book.
+				_backstage_do(func():
+					if req.has("name") and str(req.name).strip_edges() != "":
+						state.name = str(req.name).strip_edges().left(60)
+					if str(req.get("light", "")) in Lighting.AMBIENTS:
+						_set_light(str(req.light))
+					if Fog.PRESETS.has(str(req.get("fog", ""))):
+						_set_fog(Fog.preset(str(req.fog)))
+					_commit_backstage())
+			if req.has("name") and str(req.name).strip_edges() != "":
+				sc.name = str(req.name).strip_edges().left(60)
+				if act:
+					state.name = sc.name
+				elif sc.map is Dictionary and not sc.map.is_empty():
+					sc.map.name = sc.name
+			if req.has("shown") and not act:
+				sc.shown = bool(req.shown)
+				if sc.shown:
+					engine.log_line("[color=#a59cb5]🗺 The DM shares a new place with the party: %s (Places).[/color]" % sc.name)
+			if str(req.get("light", "")) in Lighting.AMBIENTS:
+				if act:
+					_set_light(str(req.light))
+				else:
+					sc.map.light = str(req.light)
+			if Fog.PRESETS.has(str(req.get("fog", ""))):
+				if act:
+					_set_fog(Fog.preset(str(req.fog)))
+				else:
+					sc.map.fog = Fog.preset(str(req.fog))
+		"dm_scene_move":
+			var i := scene_order.find(id)
+			var j := i + int(req.get("dir", 0))
+			if i >= 0 and j >= 0 and j < scene_order.size():
+				scene_order[i] = scene_order[j]
+				scene_order[j] = id
+		"dm_scene_remove":
+			if scenes.has(id) and id != active_scene:
+				if id == edit_scene:
+					close_backstage()
+				status.emit("Scene removed: %s." % scenes[id].name)
+				scenes.erase(id)
+				scene_order.erase(id)
+		"dm_scene_show":
+			# Put a scene on every player's screen (fog of war applied, no monsters).
+			if scenes.has(id):
+				var v := scene_view(id, false)
+				engine.log_line("[color=#a59cb5]🗺 The DM shows the party a map: %s.[/color]" % v.name)
+				if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+					for pid in players:
+						if int(pid) != 1:
+							_rpc_scene_view.rpc_id(int(pid), v, true)
+		"dm_scene_import":
+			# Another game's scenes, as fresh maps.
+			var book: Dictionary = CharacterStore.load_campaign(str(req.get("game", "")))
+			var n := 0
+			for sid in book.get("order", []):
+				var sc = book.get("scenes", {}).get(sid, null)
+				if sc is Dictionary and sc.get("map", {}) is Dictionary and not sc.map.is_empty():
+					add_scene(sc.map)
+					n += 1
+			status.emit("Imported %d scene%s." % [n, "" if n == 1 else "s"])
+	_save_campaign()
+	scenes_changed.emit()
+
+## Server: open the scene book saved for a game (by its name) and resume where it was left. Scenes are saved
+## from then on (solo games, which never call this, keep their scenes only until they end).
+func open_campaign(name: String) -> void:
+	campaign_name = name.strip_edges()
+	if campaign_name.validate_filename() == "":
+		campaign_name = ""
+		return
+	var book: Dictionary = CharacterStore.load_campaign(campaign_name)
+	if book.is_empty():
+		return
+	scenes = {}
+	scene_order = []
+	for sid in book.get("order", []):
+		var sc = book.get("scenes", {}).get(sid, null)
+		if sc is Dictionary and sc.get("map", null) is Dictionary and not sc.map.is_empty():
+			scenes[str(sid)] = sc
+			scene_order.append(str(sid))
+	_scene_seq = int(book.get("seq", scenes.size()))
+	active_scene = str(book.get("active", ""))
+	if not scenes.has(active_scene):
+		active_scene = ""
+		if not scene_order.is_empty():
+			active_scene = scene_order[0]
+	_bump_next_id()
+	if active_scene != "":
+		var sc: Dictionary = scenes[active_scene]
+		_load_map(sc.map, sc.live)
+		engine.log_line("[color=#a59cb5]Scene book for \"%s\": %d scene%s. The game resumes at %s.[/color]" % [campaign_name, scenes.size(), "" if scenes.size() == 1 else "s", state.name])
+	engine.events = []
+	scenes_changed.emit()
+
+## Server: save the scene book (the live scene as it is now) under the game's name.
+func _save_campaign() -> void:
+	if campaign_name == "" or scenes.is_empty() or not is_server():
+		return
+	_capture_scene()
+	CharacterStore.save_campaign(campaign_name, {"version": 1, "scenes": scenes, "order": scene_order, "active": active_scene, "seq": _scene_seq})
+
+func _clear_scenes() -> void:
+	scenes = {}
+	scene_order = []
+	active_scene = ""
+	campaign_name = ""
+	_scene_seq = 0
+	edit_scene = ""
+	_edit = {}
+
+# ================================================================ backstage
+# The DM can work on any scene in the book while the party plays elsewhere: paint it, place and hide monsters,
+# set chests, fog and light, or load a generated map into it. The scene gets a state and engine of its own on
+# the server; the DM's screen shows it (vstate / vengine) while the players' game carries on untouched in
+# `state`. Each DM edit runs with the two swapped (_backstage_do), then goes straight back into the scene book
+# (_commit_backstage) and only to the DM's screen, never to the players. The live game's log keeps arriving.
+
+## Requests the DM's screen sends that work on the scene being edited. Party matters (sheets, XP, shops,
+## settings) and the scene book still go to the live game; BACKSTAGE_REFUSE needs the party's scene.
+const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remove", "dm_hidden", "dm_reveal_all", "dm_move_hidden", "dm_cells",
+	"dm_spawn", "dm_hp", "dm_set_hp", "dm_condition", "dm_exhaustion", "dm_team", "dm_rename", "dm_clear_dead", "dm_resize", "dm_load_map",
+	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
+	"dm_background"]
+const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
+	"dm_short_rest", "dm_long_rest", "dm_place_character", "dm_owner", "dm_init"]
+
+func is_backstage() -> bool:
+	return not _edit.is_empty()
+
+## Start working on a scene away from the party (any scene but the one they're on).
+func open_backstage(id: String) -> void:
+	if not is_server() or not scenes.has(id) or id == active_scene:
+		return
+	var sc: Dictionary = scenes[id]
+	var m: Dictionary = sc.map
+	if m.is_empty():
+		return
+	var st: Dictionary = EngineBase.new_state(int(m.get("w", 24)), int(m.get("h", 16)))
+	st.next_id = int(state.get("next_id", 1))
+	var eng := CombatEngine.new(st)
+	_edit = {"state": st, "engine": eng, "ai": CombatAI.new(eng)}
+	edit_scene = id
+	_backstage_do(func():
+		_load_map(sc.map, sc.live)
+		state.name = str(sc.name)
+		engine.events = []
+		engine.log_line("[color=#c9a7ff]✏ Backstage: %s. Players can't see anything you do here; the party's game carries on.[/color]" % state.name),
+		[{"t": "backstage", "on": true, "name": str(sc.name)}])
+	scenes_changed.emit()
+
+## Back to the party's scene (every backstage edit is already in the scene book).
+func close_backstage() -> void:
+	if _edit.is_empty():
+		return
+	var nm := str(_edit.state.name)
+	_edit = {}
+	edit_scene = ""
+	state_changed.emit([{"t": "backstage", "on": false, "name": str(state.name)},
+		{"t": "log", "text": "[color=#c9a7ff]✏ Done with %s. Back with the party at %s.[/color]" % [nm, state.name]}])
+	scenes_changed.emit()
+
+## A DM request on the scene being edited.
+func _handle_backstage(req: Dictionary) -> void:
+	_backstage_do(func():
+		_in_handle = true
+		_handle_op(1, req)
+		_in_handle = false)
+	scenes_changed.emit()
+
+## Run f with the backstage scene as `state` / `engine`, then show the DM what it did. Anything that
+## broadcasts meanwhile is saved into the scene book instead (see _broadcast).
+func _backstage_do(f: Callable, first: Array = []) -> void:
+	if _edit.is_empty() or _backstage:
+		return
+	_live = {"state": state, "engine": engine, "ai": ai}
+	state = _edit.state
+	engine = _edit.engine
+	ai = _edit.ai
+	_backstage = true
+	_edit_events = null
+	state.next_id = maxi(int(state.get("next_id", 1)), int(_live.state.get("next_id", 1)))
+	f.call()
+	var events: Array = engine.events.duplicate() if _edit_events == null else _edit_events
+	state = _live.state
+	engine = _live.engine
+	ai = _live.ai
+	_live = {}
+	_backstage = false
+	_edit_events = null
+	# Ids stay unique between the two maps, so the creatures never clash when the party arrives.
+	state.next_id = maxi(int(state.get("next_id", 1)), int(_edit.state.get("next_id", 1)))
+	state_changed.emit(first + events)
+
+## Save the backstage scene into its record. A scene the party hasn't visited stays "not visited yet"
+## (staged): it keeps no explored ground of the party's, only what the DM revealed.
+func _commit_backstage() -> void:
+	if not _backstage or not scenes.has(edit_scene):
+		return
+	var sc: Dictionary = scenes[edit_scene]
+	var staged: bool = sc.get("live", {}).is_empty() or sc.live.get("staged", false)
+	sc.map = map_snapshot()
+	sc.name = str(state.name)
+	var stay: Array = []
+	for c in engine.all_combatants():
+		stay.append(c.duplicate(true))
+	sc.live = {"creatures": stay, "reserve": state.get("reserve", {}).duplicate(true), "items": state.get("items", []).duplicate(true),
+		"objects": state.get("objects", []).duplicate(true), "seen": state.get("fog_seen", {}).duplicate(true)}
+	if staged:
+		sc.live.staged = true
 
 # ================================================================ character advancement
 
@@ -1410,6 +2004,12 @@ func _set_sheet(peer: int, c: Dictionary, incoming, label: String) -> void:
 	# What a character carries is the game's to change (loot, the shop), not an old copy of the sheet's.
 	sheet.inventory = old.get("inventory", []).duplicate(true)
 	sheet.coins = old.get("coins", {}).duplicate()
+	# So are downtime days (the DM grants them) and crafting projects (worked on with them).
+	for k in ["downtime", "crafting", "craft_seq"]:
+		if old.has(k):
+			sheet[k] = old[k].duplicate(true) if old[k] is Array else old[k]
+		else:
+			sheet.erase(k)
 	Inventory.sync_equipment(sheet)
 	sheets[c.id] = sheet
 	_apply_sheet(c, sheet)
@@ -1718,6 +2318,101 @@ func _give(peer: int, c: Dictionary, to: Dictionary, req: Dictionary) -> void:
 	engine.log_line("%s gives %s %s." % [c.name, to.name, what])
 	_commit_gear(c)
 	_commit_gear(to)
+
+## Downtime crafting (PHB p.187, see Crafting), outside a fight:
+##   {"op": "start", "id", "qty"}   pay half the price in raw materials and start a project;
+##   {"op": "work", "pid", "days", "owner"}   spend your downtime days on a project, yours or (owner: their
+##                                  combatant id) a party member's: helping needs the same tool proficiency;
+##   {"op": "abandon", "pid"}       give it up: the unused materials are sold back;
+##   {"op": "fabricate", "id"}      cast Fabricate (lowest free slot of 4th level or higher) to make one item
+##                                  or lot at once, without downtime (see Crafting.fab_problem).
+func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
+	if c.is_empty() or c.kind != "pc" or not sheets.has(c.id) or not can_control(peer, c):
+		return
+	if state.in_combat:
+		_tell(peer, "Crafting is downtime work: not in the middle of a fight.")
+		return
+	var sh: Dictionary = sheets[c.id]
+	match str(req.get("op", "")):
+		"start":
+			var id := str(req.get("id", ""))
+			var qty := int(req.get("qty", 1))
+			var why := Crafting.start_problem(sh, c, c.get("tools", []), id, qty)
+			if why != "":
+				_tell(peer, why)
+				return
+			var p := Crafting.start(sh, c, id, qty)
+			engine.log_line("[color=#ffd166]🔨 %s starts crafting: %s (materials %s; %d day%s of work).[/color]" % [c.name, Crafting.describe(p).get_slice(":", 0),
+				Inventory.fmt_cp(int(p.paid)), Crafting.days_left(p), "" if Crafting.days_left(p) == 1 else "s"])
+			_commit_gear(c)
+		"work":
+			var owner_c: Dictionary = engine.C(str(req.get("owner", c.id)))
+			if owner_c.is_empty() or owner_c.kind != "pc" or not sheets.has(owner_c.id):
+				return
+			var osh: Dictionary = sheets[owner_c.id]
+			var p := Crafting.project(osh, str(req.get("pid", "")))
+			var days := int(req.get("days", 1))
+			var why := Crafting.work_problem(sh, c, c.get("tools", []), p, days)
+			if why != "":
+				_tell(peer, why)
+				return
+			var used := Crafting.work(sh, p, days)
+			var helping: bool = owner_c.id != c.id
+			engine.log_line("[color=#ffd166]🔨 %s spends %d day%s %s %s.[/color]" % [c.name, used, "" if used == 1 else "s",
+				"helping %s with" % owner_c.name if helping else "on", Crafting.describe(p)])
+			if Crafting.finished(p):
+				var made := Crafting.complete(osh, owner_c, str(p.pid))
+				engine.log_line("[color=#7fdc7f][b]%s finishes crafting %s.[/b][/color]" % [owner_c.name, made])
+				engine.sfx("pickup", owner_c.id)
+			_commit_gear(c)
+			if helping:
+				_commit_gear(owner_c)
+		"abandon":
+			var p := Crafting.project(sh, str(req.get("pid", "")))
+			if p.is_empty():
+				return
+			var nm := Crafting.describe(p).get_slice(":", 0)
+			var back := Crafting.abandon(sh, c, str(p.pid))
+			engine.log_line("[color=#a59cb5]%s gives up crafting %s%s.[/color]" % [c.name, nm, (" and sells back the unused materials for %s" % Inventory.fmt_cp(back)) if back > 0 else ""])
+			_commit_gear(c)
+		"fabricate":
+			var id := str(req.get("id", ""))
+			var free := bool(state.get("fabricate_free", false))
+			var slot := engine.lowest_slot(c, Crafting.FAB_LEVEL)
+			var why := Crafting.fab_problem(c, c.get("tools", []), id, engine.knows_spell(c, Crafting.FAB_SPELL), slot, free, false)
+			if why != "":
+				_tell(peer, why)
+				return
+			var cost := Crafting.fab_cost(id, free)
+			var made := Crafting.fabricate(c, id, free)
+			if made == "":
+				return
+			engine.spend_slot(c, slot)
+			engine.log_line("[color=#7fdc7f]✨ %s casts Fabricate (level %d slot) and turns raw materials into %s%s.[/color]" % [c.name, slot, made,
+				(" (materials %s)" % Inventory.fmt_cp(cost)) if cost > 0 else ""])
+			engine.sfx("pickup", c.id)
+			_commit_gear(c)
+
+## The DM grants (or, with a negative number, takes back) days of downtime: time between adventures that the
+## characters can spend crafting.
+func _grant_downtime(targets: Array, days: int) -> void:
+	if days == 0:
+		return
+	var names: Array = []
+	for t in targets:
+		if not sheets.has(t.id):
+			continue
+		var sh: Dictionary = sheets[t.id]
+		sh.downtime = maxi(0, Crafting.downtime(sh) + days)
+		names.append("%s (%d)" % [t.name, int(sh.downtime)])
+		_store_for_owner(t, sh, "", {})
+	if names.is_empty():
+		return
+	if days > 0:
+		engine.log_line("[color=#ffd166]⏳ The DM grants %d day%s of downtime: %s. Spend them crafting (🔨 Crafting).[/color]" % [days, "" if days == 1 else "s", ", ".join(names)])
+	else:
+		engine.log_line("[color=#a59cb5]The DM takes back %d day%s of downtime: %s.[/color]" % [-days, "" if days == -1 else "s", ", ".join(names)])
+	_broadcast_sheets()
 
 ## Store things in (or take them from) a storage chest within 5 ft: {"obj", "op": "put" | "take", "uid", "qty"}
 ## for an item (qty 0 = the whole stack) or {"obj", "op": "put" | "take", "coins": {...}} for coins. In a fight

@@ -359,9 +359,12 @@ Gear (`kind: "gear"`)
   `treasure` (gems and art objects: shops pay their full price) (decides which shops sell it and where the
   item picker lists it).
 - `contents`: for a pack, `[[item id, count], ...]`. Buying one unpacks it; it weighs what's in it.
-- `light`: `{"ft": reach in feet (bright + dim), "hours": burn time, "fuel": "oil" (optional), "cone": true
-  (optional: a bullseye lantern's beam, pointing where its bearer last moved or aimed)}`. Lighting a torch or
-  candle uses it up; a lantern or lamp burns a flask of `oil`. A lit light can be seen by everyone (fog of war).
+- `light`: `{"ft": reach in feet (bright + dim), "bright": feet of bright light (optional, default half of ft),
+  "hours": burn time, "fuel": "oil" (optional), "cone": true (optional: a bullseye lantern's beam, pointing where
+  its bearer last moved or aimed)}`. Lighting a torch or candle uses it up; a lantern or lamp burns a flask of
+  `oil`. A lit light can be seen by everyone (fog of war), and lights its area for the rules (scripts/core/lighting.gd).
+  Spells shed light the same way: a zone's `"light": {"bright", "ft"}` (Dancing Lights, Daylight, Flaming Sphere),
+  or `"special": "light_spell"` with `"light"` for light on the touched creature (Light, Continual Flame).
 - `charges`: uses (a healer's kit has 10).
 - `martial`: a martial weapon used from the pack (the net): proficiency comes from martial weapons.
 - `use`: what the hotbar action does:

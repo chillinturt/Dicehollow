@@ -42,6 +42,8 @@ var dice_tray: DiceTray
 var confirm_btn: Button
 var cancel_btn: Button
 var prompt_box: PanelContainer
+var stage_bar: PanelContainer   # "Backstage: <scene>" while the DM edits a scene away from the party
+var stage_lbl: Label
 var legend_lbl: Label
 var _hurt_warned := {}   # cid -> true once "badly hurt" has sounded, until healed above the line
 
@@ -117,6 +119,11 @@ var stash_panel: StoragePanel
 var stash_cid := ""
 var stash_obj := ""
 var _stash_key := 0
+var craft_win: DialogPanel
+var craft_panel: CraftingPanel
+var craft_cid := ""
+var _craft_key := 0
+var dm_downtime_days := 7
 var _sheet_inv_key := 0
 var loot_status: Label
 var loot_picker: ItemPicker
@@ -132,7 +139,32 @@ var fog_view := {}
 var fog_preview := false   # DM: look through the party's eyes
 var fog_mode_opt: OptionButton
 var fog_range_opt: OptionButton
+var light_opt: OptionButton
 var fog_shared_chk: CheckBox
+# Scenes (the DM's Scenes tab) and the 🗺 Places window.
+var scenes_list: ItemList
+var scene_box: VBoxContainer
+var scene_sel := ""
+var _scene_sig := ""
+var scene_name_edit: LineEdit
+var scene_shown_chk: CheckBox
+var scene_light_opt: OptionButton
+var scene_fog_opt: OptionButton
+var scene_go_btn: Button
+var scene_edit_btn: Button
+var scene_show_btn: Button
+var scene_rm_btn: Button
+var scene_info: Label
+var scene_maps_pick: OptionButton
+var scene_import_pick: OptionButton
+var scene_import_row: HBoxContainer
+var scene_save_note: Label
+var places_btn: Button
+var places_win: DialogPanel
+var places_list: ItemList
+var places_preview: Control
+var places_note: Label
+var places_want := ""
 const FOG_REVEAL := 10     # paint_value for the DM's reveal / re-fog brushes
 const FOG_HIDE := 11
 
@@ -155,6 +187,8 @@ func _ready() -> void:
 	Session.sheets_changed.connect(_on_sheets_changed)
 	Session.session_ended.connect(_on_session_ended)
 	Session.status.connect(func(t): _flash(t))
+	Session.scene_view_arrived.connect(_on_scene_view)
+	Session.scenes_changed.connect(func(): _fill_scene_imports(); _refresh_scenes())
 	bg_dialog = FileDialog.new()
 	bg_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	bg_dialog.access = FileDialog.ACCESS_FILESYSTEM
@@ -162,16 +196,16 @@ func _ready() -> void:
 	bg_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp ; Images"])
 	bg_dialog.file_selected.connect(_on_bg_file)
 	add_child(bg_dialog)
-	map_view.set_state(Session.state)
+	map_view.set_state(Session.vstate)
 	_update_fog()
-	cam.position = Vector2(Session.state.w, Session.state.h) * CELL * 0.5
+	cam.position = Vector2(Session.vstate.w, Session.vstate.h) * CELL * 0.5
 	cam.zoom = Vector2.ONE * 0.8
 	_sync_tokens([])
-	for line in Session.state.get("log", []):
+	for line in Session.vstate.get("log", []):
 		log_rt.append_text("\n" + line)
 	_refresh_ui()
 	if Session.role == "player":
-		_flash("Waiting for the DM…" if Session.state.combatants.is_empty() else "Connected.")
+		_flash("Waiting for the DM…" if Session.vstate.combatants.is_empty() else "Connected.")
 
 # ================================================================ HUD construction
 
@@ -208,6 +242,9 @@ func _build_hud() -> void:
 	var tbr = UIKit.hbox(4)
 	tbr.add_child(UIKit.expand(UIKit.btn("Leave", _leave, "Leave the game")))
 	tbr.add_child(UIKit.expand(UIKit.btn("Center", func(): _center_on(control_cid if control_cid != "" else selected_cid), "Center the view on your character")))
+	places_btn = UIKit.btn("🗺 Places", func(): _open_places(), "The places the party knows: look at the ground explored there")
+	places_btn.visible = false
+	tbr.add_child(UIKit.expand(places_btn))
 	tb.add_child(tbr)
 	tb.add_child(_build_volume())
 	th.add_child(tb)
@@ -372,6 +409,18 @@ func _build_hud() -> void:
 	mh.add_child(cancel_btn)
 	ui.add_child(prompt_box)
 	prompt_box.visible = false
+	# While the DM works on a scene backstage (Session.open_backstage): what they're looking at, and the way back.
+	stage_bar = UIKit.panel(null, Color(0.1, 0.05, 0.18, 0.94), Color("#c9a7ff"))
+	stage_bar.add_theme_stylebox_override("panel", UIKit.sb(Color(0.1, 0.05, 0.18, 0.94), Color("#c9a7ff"), 2, 6, 8))
+	var sth = UIKit.hbox(10)
+	stage_bar.add_child(sth)
+	stage_lbl = UIKit.lbl("", 15, Color("#e6d4ff"))
+	stage_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	sth.add_child(stage_lbl)
+	sth.add_child(UIKit.btn("↩ Back to the party", func(): Session.request({"type": "dm_scene_edit", "id": ""}),
+		"Stop editing and look at the party's scene again. Everything you did here is kept in the scene book."))
+	ui.add_child(stage_bar)
+	stage_bar.visible = false
 	confirm_btn.visible = false
 	# Symbols used on the hotbar, for newer players (hidden with tips off).
 	cat_row.add_child(UIKit.expand(Control.new()))
@@ -400,6 +449,7 @@ func _layout_hud() -> void:
 	# The "Your turn" banner sits below where the action prompt goes.
 	banner.offset_top = top_h + 70
 	_place_prompt()
+	_place_stage()
 
 ## Centres the action prompt over the map, just under the top bar, wrapping it if the map is narrow.
 func _place_prompt() -> void:
@@ -418,6 +468,31 @@ func _place_prompt() -> void:
 		mode_lbl.custom_minimum_size.x = maxf(160.0, avail - btns - 40.0)
 		prompt_box.reset_size()
 	prompt_box.position = Vector2(left + (right - left - prompt_box.size.x) * 0.5, top_bar.size.y + 10.0)
+
+## The backstage banner, centred over the map just above the bottom bar.
+func _place_stage() -> void:
+	if stage_bar == null or top_bar == null:
+		return
+	var on: bool = Session.is_dm() and Session.is_backstage()
+	stage_bar.visible = on
+	if not on:
+		return
+	stage_lbl.text = "✏ Backstage: %s  ·  the players can't see this" % str(Session.vstate.get("name", ""))
+	var vp := ui.get_viewport_rect().size
+	var left := (DM_W + 16.0) if dm_tabs != null else 8.0
+	var right := vp.x - RIGHT_W - 6.0
+	stage_bar.reset_size()
+	stage_bar.position = Vector2(left + maxf(0.0, (right - left - stage_bar.size.x) * 0.5), vp.y - bottom_bar.size.y - stage_bar.size.y - 10.0)
+
+## The DM started or stopped working on a scene away from the party: a different map is on screen.
+func _on_backstage(e: Dictionary) -> void:
+	selected_cid = ""
+	selected_ids = []
+	mode = ""
+	paint_buffer = []
+	_place_stage()
+	_show_banner(("✏ " if e.get("on", false) else "📍 ") + str(e.get("name", "")))
+	cam.position = Vector2(Session.vstate.w, Session.vstate.h) * CELL * 0.5
 
 ## Make every label and check box under `node` wrap within its column instead of widening it.
 ## Only text stacked in a column (or set to expand) wraps: a short label beside buttons in a row keeps its width.
@@ -519,10 +594,10 @@ func _build_dm() -> void:
 	bh.add_child(UIKit.lbl("Brush", 13, UIKit.MUTED))
 	bh.add_child(UIKit.option([[1, "1×1"], [2, "2×2"], [3, "3×3"]], 1, func(v): brush = v))
 	mpv.add_child(bh)
-	mpv.add_child(UIKit.option(MapViewScript.THEME_CHOICES, Session.state.get("theme", "stone"), func(id): Session.request({"type": "dm_theme", "theme": id})))
+	mpv.add_child(UIKit.option(MapViewScript.THEME_CHOICES, Session.vstate.get("theme", "stone"), func(id): Session.request({"type": "dm_theme", "theme": id})))
 	var rs = UIKit.hbox()
-	var ws = UIKit.spin(8, 80, Session.state.w)
-	var hs = UIKit.spin(8, 60, Session.state.h)
+	var ws = UIKit.spin(8, 80, Session.vstate.w)
+	var hs = UIKit.spin(8, 60, Session.vstate.h)
 	rs.add_child(ws)
 	rs.add_child(hs)
 	rs.add_child(UIKit.btn("Resize", func(): Session.request({"type": "dm_resize", "w": int(ws.value), "h": int(hs.value)})))
@@ -551,7 +626,7 @@ func _build_dm() -> void:
 	orow.add_child(UIKit.expand(UIKit.btn("Place / remove", func(): _set_mode("place_object"), "Click the map to put the chosen object down; click an object to take it away. Chests get loot for the party's level.")))
 	orow.add_child(UIKit.check("Locked", place_obj_locked, func(p): place_obj_locked = p))
 	mpv.add_child(orow)
-	stream_chk = UIKit.check("Endless map: new ground as the party nears an edge", MapStream.enabled(Session.state), func(p): Session.request({"type": "dm_stream", "on": p}))
+	stream_chk = UIKit.check("Endless map: new ground as the party nears an edge", MapStream.enabled(Session.vstate), func(p): Session.request({"type": "dm_stream", "on": p}))
 	stream_chk.tooltip_text = "Only for maps generated with \"Endless\" (forest and other outdoor terrain, caves, town streets)."
 	mpv.add_child(stream_chk)
 	# Place names (taverns, shops, the town...) on the map, renamable.
@@ -566,19 +641,28 @@ func _build_dm() -> void:
 	labels_box = UIKit.vbox(4)
 	mpv.add_child(labels_box)
 	_fill_labels()
+	# Light: the ambient light the rules use (darkness hides creatures, dim light hampers Perception).
+	mpv.add_child(HSeparator.new())
+	mpv.add_child(UIKit.lbl("Lighting", 14, UIKit.GOLD))
+	light_opt = UIKit.option([["bright", "Bright light"], ["daylight", "Daylight (direct sunlight)"], ["dim", "Dim light (twilight, moonlight)"], ["dark", "Darkness (unlit dungeon, night)"]],
+		Lighting.ambient_name(Session.vstate), func(id): Session.request({"type": "dm_light", "light": id}))
+	light_opt.fit_to_longest_item = false
+	light_opt.tooltip_text = "The light the rules use.\nDarkness: creatures without darkvision can't see anything outside torchlight and other light; attacks against what you can't see have disadvantage, and unseen attackers have advantage.\nDim: lightly obscured (-5 passive Perception for hiding).\nDaylight: like bright, and Sunlight Sensitivity applies.\nTorches, lanterns and light spells light the area around them."
+	mpv.add_child(light_opt)
 	# Fog of war.
 	mpv.add_child(HSeparator.new())
 	mpv.add_child(UIKit.lbl("Fog of war", 14, UIKit.GOLD))
-	var fs: Dictionary = Fog.settings(Session.state)
+	var fs: Dictionary = Fog.settings(Session.vstate)
 	fog_mode_opt = UIKit.option([["off", "Off: players see everything"], ["soft", "Soft: terrain visible, creatures hidden"], ["hard", "Hard: unexplored ground hidden"]], fs.mode,
 		func(id): Session.request({"type": "dm_fog", "mode": id}))
 	fog_mode_opt.fit_to_longest_item = false
 	fog_mode_opt.tooltip_text = "Soft: players see the whole map but only the creatures their side can see.\nHard: ground nobody in the party has seen stays black until someone sees it."
 	mpv.add_child(fog_mode_opt)
-	fog_range_opt = UIKit.option([[0, "Sight: unlimited (bright light)"], [30, "Sight: 30 ft (dark)"], [60, "Sight: 60 ft (dim / dark)"], [90, "Sight: 90 ft"], [120, "Sight: 120 ft"]], fs.range,
+	fog_range_opt = UIKit.option([[0, "Sight: unlimited"], [30, "Sight: 30 ft"], [60, "Sight: 60 ft"], [90, "Sight: 90 ft"], [120, "Sight: 120 ft"]], fs.range,
 		func(id): Session.request({"type": "dm_fog", "range": id}))
 	fog_range_opt.fit_to_longest_item = false
-	fog_range_opt.tooltip_text = "How far creatures see. In the dark, darkvision (and blindsight, tremorsense, truesight) reaches further."
+	fog_range_opt.tooltip_text = "Fog of war only: how far creatures see when the map is lit (mist, gloom); darkvision and other special senses reach further.
+For real darkness that the combat rules use, set Lighting to Darkness: then creatures see only as far as their darkvision, plus anything lit."
 	mpv.add_child(fog_range_opt)
 	fog_shared_chk = UIKit.check("Party shares vision", fs.shared, func(p): Session.request({"type": "dm_fog", "shared": p}))
 	fog_shared_chk.tooltip_text = "On: every player sees what any party member sees.\nOff: each player sees only what their own characters see."
@@ -603,7 +687,7 @@ func _build_dm() -> void:
 	fa.add_child(UIKit.expand(UIKit.btn("Re-fog map", func(): Session.request({"type": "dm_fog_reset"}), "The party forgets everything it has explored (they still see what's in sight now)")))
 	mpv.add_child(fa)
 	mpv.add_child(HSeparator.new())
-	var mname = UIKit.line(str(Session.state.get("name", "map")), "Map name")
+	var mname = UIKit.line(str(Session.vstate.get("name", "map")), "Map name")
 	map_name_edit = mname
 	mpv.add_child(mname)
 	mpv.add_child(UIKit.btn("Save map + monsters", func():
@@ -631,6 +715,12 @@ func _build_dm() -> void:
 		Session.request({"type": "dm_load_map", "map": m}), "Load the map. Monsters on the current map are replaced; characters move to the start points."))
 	mpv.add_child(lh)
 	_fill_maps("")
+	# Scenes tab: the maps prepared for this game, and moving the party between them.
+	var scv = UIKit.vbox(6)
+	var scsc = UIKit.scroll(UIKit.margin(scv, 6))
+	scsc.name = "Scenes"
+	dm_tabs.add_child(scsc)
+	_build_scenes(scv)
 	# Party tab.
 	var pv = UIKit.vbox(6)
 	var psc = UIKit.scroll(UIKit.margin(pv, 6))
@@ -652,7 +742,7 @@ func _fill_labels() -> void:
 	if labels_box == null:
 		return
 	UIKit.clear(labels_box)
-	var labels: Array = Session.state.get("labels", [])
+	var labels: Array = Session.vstate.get("labels", [])
 	labels_box.set_meta("shown", str(labels))
 	if labels.is_empty():
 		var l = UIKit.lbl("None. Generated towns, taverns and shops get names here.", 12, UIKit.MUTED)
@@ -709,6 +799,10 @@ func _open_map_generator() -> void:
 	gen.saved.connect(func(nm):
 		_fill_maps(nm)
 		_flash("Map saved: " + nm))
+	gen.scene_added.connect(func(_nm):
+		for t in dm_tabs.get_tab_count():
+			if dm_tabs.get_tab_title(t) == "Scenes":
+				dm_tabs.current_tab = t)
 	ui.add_child(gen)
 
 func _editor_template(mid: String) -> Dictionary:
@@ -742,11 +836,21 @@ func _fill_maps(pick: String) -> void:
 		map_pick.disabled = true
 	else:
 		map_pick.disabled = false
+	# The Scenes tab's "add a saved map" list.
+	if scene_maps_pick != null:
+		scene_maps_pick.clear()
+		for i in maps.size():
+			scene_maps_pick.add_item(maps[i], i)
+			scene_maps_pick.set_item_metadata(i, maps[i])
+		if maps.is_empty():
+			scene_maps_pick.add_item("(no saved maps)", 0)
+			scene_maps_pick.set_item_metadata(0, "")
+		scene_maps_pick.disabled = maps.is_empty()
 
 func _select_team(team: String) -> void:
 	var ids: Array = []
-	for c in Session.state.combatants.values():
-		if c.team == team and Session.engine.alive(c) and not (c.kind != "pc" and c.hp <= 0):
+	for c in Session.vstate.combatants.values():
+		if c.team == team and Session.vengine.alive(c) and not (c.kind != "pc" and c.hp <= 0):
 			ids.append(c.id)
 	selected_cid = ids[0] if not ids.is_empty() else ""
 	selected_ids = ids.slice(1)
@@ -786,6 +890,19 @@ func _refresh_dm() -> void:
 		pv.add_child(kb)
 	pv.add_child(UIKit.btn("⬆ Grant a level to %s" % who, func(): Session.request(_pc_req({"type": "dm_grant_level"})),
 		"Lets each character take one more level. Players then level up from their character sheet (outside combat)."))
+	# Downtime (PHB p.187): days between adventures the characters spend crafting.
+	var dr = UIKit.hbox(4)
+	var ds = UIKit.spin(-365, 365, dm_downtime_days, func(v): dm_downtime_days = int(v))
+	ds.update_on_text_changed = true
+	ds.suffix = "days"
+	UIKit.expand(ds)
+	dr.add_child(ds)
+	dr.add_child(UIKit.btn("⏳ Grant downtime", func(): Session.request(_pc_req({"type": "dm_downtime", "days": dm_downtime_days})),
+		"Give %s this many days of downtime to spend crafting (5 gp of an item's price per day, PHB p.187). Negative numbers take days back." % who))
+	pv.add_child(dr)
+	var fc := UIKit.check("Fabricate: raw materials on hand (free)", bool(Session.state.get("fabricate_free", false)), func(on): Session.request({"type": "dm_fabricate_free", "on": on}))
+	fc.tooltip_text = "The Fabricate spell (PHB p.239) turns raw materials into finished items. Off: a caster pays half the item's price for the materials, like crafting. On: the party has the materials to hand (a forest, an ore seam), so it costs nothing."
+	pv.add_child(fc)
 	# Party roster with levels and sheets.
 	pv.add_child(HSeparator.new())
 	pv.add_child(UIKit.lbl("Party", 14, UIKit.GOLD))
@@ -844,16 +961,16 @@ func _local_copy(cid: String) -> Dictionary:
 	return CharacterStore.get_character(str(sh.id))
 
 func _sheet_opts(cid: String) -> Dictionary:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	var mine := _can_control(c)
 	var local := _local_copy(cid) if mine else {}
-	var note := "Drawing a weapon is your free object interaction; a shield takes an action. Armor and attunement wait until after the fight." if Session.state.in_combat else ""
+	var note := "Drawing a weapon is your free object interaction; a shield takes an action. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
 	return {"live": c, "editable": mine, "advancement": Session.advancement(), "history": local.get("history", []),
 		"pending": Session.pending_levels(cid), "history_remote": mine and int(c.get("owner", 1)) != Session.my_peer(),
-		"inv_holder": func(): return Session.engine.C(cid), "inv_opts": _inv_opts(cid, mine, note)}
+		"inv_holder": func(): return Session.vengine.C(cid), "inv_opts": _inv_opts(cid, mine, note)}
 
 func _open_sheet(cid: String) -> CharacterSheet:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if not _can_view_sheet(c):
 		_flash("You can only read the sheets of party members.")
 		return null
@@ -873,7 +990,7 @@ func _open_sheet(cid: String) -> CharacterSheet:
 ## Portrait picker for a PC this peer controls: upload an image or pick a template icon, and set the
 ## token colour. Changes go to the DM, who shares the new portrait with every player.
 func _open_portrait_picker(cid: String) -> DialogPanel:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if not _can_control(c) or c.kind != "pc" or not Session.sheets.has(cid):
 		return null
 	if is_instance_valid(portrait_win):
@@ -889,7 +1006,7 @@ func _open_portrait_picker(cid: String) -> DialogPanel:
 		if key == "":
 			_flash("Could not read that image.")
 			return
-		Session.set_portrait(cid, key, "", str(Session.engine.C(cid).get("color", "")))
+		Session.set_portrait(cid, key, "", str(Session.vengine.C(cid).get("color", "")))
 		_fill_portrait_picker(cid, key))
 	portrait_win.add_child(fd)
 	ui.add_child(portrait_win)
@@ -900,7 +1017,7 @@ func _open_portrait_picker(cid: String) -> DialogPanel:
 func _fill_portrait_picker(cid: String, shown_key := "", shown_color := "") -> void:
 	if not is_instance_valid(portrait_win):
 		return
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	var sheet: Dictionary = Session.sheets.get(cid, {})
 	if c.is_empty():
 		portrait_win.close()
@@ -965,14 +1082,14 @@ func _fill_portrait_picker(cid: String, shown_key := "", shown_color := "") -> v
 
 ## Opens the guided level-up for a PC this peer controls. `force` (tests) opens it without a pending level.
 func _open_level_up(cid: String, force := false) -> LevelUpWizard:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if not _can_control(c) or not Session.sheets.has(cid):
 		return null
 	if not force:
 		if Session.pending_levels(cid) <= 0 and not Session.is_dm():
 			_flash("No level to take yet: %s" % ("earn more XP." if Session.advancement() == "xp" else "the DM grants levels."))
 			return null
-		if Session.state.in_combat and not Session.is_dm():
+		if Session.vstate.in_combat and not Session.is_dm():
 			_flash("Level up after the fight. (Levels change outside combat.)")
 			return null
 	if is_instance_valid(level_win):
@@ -1017,7 +1134,7 @@ func _on_sheets_changed() -> void:
 		sheet_win.rebuild(Session.sheets[sheet_cid], _sheet_opts(sheet_cid))
 	# Tell a player when one of their characters can level up.
 	for cid in Session.sheets:
-		var c: Dictionary = Session.engine.C(cid)
+		var c: Dictionary = Session.vengine.C(cid)
 		if c.is_empty() or not _can_control(c) or (Session.is_dm() and int(c.owner) != 1):
 			continue
 		var allowed: int = Progression.allowed_level(Session.sheets[cid], Session.advancement())
@@ -1037,7 +1154,12 @@ func _on_state(events: Array) -> void:
 	for e in events:
 		if e.get("t", "") == "map_shift":
 			_apply_map_shift(e.d)
-	map_view.set_state(Session.state)
+	var arrived := events.any(func(e): return e.get("t", "") == "scene")
+	for e in events:
+		if e.get("t", "") == "backstage":
+			_on_backstage(e)
+	_place_stage()
+	map_view.set_state(Session.vstate)
 	_refresh_gear_windows()
 	_update_fog()
 	_sync_tokens(events)
@@ -1045,6 +1167,17 @@ func _on_state(events: Array) -> void:
 	if not playing:
 		_play_events()
 	_refresh_ui()
+	if arrived:
+		# A new scene: say where the party is and look at its characters.
+		_show_banner("📍 " + str(Session.vstate.get("name", "")))
+		var me := control_cid
+		if me == "":
+			for c in Session.vstate.combatants.values():
+				if c.kind == "pc":
+					me = c.id
+					break
+		if me != "":
+			_center_on(me)
 
 func _apply_map_shift(d: Vector2i) -> void:
 	var px := Vector2(d) * CELL
@@ -1064,10 +1197,10 @@ func _sync_tokens(events: Array) -> void:
 		if e.get("t", "") in ["move", "teleport"]:
 			moving[e.cid] = true
 	var seen = {}
-	var shown: Array = Session.state.combatants.values()
+	var shown: Array = Session.vstate.combatants.values()
 	# The DM also sees hidden monsters, as faint ghosts.
 	if Session.is_dm():
-		shown += Session.state.get("reserve", {}).values()
+		shown += Session.vstate.get("reserve", {}).values()
 	for c in shown:
 		seen[c.id] = true
 		var tk = tokens.get(c.id)
@@ -1093,7 +1226,9 @@ func _sync_tokens(events: Array) -> void:
 ## Fog of war for this screen. Players see what their side (or, with vision not shared, their own
 ## characters) can see; the DM sees everything, with the party's blind spots shaded, unless previewing.
 func _update_fog() -> void:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
+	# Light and darkness, shaded on the map (see Lighting).
+	map_view.light = PackedByteArray() if Lighting.all_bright(eng) else Lighting.grid(eng)
 	if Session.is_dm():
 		var party: Dictionary = Fog.view_for(eng, 0)
 		fog_view = party if fog_preview else {}
@@ -1110,7 +1245,7 @@ func _update_fog() -> void:
 
 ## Whether this screen may show creature c (always true with no fog).
 func _seen(c: Dictionary) -> bool:
-	return c.is_empty() or Fog.sees(fog_view, Session.engine, c)
+	return c.is_empty() or Fog.sees(fog_view, Session.vengine, c)
 
 func _play_events() -> void:
 	playing = true
@@ -1165,7 +1300,7 @@ func _play_events() -> void:
 				if ctk and e.get("name", "") == "cast":
 					Vfx.cast_circle(fx_root, ctk.center(), Color("#c8a0ff"))
 	playing = false
-	for c in Session.state.combatants.values() + (Session.state.get("reserve", {}).values() if Session.is_dm() else []):
+	for c in Session.vstate.combatants.values() + (Session.vstate.get("reserve", {}).values() if Session.is_dm() else []):
 		var tk3 = tokens.get(c.id)
 		if tk3:
 			tk3.position = _token_pos(c)
@@ -1187,7 +1322,7 @@ func _fx_sfx(e: Dictionary) -> String:
 ## One of this player's own characters just took a hit that left it at a quarter of its HP or less:
 ## a heartbeat and a warning in the log, once until it is healed back above that line.
 func _check_hurt(cid: String, text: String) -> void:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if c.is_empty() or not text.begins_with("-") or int(c.owner) != Session.my_peer() or c.kind != "pc":
 		return
 	var hp := int(c.hp)
@@ -1200,7 +1335,7 @@ func _check_hurt(cid: String, text: String) -> void:
 ## Clears the "badly hurt" warning for characters healed back above a quarter of their HP.
 func _reset_hurt() -> void:
 	for cid in _hurt_warned.keys():
-		var c: Dictionary = Session.engine.C(cid)
+		var c: Dictionary = Session.vengine.C(cid)
 		if c.is_empty() or float(c.hp) > float(c.max_hp) * 0.25:
 			_hurt_warned.erase(cid)
 
@@ -1279,7 +1414,7 @@ func _spawn_float(e: Dictionary) -> void:
 	var tk = tokens.get(e.get("cid", ""))
 	if e.has("pos"):
 		# A number over an object (MapObjects damage): a stand-in "token" at that cell.
-		if not Fog.cell_visible(fog_view, Session.engine, e.pos):
+		if not Fog.cell_visible(fog_view, Session.vengine, e.pos):
 			return
 		tk = {"position": Vector2(e.pos) * CELL, "visible": true}
 	if tk == null or not tk.visible:
@@ -1312,12 +1447,15 @@ func _spawn_float(e: Dictionary) -> void:
 func _float_vfx(e: Dictionary, tk) -> void:
 	var text = str(e.get("text", ""))
 	var col = str(e.get("color", "")).to_lower()
-	var pos: Vector2 = tk.center()
+	# Object damage passes a stand-in Dictionary {position, visible} rather than a token.
+	var is_token: bool = not (tk is Dictionary)
+	var pos: Vector2 = tk.center() if is_token else tk.position + Vector2(CELL, CELL) * 0.5
 	if text.begins_with("-"):
 		var crit = col == "#ffd166"
 		var spark = Color("#ffd166") if crit else _last_hit_col
 		Vfx.hit(fx_root, pos, spark, crit)
-		tk.hit_react(Color(1, 0.3, 0.25), 2.0 if crit else 1.0)
+		if is_token:
+			tk.hit_react(Color(1, 0.3, 0.25), 2.0 if crit else 1.0)
 		if crit:
 			_shake_camera(8.0)
 	elif text.begins_with("+"):
@@ -1345,9 +1483,9 @@ func _center_at(p) -> Vector2:
 func _token_at(p):
 	var cell = Vector2i(Vector2(p))
 	var roped = null
-	for c in Session.state.combatants.values():
+	for c in Session.vstate.combatants.values():
 		if Vector2i(Vector2(c.pos)) == cell and tokens.has(c.id):
-			if not Session.engine.in_rope(c):
+			if not Session.vengine.in_rope(c):
 				return tokens[c.id]
 			if roped == null:
 				roped = tokens[c.id]
@@ -1357,7 +1495,7 @@ func _token_at(p):
 ## stacked two abreast from the rope's cell upwards.
 func _token_pos(c: Dictionary) -> Vector2:
 	var base = Vector2(c.pos) * CELL
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	if eng == null or not eng.in_rope(c):
 		return base
 	var i: int = 0
@@ -1370,9 +1508,9 @@ func _token_pos(c: Dictionary) -> Vector2:
 ## Whoever the pointer is on: a creature up in a Rope Trick space if it is over that creature's
 ## (half-size) token, otherwise whoever stands in `cell`.
 func _creature_at_pointer(cell: Vector2i) -> Dictionary:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var mp = get_global_mouse_position()
-	for c in Session.state.combatants.values():
+	for c in Session.vstate.combatants.values():
 		if eng.in_rope(c) and not c.get("dead", false) and tokens.has(c.id):
 			var tk = tokens[c.id]
 			if Rect2(tk.position, Vector2.ONE * tk.cells() * CELL * tk.scale.x).has_point(mp) and _seen(c):
@@ -1384,7 +1522,7 @@ func _creature_at_pointer(cell: Vector2i) -> Dictionary:
 ## Returns how long to wait before the next event (a projectile's flight time).
 func _spawn_fx(e: Dictionary, style: String) -> float:
 	# Nothing to watch when it all happens out of sight.
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	if not fog_view.is_empty() and not Fog.cell_visible(fog_view, eng, Vector2i(Vector2(e.from))) and not Fog.cell_visible(fog_view, eng, Vector2i(Vector2(e.to))):
 		return 0.0
 	var col = Vfx.color_for(style, Color(e.get("color", "#ffffff")))
@@ -1424,8 +1562,8 @@ func _can_control(c: Dictionary) -> bool:
 	return not c.is_empty() and (Session.is_dm() or int(c.owner) == Session.my_peer())
 
 func _refresh_ui() -> void:
-	var eng: CombatEngine = Session.engine
-	var st: Dictionary = Session.state
+	var eng: CombatEngine = Session.vengine
+	var st: Dictionary = Session.vstate
 	# Who do I control right now?
 	var cur = eng.current()
 	if st.in_combat and _can_control(cur):
@@ -1460,6 +1598,10 @@ func _refresh_ui() -> void:
 	if map_name_edit != null and not map_name_edit.has_focus() and str(st.get("name", "")) != map_name_edit.get_meta("shown", ""):
 		map_name_edit.set_meta("shown", str(st.get("name", "")))
 		map_name_edit.text = str(st.get("name", ""))
+	if light_opt != null:
+		for i in light_opt.item_count:
+			if str(light_opt.get_item_metadata(i)) == Lighting.ambient_name(st):
+				light_opt.select(i)
 	if fog_mode_opt != null:
 		# Keep the fog controls in step with the state (a loaded map brings its own settings).
 		var fs: Dictionary = Fog.settings(st)
@@ -1486,18 +1628,24 @@ func _refresh_ui() -> void:
 		_preview_at(map_view.hover)
 	_check_pending_hit()
 	_check_pending_fix()
-	if is_instance_valid(sheet_win) and not Session.engine.C(sheet_cid).is_empty():
-		sheet_win.update_live(Session.engine.C(sheet_cid), Session.pending_levels(sheet_cid))
-	if dm_tabs != null and dm_tabs.current_tab == 3:
+	if is_instance_valid(sheet_win) and not Session.vengine.C(sheet_cid).is_empty():
+		sheet_win.update_live(Session.vengine.C(sheet_cid), Session.pending_levels(sheet_cid))
+	_refresh_scenes()
+	if places_btn != null:
+		places_btn.visible = not _places().is_empty()
+	if is_instance_valid(places_win) and not places_win.is_queued_for_deletion() and str(_places()) != str(places_win.get_meta("rows", "")):
+		places_win.set_meta("rows", str(_places()))
+		_fill_places_list()
+	if dm_tabs != null and dm_tabs.get_tab_title(dm_tabs.current_tab) == "Party":
 		_refresh_dm()
 
 ## Whose roll-fixing settings the menu shows: the selected character if you control it (the DM picks one
 ## to change), otherwise the creature you're playing.
 func _fix_target() -> Dictionary:
-	var sel: Dictionary = Session.engine.C(selected_cid)
+	var sel: Dictionary = Session.vengine.C(selected_cid)
 	if not sel.is_empty() and sel.kind == "pc" and _can_control(sel):
 		return sel
-	return Session.engine.C(control_cid)
+	return Session.vengine.C(control_cid)
 
 ## The menu of roll-fixing abilities for the creature this player controls. A tick means "use it
 ## automatically"; unticked, the game asks each time.
@@ -1520,13 +1668,13 @@ func _fill_fix_menu(pm: PopupMenu) -> void:
 
 ## A roll-fixing ability a character may use (Lucky...): ask the player who decides.
 func _check_pending_fix() -> void:
-	var p: Dictionary = Session.state.get("pending_fix", {})
+	var p: Dictionary = Session.vstate.get("pending_fix", {})
 	if p.is_empty():
 		fix_id = ""
 		if fix_panel != null:
 			fix_panel.visible = false
 		return
-	var c: Dictionary = Session.engine.C(str(p.cid))
+	var c: Dictionary = Session.vengine.C(str(p.cid))
 	# The player who owns the character answers; the DM can answer for anyone (an absent player).
 	if c.is_empty() or not (Session.is_dm() or int(c.owner) == Session.my_peer()):
 		if fix_panel != null:
@@ -1573,10 +1721,10 @@ func _answer_fix(use: bool) -> void:
 ## A weapon hit held for this player's on-hit choices (Divine Smite, Stunning Strike, a maneuver):
 ## ask one question at a time, then send the answers. Closing a popup counts as "no".
 func _check_pending_hit() -> void:
-	var p: Dictionary = Session.state.get("pending_hit", {})
+	var p: Dictionary = Session.vstate.get("pending_hit", {})
 	if p.is_empty() or str(p.id) == shown_hit:
 		return
-	if not _can_control(Session.engine.C(str(p.cid))):
+	if not _can_control(Session.vengine.C(str(p.cid))):
 		return
 	shown_hit = str(p.id)
 	_ask_hit(p, {}, ["smite", "stunning", "maneuvers"])
@@ -1590,7 +1738,7 @@ func _ask_hit(p: Dictionary, picks: Dictionary, left: Array) -> void:
 		return
 	var key: String = left[0]
 	var rest: Array = left.slice(1)
-	var t: Dictionary = Session.engine.C(str(p.tid))
+	var t: Dictionary = Session.vengine.C(str(p.tid))
 	var crit: bool = p.res.get("crit", false)
 	var head: String = "%s on %s!" % ["Critical hit" if crit else "Hit", t.get("name", "the target")]
 	var items: Array = []
@@ -1633,18 +1781,18 @@ func _ask_hit(p: Dictionary, picks: Dictionary, left: Array) -> void:
 
 func _refresh_initiative() -> void:
 	UIKit.clear(init_row)
-	var eng: CombatEngine = Session.engine
-	var ids: Array = Session.state.order if Session.state.in_combat else Session.state.combatants.keys()
+	var eng: CombatEngine = Session.vengine
+	var ids: Array = Session.vstate.order if Session.vstate.in_combat else Session.vstate.combatants.keys()
 	var cur = eng.current()
 	var next_id := _next_in_order()
 	for id in ids:
 		var c = eng.C(id)
-		if c.is_empty() or (c.dead and not Session.state.in_combat):
+		if c.is_empty() or (c.dead and not Session.vstate.in_combat):
 			continue
 		var is_cur: bool = not cur.is_empty() and cur.id == id
 		if not _seen(c):
 			# Out of sight in the fog of war: a place in the order, nothing more.
-			if not Session.state.in_combat:
+			if not Session.vstate.in_combat:
 				continue
 			var up = UIKit.panel(null, Color("#2a2338") if not is_cur else Color("#4a3a68"), UIKit.GOLD if is_cur else UIKit.MUTED)
 			up.custom_minimum_size = Vector2(78, 70)
@@ -1661,7 +1809,7 @@ func _refresh_initiative() -> void:
 		p.custom_minimum_size = Vector2(78, 70)
 		var v = UIKit.vbox(0)
 		p.add_child(v)
-		if Session.state.in_combat:
+		if Session.vstate.in_combat:
 			# A thin top line: "NEXT" on the left for whoever goes after this turn, initiative on the right.
 			var top := UIKit.hbox(0)
 			top.custom_minimum_size = Vector2(0, 11)
@@ -1701,13 +1849,13 @@ func _refresh_initiative() -> void:
 		var cid: String = c.id
 		p.gui_input.connect(func(ev):
 			if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
-				if ev.double_click and _can_view_sheet(Session.engine.C(cid)):
+				if ev.double_click and _can_view_sheet(Session.vengine.C(cid)):
 					_open_sheet(cid)
 					return
 				selected_cid = cid
 				_center_on(cid)
 				_refresh_ui())
-		p.tooltip_text = "%s — initiative %d" % [c.name, int(c.get("init", 0))] if Session.state.in_combat else str(c.name)
+		p.tooltip_text = "%s — initiative %d" % [c.name, int(c.get("init", 0))] if Session.vstate.in_combat else str(c.name)
 		if is_cur:
 			p.tooltip_text += "\nTaking its turn now"
 		elif id == next_id:
@@ -1718,26 +1866,26 @@ func _refresh_initiative() -> void:
 
 ## Who acts after the current creature: the next one in the order that is still in the fight.
 func _next_in_order() -> String:
-	var st: Dictionary = Session.state
+	var st: Dictionary = Session.vstate
 	if not st.in_combat or st.order.size() < 2:
 		return ""
 	var n: int = st.order.size()
 	for k in range(1, n):
-		var o: Dictionary = Session.engine.C(st.order[(int(st.turn) + k) % n])
+		var o: Dictionary = Session.vengine.C(st.order[(int(st.turn) + k) % n])
 		if not o.is_empty() and not o.get("dead", false) and not o.get("death", {}).get("dead", false):
 			return o.id
 	return ""
 
 func _refresh_card() -> void:
 	UIKit.clear(card_box)
-	var c = Session.engine.C(control_cid)
+	var c = Session.vengine.C(control_cid)
 	if c.is_empty():
 		card_box.add_child(UIKit.lbl("No character selected.\nClick one of your tokens.", 14, UIKit.MUTED))
 		econ_lbl.text = ""
 		end_btn.disabled = true
 		auto_btn.disabled = true
 		return
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var frame = UIKit.panel(null, Color("#0d0b12"), Color(c.color))
 	frame.custom_minimum_size = Vector2(96, 96)
 	var tex = CharacterStore.portrait_texture(c.portrait)
@@ -1786,19 +1934,33 @@ func _refresh_card() -> void:
 		pcol.add_child(gr)
 		# A storage chest within reach: store things in it or take them back.
 		if _can_control(c) and c.kind == "pc":
-			var near: Array = MapObjects.storage_near(Session.engine, c)
+			var near: Array = MapObjects.storage_near(Session.vengine, c)
 			if not near.is_empty():
 				var oid := str(near[0].id)
 				var stb = UIKit.btn("📦 Storage", func(): _open_stash(cid, oid), "Store things in the %s beside you, or take them back." % MapObjects.name_of(near[0]).to_lower())
 				stb.add_theme_color_override("font_color", UIKit.GOLD)
 				pcol.add_child(stb)
+		# A bullseye lantern (or any light that shines one way): turn to point the beam. Free, any time on your turn.
+		if _can_control(c) and Lighting.has_beam(c):
+			var alb = UIKit.btn("🔦 Aim light", func(): _start_aim_light(), "Turn to point your beam: click where it should shine. Free, no action, as often as you like on your turn (L).")
+			alb.add_theme_color_override("font_color", Color("#ffe08a"))
+			alb.disabled = not _can_aim_light(c)
+			if alb.disabled:
+				alb.tooltip_text = "Aim your light on your turn."
+			pcol.add_child(alb)
+		if _can_control(c) and c.kind == "pc" and Session.sheets.has(cid):
+			var dt := Crafting.downtime(Session.sheets[cid])
+			var cb = UIKit.btn("🔨 Crafting" + (" (%dd)" % dt if dt > 0 else ""), func(): _open_crafting(cid), "Downtime crafting with your tools: start projects, spend the downtime days the DM grants, help party members." + (" Fabricate makes an item at once." if Session.vengine.knows_spell(c, Crafting.FAB_SPELL) else ""))
+			if dt > 0:
+				cb.add_theme_color_override("font_color", UIKit.GOLD)
+			pcol.add_child(cb)
 		if _can_control(c):
 			pcol.add_child(UIKit.btn("🖼 Portrait", func(): _open_portrait_picker(cid), "Pick an icon or upload a new image for this character's token."))
 		if _can_control(c) and Session.pending_levels(c.id) > 0:
 			var lb = UIKit.btn("⬆ Level up", func(): _open_level_up(cid), "A new level is ready. Opens the guided level-up.")
 			lb.add_theme_color_override("font_color", UIKit.GOLD)
 			lb.add_theme_stylebox_override("normal", UIKit.sb(Color("#3a2c12"), UIKit.GOLD, 2))
-			lb.disabled = Session.state.in_combat and not Session.is_dm()
+			lb.disabled = Session.vstate.in_combat and not Session.is_dm()
 			if lb.disabled:
 				lb.tooltip_text = "Level up after the fight."
 			pcol.add_child(lb)
@@ -1865,7 +2027,7 @@ func _refresh_card() -> void:
 	# Economy.
 	var my_turn = eng.is_turn_of(c)
 	var t: Dictionary = c.get("turn", {})
-	if Session.state.in_combat:
+	if Session.vstate.in_combat:
 		# Available: a bright dot and the name. Spent: a hollow dot and the name struck through.
 		var res = func(what: String, on: bool, col: String) -> String:
 			return "[color=%s]●[/color] %s" % [col, what] if on else "[color=#5e5770]○ [s]%s[/s][/color]" % what
@@ -1893,23 +2055,23 @@ func _refresh_card() -> void:
 	else:
 		econ_lbl.text = "[color=#a59cb5]Out of combat:\nmove and act freely.[/color]"
 		econ_lbl.tooltip_text = ""
-	end_btn.disabled = not (Session.state.in_combat and my_turn)
-	auto_btn.disabled = not (Session.state.in_combat and my_turn)
+	end_btn.disabled = not (Session.vstate.in_combat and my_turn)
+	auto_btn.disabled = not (Session.vstate.in_combat and my_turn)
 
 func _refresh_hotbar() -> void:
 	UIKit.clear(hotbar)
 	for b in cat_row.get_children().filter(func(nd): return nd is Button):
 		b.button_pressed = b.get_meta("cat") == hot_cat
-	var c = Session.engine.C(control_cid)
+	var c = Session.vengine.C(control_cid)
 	if c.is_empty():
 		_set_end_glow(false)
 		return
-	var actions = Session.engine.get_actions(c)
+	var actions = Session.vengine.get_actions(c)
 	var order = {"attack": 0, "spell": 1, "feature": 2, "toggle": 3, "basic": 4}
 	actions.sort_custom(func(a, b): return [order.get(a.cat, 9), int(a.get("level", 0)), a.name] < [order.get(b.cat, 9), int(b.get("level", 0)), b.name])
 	# Nothing left that spends an action or bonus action: nudge the player towards End Turn.
-	var eng: CombatEngine = Session.engine
-	var spent: bool = Session.state.in_combat and eng.is_turn_of(c) and _can_control(c) and \
+	var eng: CombatEngine = Session.vengine
+	var spent: bool = Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and \
 		not actions.any(func(a): return a.enabled and a.cost in ["action", "attack", "bonus", "haste"])
 	_set_end_glow(spent)
 	var n := 0
@@ -1987,13 +2149,13 @@ func _set_end_glow(on: bool) -> void:
 
 ## A creature on the map, or (for the DM) one hidden from the players.
 func _find(cid: String) -> Dictionary:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if c.is_empty() and Session.is_dm():
-		c = Session.state.get("reserve", {}).get(cid, {})
+		c = Session.vstate.get("reserve", {}).get(cid, {})
 	return c
 
 func _is_hidden(cid: String) -> bool:
-	return Session.state.get("reserve", {}).has(cid)
+	return Session.vstate.get("reserve", {}).has(cid)
 
 ## The DM's current selection (Ctrl+click adds and removes creatures), primary first.
 func _selection() -> Array:
@@ -2016,7 +2178,7 @@ func _refresh_inspect() -> void:
 	UIKit.clear(inspect_box)
 	# Long names, summaries and check boxes wrap inside the column instead of widening it.
 	_wrap_texts.call_deferred(inspect_box)
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var dm = Session.is_dm()
 	var sel := _selection()
 	var c = _find(selected_cid)
@@ -2048,7 +2210,7 @@ func _refresh_inspect() -> void:
 		var see: bool = dm or c.team == "party"
 		if see:
 			var hp_line := "HP %d/%d%s   AC %d   Speed %d" % [maxi(c.hp, 0), c.max_hp, (" +%d" % c.temp_hp) if c.temp_hp > 0 else "", eng.eff_ac(c), eng.eff_speed(c)]
-			if Session.state.in_combat and c.id in Session.state.order:
+			if Session.vstate.in_combat and c.id in Session.vstate.order:
 				hp_line += "   Init %d" % int(c.get("init", 0))
 			inspect_box.add_child(UIKit.lbl(hp_line, 14))
 			if c.kind == "pc" and c.hp <= 0 and not c.death.get("dead", false):
@@ -2130,7 +2292,7 @@ func _refresh_inspect() -> void:
 	inspect_box.add_child(h3)
 	# Single-creature tools: initiative, name, owner.
 	if sel.size() == 1 and not _is_hidden(c.id):
-		if Session.state.in_combat and c.id in Session.state.order:
+		if Session.vstate.in_combat and c.id in Session.vstate.order:
 			var hi = UIKit.hbox(4)
 			hi.add_child(UIKit.lbl("Initiative", 13, UIKit.MUTED))
 			var isp = UIKit.spin(-10, 50, int(c.get("init", 0)))
@@ -2226,6 +2388,9 @@ func _build_roll_box(dm: bool) -> void:
 	sk.sort()
 	for s in sk:
 		items.append(["skill:" + s, "%s (%s)" % [str(s).replace("_", " ").capitalize(), str(Data.SKILLS[s]).to_upper()]])
+	# Checks with a tool (PHB p.154): proficiency, expertise and the tool in the pack count (Session._group_roll).
+	for t in Crafting.all_tools():
+		items.append(["tool:" + t, "%s (%s)" % [Crafting.tool_name(t), str(Crafting.TOOL_ABILITY.get(t, "dex")).to_upper()]])
 	var r1 = UIKit.hbox(4)
 	var ro = UIKit.option(items, roll_pick, func(id): roll_pick = id)
 	ro.fit_to_longest_item = false
@@ -2253,7 +2418,10 @@ func _build_roll_box(dm: bool) -> void:
 func _do_roll() -> void:
 	var parts: PackedStringArray = roll_pick.split(":")
 	var req := {"type": "roll", "kind": "save" if parts[0] == "save" else "check"}
-	if parts[0] == "skill":
+	if parts[0] == "tool":
+		req.tool = parts[1]
+		req.ability = str(Crafting.TOOL_ABILITY.get(parts[1], "dex"))
+	elif parts[0] == "skill":
 		req.skill = parts[1]
 		req.ability = Data.SKILLS[parts[1]]
 	else:
@@ -2278,7 +2446,7 @@ func _remove_selected() -> void:
 # ================================================================ highlights & previews
 
 func _refresh_highlights() -> void:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
 	map_view.reach_cells = {}
 	map_view.path_cells = []
@@ -2286,10 +2454,10 @@ func _refresh_highlights() -> void:
 	map_view.target_cells = []
 	map_view.object_cells = []
 	map_view.range_ft = 0
-	map_view.show_spawns = Session.is_dm() and not Session.state.in_combat
+	map_view.show_spawns = Session.is_dm() and not Session.vstate.in_combat
 	for id in tokens:
 		var tk = tokens[id]
-		tk.is_current = Session.state.in_combat and eng.current().get("id", "") == id
+		tk.is_current = Session.vstate.in_combat and eng.current().get("id", "") == id
 		tk.is_selected = id == selected_cid or id == control_cid or id in selected_ids
 		tk.is_targetable = false
 		tk.queue_redraw()
@@ -2300,19 +2468,19 @@ func _refresh_highlights() -> void:
 		var a: Dictionary = pending.action
 		map_view.range_center = eng.center_of(c) * CELL
 		map_view.range_ft = int(a.range)
-		for o in Session.state.combatants.values():
+		for o in Session.vstate.combatants.values():
 			if _valid_target(c, a, o):
 				tokens[o.id].is_targetable = true
 		if a.target == "object":
 			for ob in MapObjects.valid_targets(eng, c, a):
 				if Fog.cell_visible(fog_view, eng, ob.pos):
 					map_view.object_cells.append(ob.pos)
-	elif mode == "" and Session.state.in_combat and eng.is_turn_of(c) and _can_control(c):
+	elif mode == "" and Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c):
 		map_view.reach_cells = eng.reachable(c, eng.move_budget(c))
 	map_view.queue_redraw()
 
 func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	if o.get("dead", false) or eng.has_cond(o, "banished"):
 		return false
 	match a.target:
@@ -2330,10 +2498,12 @@ func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 			return false
 	if int(a.range) > 0 and eng.dist(c, o) > int(a.range):
 		return false
+	if o.id != c.id and eng.sight_needed(a) and not eng.can_see(c, o):
+		return false
 	return o.id == c.id or eng.los(c, o)
 
 func _preview_at(cell: Vector2i) -> void:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
 	map_view.hover = cell
 	map_view.path_cells = []
@@ -2350,7 +2520,13 @@ func _preview_at(cell: Vector2i) -> void:
 	if c.is_empty():
 		map_view.queue_redraw()
 		return
-	if mode == "target":
+	if mode == "aim_light":
+		map_view.area_cells = Lighting.beam_cells(eng, c, cell)
+		map_view.area_color = Color("#ffe08a")
+		if cell != c.pos:
+			_show_tip("[b]Aim the beam here[/b]\nClick to turn %s (free). Right-click or Esc to cancel." % _bb(str(c.name)))
+	elif mode == "target":
+		map_view.area_color = Color(1, 0.5, 0.2)
 		var a: Dictionary = pending.action
 		var area: Dictionary = a.get("area", {})
 		if a.target in ["point", "self_area"] or (a.target == "self" and not area.is_empty()):
@@ -2371,7 +2547,7 @@ func _preview_at(cell: Vector2i) -> void:
 		elif a.target == "object":
 			var ob: Dictionary = MapObjects.target_at(eng, c, a, cell) if Fog.cell_visible(fog_view, eng, cell) else {}
 			if ob.is_empty():
-				if not MapObjects.at(Session.state, cell).is_empty() and Fog.cell_visible(fog_view, eng, cell):
+				if not MapObjects.at(Session.vstate, cell).is_empty() and Fog.cell_visible(fog_view, eng, cell):
 					_show_tip("[color=#ff9c8f]%s can't be used on that[/color]" % _bb(a.name), UIKit.BAD)
 			elif map_view.object_cells.has(cell):
 				var txt := "[b]%s[/b] → %s" % [_bb(a.name), MapObjects.tip(ob, Session.is_dm())]
@@ -2388,17 +2564,19 @@ func _preview_at(cell: Vector2i) -> void:
 					_show_tip(_target_tip(c, a, o))
 				elif int(a.range) > 0 and eng.dist(c, o) > int(a.range):
 					_show_tip("[color=#ff9c8f]Out of range[/color]: %d ft away, %s reaches %d ft" % [eng.dist(c, o), _bb(a.name), int(a.range)], UIKit.BAD)
+				elif o.id != c.id and eng.sight_needed(a) and not eng.can_see(c, o):
+					_show_tip("[color=#ff9c8f]Can't see %s[/color]%s: %s needs a creature you can see" % [_bb(o.name), eng.sight_reason(c, o), _bb(a.name)], UIKit.BAD)
 				else:
 					_show_tip("[color=#ff9c8f]Not a valid target[/color] for %s" % _bb(a.name), UIKit.BAD)
 	elif mode == "":
 		var o2 = _creature_at_pointer(cell)
 		var reach: Dictionary = map_view.reach_cells
-		var obj_here: Array = MapObjects.at(Session.state, cell) if Fog.cell_visible(fog_view, eng, cell) else []
+		var obj_here: Array = MapObjects.at(Session.vstate, cell) if Fog.cell_visible(fog_view, eng, cell) else []
 		if not o2.is_empty():
 			_show_tip(_creature_tip(o2))
-		elif not obj_here.is_empty() and not (Session.state.in_combat and reach.has(cell)):
+		elif not obj_here.is_empty() and not (Session.vstate.in_combat and reach.has(cell)):
 			_show_tip(MapObjects.tip(obj_here[0], Session.is_dm()) + ("\n[color=#a59cb5]Actions tab: Attack Object, Pick Up, Open…[/color]" if _tips_on() else ""))
-		elif Session.state.in_combat and eng.is_turn_of(c) and _can_control(c) and reach.has(cell) and not reach[cell].get("occupied", false):
+		elif Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and reach.has(cell) and not reach[cell].get("occupied", false):
 			var path: Array = eng.path_to(c, cell, reach)
 			map_view.path_cells = [c.pos] + path
 			var cost := int(reach[cell].cost)
@@ -2420,7 +2598,7 @@ func _preview_at(cell: Vector2i) -> void:
 	map_view.queue_redraw()
 
 func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	if a.kind == "weapon" or a.has("atk"):
 		var atk: Dictionary = a.atk
 		var adv = eng.attack_advantage(c, o, atk.get("melee", true), atk)
@@ -2428,7 +2606,7 @@ func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
 		var dmg = 0.0
 		for d in atk.damage:
 			dmg += Dice.average(d.dice)
-		return "[b]%s[/b] → %s\n%s%s   ·   ~%d damage%s" % [_bb(atk.name), _bb(o.name), _odds("Hit chance", p), _adv_txt(adv), int(dmg), _odds_word(p)]
+		return "[b]%s[/b] → %s\n%s%s   ·   ~%d damage%s" % [_bb(atk.name), _bb(o.name), _odds("Hit chance", p), _adv_txt(adv), int(dmg), _odds_word(p)] + _light_note(c, o)
 	if a.kind == "spell":
 		var sp = Data.spell(a.spell)
 		var cb = sp.get("combat", null)
@@ -2436,7 +2614,7 @@ func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
 			if cb.get("attack", null) != null:
 				var adv2 = eng.attack_advantage(c, o, cb.attack == "melee", {"range": int(sp.range)})
 				var p2 := eng.hit_chance(int(a.spell_attack), eng.eff_ac(o), adv2)
-				return "[b]%s[/b] → %s\n%s%s%s" % [_bb(sp.name), _bb(o.name), _odds("Hit chance", p2), _adv_txt(adv2), _odds_word(p2)]
+				return "[b]%s[/b] → %s\n%s%s%s" % [_bb(sp.name), _bb(o.name), _odds("Hit chance", p2), _adv_txt(adv2), _odds_word(p2)] + _light_note(c, o)
 			if cb.get("save", null) != null:
 				var fail = 1.0 - eng.save_chance(o, cb.save, int(a.dc))
 				var how := ""
@@ -2445,6 +2623,19 @@ func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
 				return "[b]%s[/b] → %s\n%s save DC %d  ·  %s%s%s" % [_bb(sp.name), _bb(o.name), str(cb.save).to_upper(), int(a.dc), _odds("fails", fail), _odds_word(fail), how]
 		return "[b]%s[/b] → %s" % [_bb(sp.name), _bb(o.name)]
 	return "[b]%s[/b] → %s" % [_bb(a.name), _bb(o.name)]
+
+## Why the light changes an attack: the target unseen in the dark (disadvantage), or the attacker unseen by it (advantage).
+func _light_note(c: Dictionary, o: Dictionary) -> String:
+	var eng: CombatEngine = Session.vengine
+	var out := ""
+	var why: String = Lighting.dark_reason(eng, c, o)
+	if why != "":
+		out += "\n[color=#ff9c8f]%s is in %s: you can't see it (disadvantage)[/color]" % [_bb(o.name), why]
+	if Lighting.hidden_by_dark(eng, o, c):
+		out += "\n[color=#5cc892]It can't see you in the dark (advantage)[/color]"
+	if Lighting.sunlit(eng.s) and c.get("tags", {}).has("sunlight_sensitivity"):
+		out += "\n[color=#ff9c8f]Sunlight Sensitivity (disadvantage)[/color]"
+	return out
 
 ## "Hit chance 65%" with the number coloured by how good the odds are.
 func _odds(label: String, p: float) -> String:
@@ -2468,7 +2659,7 @@ func _adv_txt(adv: int) -> String:
 
 ## Who a creature is, at a glance: side, health and what's affecting it.
 func _creature_tip(o: Dictionary) -> String:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var mine: Dictionary = eng.C(control_cid)
 	var side := "ally" if o.team == "party" else "enemy"
 	if not mine.is_empty():
@@ -2494,7 +2685,7 @@ func _creature_tip(o: Dictionary) -> String:
 		conds.append("concentrating on %s" % _bb(str(o.conc.name)))
 	if not conds.is_empty():
 		txt += "\n[color=#e0a0ff]%s[/color]" % ", ".join(conds)
-	if Session.state.in_combat and o.id in Session.state.order:
+	if Session.vstate.in_combat and o.id in Session.vstate.order:
 		var cur: Dictionary = eng.current()
 		if not cur.is_empty() and cur.id == o.id:
 			txt += "\n[color=#ffd166]Taking its turn[/color]"
@@ -2521,7 +2712,7 @@ func _show_tip(text: String, border := UIKit.GOLD) -> void:
 # ================================================================ actions & targeting
 
 func _on_action_pressed(a: Dictionary) -> void:
-	var c = Session.engine.C(control_cid)
+	var c = Session.vengine.C(control_cid)
 	if c.is_empty():
 		return
 	if a.kind == "toggle":
@@ -2564,7 +2755,7 @@ func _on_action_pressed(a: Dictionary) -> void:
 		if not pending.has("obj_size"):
 			var sizes: Array = []
 			for sz in ["tiny", "small", "medium", "large", "huge"]:
-				var n: int = Session.engine.animated_object_count(sz, maxi(0, slot - int(a.level)))
+				var n: int = Session.vengine.animated_object_count(sz, maxi(0, slot - int(a.level)))
 				if n > 0:
 					var st: Dictionary = CombatantFactory.ANIMATED_OBJECTS[sz]
 					sizes.append([sz, "%d %s object%s  (HP %d, AC %d, Slam %+d, %s)" % [n, sz.capitalize(), "" if n == 1 else "s", st.hp, st.ac, st.to_hit, st.dice]])
@@ -2574,7 +2765,7 @@ func _on_action_pressed(a: Dictionary) -> void:
 	# Lay on Hands: the paladin chooses how many points to spend (1 is enough to get a fallen ally up).
 	if a.id == "lay_on_hands":
 		if not pending.has("loh"):
-			var pool: int = Session.engine.res_left(c, "lay_on_hands")
+			var pool: int = Session.vengine.res_left(c, "lay_on_hands")
 			var amounts: Array = [[0, "Heal as much as needed (up to %d)" % pool]]
 			for n in [1, 5, 10, 15, 20, 30, 40, 50, 75]:
 				if n < pool:
@@ -2644,7 +2835,7 @@ func _dtype_options(c: Dictionary, a: Dictionary, slot: int) -> Array:
 
 func _max_targets(a: Dictionary) -> int:
 	var n = int(a.get("max_targets", 1)) + int(a.get("targets_per_slot", 0)) * maxi(0, int(pending.get("slot", 0)) - int(a.get("level", 0)))
-	var c = Session.engine.C(control_cid)
+	var c = Session.vengine.C(control_cid)
 	if str(c.get("toggles", {}).get("metamagic", "")) == "twinned":
 		n += 1
 	n = maxi(n, _shots(a))
@@ -2655,7 +2846,7 @@ func _max_targets(a: Dictionary) -> int:
 func _shots(a: Dictionary) -> int:
 	if a.get("spell", "") == "":
 		return 0
-	return Session.engine.spell_shots(Session.engine.C(control_cid), a, int(pending.get("slot", 0)))
+	return Session.vengine.spell_shots(Session.vengine.C(control_cid), a, int(pending.get("slot", 0)))
 
 func _shot_word(a: Dictionary) -> String:
 	var cb = Data.spell(a.get("spell", "")).get("combat", {})
@@ -2664,6 +2855,28 @@ func _shot_word(a: Dictionary) -> String:
 	if cb is Dictionary and cb.get("beams_scale", false):
 		return "beams"
 	return "rays"
+
+## Whether `c` may turn its beam now: out of combat, on its own turn, or always for the DM.
+func _can_aim_light(c: Dictionary) -> bool:
+	var eng: CombatEngine = Session.vengine
+	if not _can_control(c) or not Lighting.has_beam(c) or c.hp <= 0 or eng.is_incapacitated(c):
+		return false
+	return not Session.vstate.in_combat or eng.is_turn_of(c) or Session.is_dm()
+
+## Aiming mode for a bullseye lantern: the hovered cell previews the lit cone, a click turns the bearer.
+func _start_aim_light() -> void:
+	var c = Session.vengine.C(control_cid)
+	if c.is_empty() or not Lighting.has_beam(c):
+		return
+	if not _can_aim_light(c):
+		Sfx.play("error", 0.0)
+		_flash("%s can aim the light on their turn." % c.name)
+		return
+	if mode != "":
+		_cancel_mode()
+	pending = {}
+	_set_mode("aim_light")
+	_preview_at(_cell_under_mouse())
 
 func _send_action(a: Dictionary, params: Dictionary) -> void:
 	Session.request({"type": "action", "cid": control_cid, "aid": a.id, "params": params})
@@ -2696,19 +2909,21 @@ func _set_mode(m: String) -> void:
 			if what == "":
 				what = ["floor", "wall", "difficult terrain", "water", "pit"][paint_value]
 			mode_lbl.text = "Painting %s: drag on the map" % what
+		"aim_light":
+			mode_lbl.text = "Aim %s's light: click where the beam should shine (free)" % str(Session.vengine.C(control_cid).get("name", ""))
 		"spawn":
 			mode_lbl.text = "Click cells to toggle player start points"
 		"place_monster":
 			mode_lbl.text = "Click to place %s" % Data.monster(place_mid).get("name", "")
 		"place_object":
 			mode_lbl.text = "Click to place: %s%s (click an object to remove it)" % [MapObjects.KINDS[place_obj].name.to_lower(), " (locked)" if place_obj_locked and place_obj == "chest" else ""]
-	cancel_btn.text = "✕ Cancel" if m == "target" else "✕ Stop"
+	cancel_btn.text = "✕ Cancel" if m in ["target", "aim_light"] else "✕ Stop"
 	_place_prompt.call_deferred()
 	_refresh_highlights()
 
 ## Right-click or Esc out of a mode (with a sound when backing out of aiming an action).
 func _user_cancel() -> void:
-	if mode == "target":
+	if mode in ["target", "aim_light"]:
 		Sfx.play("cancel", 0.0)
 	_cancel_mode()
 
@@ -2801,13 +3016,18 @@ func _unhandled_input(event: InputEvent) -> void:
 				# Hotbar shortcuts: the number on each of the first ten buttons, in the order shown.
 				var slot: int = 9 if event.keycode == KEY_0 else int(event.keycode - KEY_1)
 				_press_hotkey(slot)
+			KEY_L:
+				if mode == "aim_light":
+					_user_cancel()
+				else:
+					_start_aim_light()
 			KEY_DELETE:
 				if Session.is_dm() and mode == "":
 					_remove_selected()
 			KEY_I:
 				# Inventory of your character (or the selected party member).
 				var want_i: String = control_cid if control_cid != "" else selected_cid
-				if want_i != "" and _can_view_sheet(Session.engine.C(want_i)):
+				if want_i != "" and _can_view_sheet(Session.vengine.C(want_i)):
 					if is_instance_valid(inv_win) and inv_cid == want_i:
 						inv_win.close()
 					else:
@@ -2815,7 +3035,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_C:
 				# Your own character sheet (or the selected party member's).
 				var want: String = control_cid if control_cid != "" else selected_cid
-				if want != "" and _can_view_sheet(Session.engine.C(want)):
+				if want != "" and _can_view_sheet(Session.vengine.C(want)):
 					if is_instance_valid(sheet_win) and sheet_cid == want:
 						sheet_win.close()
 					else:
@@ -2857,13 +3077,13 @@ func _zoom(f: float) -> void:
 
 ## A hidden monster (DM only) whose space covers `cell`.
 func _hidden_at(cell: Vector2i) -> Dictionary:
-	for h in Session.state.get("reserve", {}).values():
-		if cell in Session.engine.occupied_cells(h):
+	for h in Session.vstate.get("reserve", {}).values():
+		if cell in Session.vengine.occupied_cells(h):
 			return h
 	return {}
 
 func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	match mode:
 		"paint":
 			painting = true
@@ -2882,6 +3102,13 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			return
 		"target":
 			_target_click(cell)
+			return
+		"aim_light":
+			var ac = eng.C(control_cid)
+			if not ac.is_empty() and cell != ac.pos:
+				Sfx.play("click", 0.0)
+				Session.request({"type": "face", "cid": control_cid, "to": cell})
+				_cancel_mode()
 			return
 	var o = _creature_at_pointer(cell)
 	if o.is_empty() and Session.is_dm():
@@ -2902,7 +3129,7 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			return
 		selected_cid = o.id
 		selected_ids = []
-		if _can_control(o) and not _is_hidden(o.id) and (not Session.state.in_combat or eng.is_turn_of(o)):
+		if _can_control(o) and not _is_hidden(o.id) and (not Session.vstate.in_combat or eng.is_turn_of(o)):
 			control_cid = o.id
 		_refresh_ui()
 		return
@@ -2912,14 +3139,14 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 		return
 	if c.is_empty() or not _can_control(c) or not eng.in_bounds(cell):
 		return
-	if Session.state.in_combat and not eng.is_turn_of(c) and not (Session.is_dm() and (free_move or shift)):
+	if Session.vstate.in_combat and not eng.is_turn_of(c) and not (Session.is_dm() and (free_move or shift)):
 		Sfx.play("error", 0.0)
 		_flash("It's not %s's turn." % c.name)
 		return
 	Session.request({"type": "move", "cid": c.id, "to": cell, "free": free_move or shift})
 
 func _target_click(cell: Vector2i) -> void:
-	var eng: CombatEngine = Session.engine
+	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
 	var a: Dictionary = pending.action
 	if a.target in ["point", "self_area", "self"]:
@@ -2972,7 +3199,7 @@ func _flush_paint() -> void:
 # ================================================================ misc
 
 func _center_on(cid: String) -> void:
-	var c = Session.engine.C(cid)
+	var c = Session.vengine.C(cid)
 	if not c.is_empty() and _seen(c):
 		var tw = create_tween()
 		tw.tween_property(cam, "position", (Vector2(c.pos) + Vector2(0.5, 0.5)) * CELL + Vector2(180, 60) / cam.zoom, 0.3)
@@ -3005,18 +3232,18 @@ func _on_session_ended(reason: String) -> void:
 ## Party members a character can hand things to.
 func _give_targets(cid: String) -> Array:
 	var out: Array = []
-	for o in Session.engine.all_combatants():
+	for o in Session.vengine.all_combatants():
 		if o.kind == "pc" and o.id != cid and o.team == "party" and Session.sheets.has(o.id) and not o.get("dead", false):
 			out.append([str(o.id), str(o.name)])
 	return out
 
 func _gear_key(cid: String) -> int:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	return hash([c.get("inventory", []), c.get("coins", {}), c.get("scores", {}), Session.state.get("encumbrance", ""), Session.shop(), _give_targets(cid), _stash_targets(cid)])
 
 ## A character's inventory window (read-only for party members who don't control it).
 func _open_inventory(cid: String) -> DialogPanel:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if not _can_view_sheet(c):
 		_flash("You can only look in the packs of party members.")
 		return null
@@ -3025,8 +3252,8 @@ func _open_inventory(cid: String) -> DialogPanel:
 	inv_cid = cid
 	var mine := _can_control(c)
 	inv_win = DialogPanel.new("Inventory — %s" % c.name, Vector2(660, 660))
-	var note := "Drawing a weapon is your free object interaction; a shield takes an action. Armor and attunement wait until after the fight." if Session.state.in_combat else ""
-	inv_panel = InventoryPanel.new(func(): return Session.engine.C(inv_cid), _inv_opts(cid, mine, note))
+	var note := "Drawing a weapon is your free object interaction; a shield takes an action. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
+	inv_panel = InventoryPanel.new(func(): return Session.vengine.C(inv_cid), _inv_opts(cid, mine, note))
 	_wire_inventory(inv_panel, func(): return inv_cid)
 	var sc = UIKit.scroll(inv_panel)
 	UIKit.expand(sc, true, true)
@@ -3066,26 +3293,26 @@ func _wire_inventory(p: InventoryPanel, cid_fn: Callable) -> void:
 
 ## Storage chests character `cid` can reach, as [[object id, name]].
 func _stash_targets(cid: String) -> Array:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if c.is_empty() or c.kind != "pc":
 		return []
-	return MapObjects.storage_near(Session.engine, c).map(func(o): return [str(o.id), MapObjects.name_of(o).to_lower()])
+	return MapObjects.storage_near(Session.vengine, c).map(func(o): return [str(o.id), MapObjects.name_of(o).to_lower()])
 
 func _stash_key_of() -> int:
-	var o := MapObjects.by_id(Session.state, stash_obj)
-	return hash([_gear_key(stash_cid), o.get("store", {}), Session.state.in_combat])
+	var o := MapObjects.by_id(Session.vstate, stash_obj)
+	return hash([_gear_key(stash_cid), o.get("store", {}), Session.vstate.in_combat])
 
 ## A storage chest beside one of your characters: store things in it and take them back.
 func _open_stash(cid: String, oid: String) -> DialogPanel:
-	var c: Dictionary = Session.engine.C(cid)
-	if not _can_control(c) or MapObjects.by_id(Session.state, oid).is_empty():
+	var c: Dictionary = Session.vengine.C(cid)
+	if not _can_control(c) or MapObjects.by_id(Session.vstate, oid).is_empty():
 		return null
 	if is_instance_valid(stash_win):
 		stash_win.close()
 	stash_cid = cid
 	stash_obj = oid
-	stash_win = DialogPanel.new("📦 %s — %s" % [MapObjects.name_of(MapObjects.by_id(Session.state, oid)), c.name], Vector2(900, 660))
-	stash_panel = StoragePanel.new(func(): return Session.engine.C(stash_cid), func(): return MapObjects.by_id(Session.state, stash_obj))
+	stash_win = DialogPanel.new("📦 %s — %s" % [MapObjects.name_of(MapObjects.by_id(Session.vstate, oid)), c.name], Vector2(900, 660))
+	stash_panel = StoragePanel.new(func(): return Session.vengine.C(stash_cid), func(): return MapObjects.by_id(Session.vstate, stash_obj))
 	stash_panel.request_made.connect(func(r: Dictionary):
 		var q: Dictionary = r.duplicate()
 		q.type = "stash"
@@ -3099,16 +3326,51 @@ func _open_stash(cid: String, oid: String) -> DialogPanel:
 	ui.add_child(stash_win)
 	return stash_win
 
+## What the crafting window shows: the character's gear and sheet, and every party member's projects.
+func _craft_key_of() -> int:
+	var projs: Array = []
+	for id in Session.sheets:
+		projs.append([Session.sheets[id].get("crafting", []), Session.sheets[id].get("downtime", 0)])
+	var cc: Dictionary = Session.vengine.C(craft_cid)
+	return hash([_gear_key(craft_cid), cc.get("tools", []), projs, Session.vstate.in_combat, cc.get("slots_used", []), cc.get("pact_used", 0),
+		Session.state.get("fabricate_free", false)])
+
+## Downtime crafting for one of your characters (PHB p.187): projects, helping the party, starting new ones.
+func _open_crafting(cid: String) -> DialogPanel:
+	var c: Dictionary = Session.vengine.C(cid)
+	if not _can_control(c) or c.get("kind", "") != "pc" or not Session.sheets.has(cid):
+		return null
+	if is_instance_valid(craft_win):
+		craft_win.close()
+	craft_cid = cid
+	craft_win = DialogPanel.new("🔨 Crafting — %s" % c.name, Vector2(820, 660))
+	craft_panel = CraftingPanel.new(func(): return Session.engine.C(craft_cid), func(): return Session.sheets.get(craft_cid, {}), func():
+		var out: Array = []
+		for o in Session.engine.all_combatants():
+			if o.get("kind", "") == "pc" and str(o.id) != craft_cid and Session.sheets.has(o.id):
+				out.append([o, Session.sheets[o.id]])
+		return out)
+	craft_panel.request_made.connect(func(r: Dictionary):
+		var q: Dictionary = r.duplicate()
+		q.cid = craft_cid
+		Session.request(q))
+	var sc = UIKit.scroll(craft_panel)
+	UIKit.expand(sc, true, true)
+	craft_win.body.add_child(sc)
+	_craft_key = _craft_key_of()
+	ui.add_child(craft_win)
+	return craft_win
+
 ## The DM's open shop, for one of your characters.
 func _open_shop(cid: String) -> DialogPanel:
-	var c: Dictionary = Session.engine.C(cid)
+	var c: Dictionary = Session.vengine.C(cid)
 	if not _can_control(c) or Session.shop().is_empty():
 		return null
 	if is_instance_valid(shop_win):
 		shop_win.close()
 	shop_cid = cid
 	shop_win = DialogPanel.new("🛒 %s — %s" % [str(Session.shop().get("name", "Shop")), c.name], Vector2(720, 660))
-	shop_panel = ShopPanel.new(func(): return Session.engine.C(shop_cid), func(): return Session.shop())
+	shop_panel = ShopPanel.new(func(): return Session.vengine.C(shop_cid), func(): return Session.shop())
 	shop_panel.op_requested.connect(func(op: Dictionary):
 		var r: Dictionary = op.duplicate()
 		r.type = "inv"
@@ -3124,28 +3386,34 @@ func _open_shop(cid: String) -> DialogPanel:
 ## Keep open inventory and shop windows in step with the game (only rebuilt when something changed).
 func _refresh_gear_windows() -> void:
 	if is_instance_valid(inv_win):
-		if Session.engine.C(inv_cid).is_empty():
+		if Session.vengine.C(inv_cid).is_empty():
 			inv_win.close()
 		elif _gear_key(inv_cid) != _inv_key:
 			_inv_key = _gear_key(inv_cid)
 			inv_panel.opts.variant = str(Session.state.get("encumbrance", "")) == "variant"
 			inv_panel.refresh()
 	if is_instance_valid(shop_win):
-		if Session.engine.C(shop_cid).is_empty():
+		if Session.vengine.C(shop_cid).is_empty():
 			shop_win.close()
 		elif _gear_key(shop_cid) != _shop_key:
 			_shop_key = _gear_key(shop_cid)
 			shop_panel.refresh()
 	if is_instance_valid(stash_win):
-		var sc: Dictionary = Session.engine.C(stash_cid)
-		var so := MapObjects.by_id(Session.state, stash_obj)
+		var sc: Dictionary = Session.vengine.C(stash_cid)
+		var so := MapObjects.by_id(Session.vstate, stash_obj)
 		# Walked away (or the chest is gone): the window closes. The DM can reach any chest.
-		if sc.is_empty() or so.is_empty() or not MapObjects.is_storage(so) or (not Session.is_dm() and not MapObjects._in_reach(Session.engine, sc, so, 5)):
+		if sc.is_empty() or so.is_empty() or not MapObjects.is_storage(so) or (not Session.is_dm() and not MapObjects._in_reach(Session.vengine, sc, so, 5)):
 			stash_win.close()
 		elif _stash_key_of() != _stash_key:
 			_stash_key = _stash_key_of()
 			stash_panel.refresh()
-	if is_instance_valid(sheet_win) and sheet_win.inv_panel != null and is_instance_valid(sheet_win.inv_panel) and Session.engine.C(sheet_cid).size() > 0:
+	if is_instance_valid(craft_win):
+		if Session.vengine.C(craft_cid).is_empty() or not Session.sheets.has(craft_cid):
+			craft_win.close()
+		elif _craft_key_of() != _craft_key:
+			_craft_key = _craft_key_of()
+			craft_panel.refresh()
+	if is_instance_valid(sheet_win) and sheet_win.inv_panel != null and is_instance_valid(sheet_win.inv_panel) and Session.vengine.C(sheet_cid).size() > 0:
 		var k := _gear_key(sheet_cid)
 		if k != _sheet_inv_key:
 			_sheet_inv_key = k
@@ -3255,3 +3523,277 @@ func _build_loot(lv: VBoxContainer) -> void:
 		var r: Dictionary = loot_picker.current()
 		r.type = "dm_give"
 		Session.request(_pc_req(r)), "Each chosen character gets the item (a magic weapon or armor is made from the base you pick)."))
+
+# ================================================================ scenes
+# The DM's Scenes tab (the scene book: Session "scenes") and the 🗺 Places window, where everyone looks at
+# the places they may see (the DM: every scene, monsters and start points included).
+
+func _build_scenes(v: VBoxContainer) -> void:
+	v.add_child(UIKit.lbl("Scenes", 14, UIKit.GOLD))
+	var intro = UIKit.lbl("Prepare several maps for this game and move the party from one to the next. A scene keeps its monsters, chests and explored ground while the party is away. Players see only the scenes you show them. ✏ Edit backstage lets you work on any other scene without the players seeing it.", 12, UIKit.MUTED)
+	v.add_child(intro)
+	scenes_list = ItemList.new()
+	scenes_list.custom_minimum_size = Vector2(0, 150)
+	scenes_list.item_selected.connect(func(i):
+		scene_sel = str(scenes_list.get_item_metadata(i))
+		_scene_sig = ""
+		_refresh_scenes())
+	scenes_list.item_activated.connect(func(i): _open_places(str(scenes_list.get_item_metadata(i))))
+	v.add_child(scenes_list)
+	scene_box = UIKit.vbox(6)
+	v.add_child(scene_box)
+	scene_name_edit = UIKit.line("", "Scene name")
+	scene_name_edit.tooltip_text = "Rename: type and press Enter"
+	var send_name := func():
+		var t := scene_name_edit.text.strip_edges()
+		if t != "" and scene_sel != "" and t != str(_scene_row(scene_sel).get("name", "")):
+			Session.request({"type": "dm_scene_set", "id": scene_sel, "name": t})
+	scene_name_edit.text_submitted.connect(func(_t): send_name.call())
+	scene_name_edit.focus_exited.connect(send_name)
+	scene_box.add_child(scene_name_edit)
+	scene_shown_chk = UIKit.check("Players can see this scene (🗺 Places)", false, func(p): Session.request({"type": "dm_scene_set", "id": scene_sel, "shown": p}))
+	scene_shown_chk.tooltip_text = "Shown scenes are listed in the players' 🗺 Places window, where they can look at the ground they've explored there (never the monsters). Hidden scenes stay secret, names included."
+	scene_box.add_child(scene_shown_chk)
+	scene_light_opt = UIKit.option([["bright", "Bright light"], ["daylight", "Daylight (sunlight)"], ["dim", "Dim light"], ["dark", "Darkness"]], "bright",
+		func(id): Session.request({"type": "dm_scene_set", "id": scene_sel, "light": id}))
+	scene_light_opt.fit_to_longest_item = false
+	scene_light_opt.tooltip_text = "This scene's light (the same as Lighting on the Map tab once the party is there)."
+	scene_box.add_child(scene_light_opt)
+	scene_fog_opt = UIKit.option(Fog.PRESET_CHOICES + [["custom", "Custom (set on the Map tab)"]], Fog.DEFAULT_PRESET,
+		func(id):
+			if id != "custom":
+				Session.request({"type": "dm_scene_set", "id": scene_sel, "fog": id}))
+	scene_fog_opt.fit_to_longest_item = false
+	scene_fog_opt.tooltip_text = "This scene's fog of war, set before the party arrives so nothing is revealed by accident.\n" + Fog.PRESET_TIP
+	scene_box.add_child(scene_fog_opt)
+	scene_go_btn = UIKit.btn("➜ Move the party here", func(): Session.request({"type": "dm_scene_go", "id": scene_sel}),
+		"Load this scene for everyone. The party's characters (with their familiars and summons) go to its start points; the scene they leave is kept as it is, ready for their return. Ends any fight.")
+	scene_go_btn.add_theme_color_override("font_color", UIKit.GOLD)
+	scene_box.add_child(scene_go_btn)
+	scene_edit_btn = UIKit.btn("✏ Edit backstage", func():
+		Session.request({"type": "dm_scene_edit", "id": "" if _scene_row(scene_sel).get("editing", false) else scene_sel}),
+		"Open this scene on your screen only and work on it while the party plays on: paint terrain, place or hide monsters, set chests, fog and light, or load a generated map into it. The players see nothing of it until you move them there.")
+	scene_box.add_child(scene_edit_btn)
+	var r2 = UIKit.hbox(4)
+	r2.add_child(UIKit.expand(UIKit.btn("👁 Preview", func(): _open_places(scene_sel), "Look at this scene yourself: terrain, start points and monsters")))
+	scene_show_btn = UIKit.btn("📣 Show players", func(): Session.request({"type": "dm_scene_show", "id": scene_sel}),
+		"Open this scene on every player's screen, like a handout: fog of war applies and monsters never show. Set its fog to Light or Off to show the whole map.")
+	r2.add_child(UIKit.expand(scene_show_btn))
+	scene_box.add_child(r2)
+	var r3 = UIKit.hbox(4)
+	r3.add_child(UIKit.expand(UIKit.btn("▲", func(): Session.request({"type": "dm_scene_move", "id": scene_sel, "dir": -1}), "Move up the list")))
+	r3.add_child(UIKit.expand(UIKit.btn("▼", func(): Session.request({"type": "dm_scene_move", "id": scene_sel, "dir": 1}), "Move down the list")))
+	scene_rm_btn = UIKit.btn("Remove", func(): Session.request({"type": "dm_scene_remove", "id": scene_sel}), "Take this scene out of the game (the party can't be in it)")
+	r3.add_child(UIKit.expand(scene_rm_btn))
+	scene_box.add_child(r3)
+	scene_info = UIKit.lbl("", 12, UIKit.MUTED)
+	scene_box.add_child(scene_info)
+	# Adding scenes.
+	v.add_child(HSeparator.new())
+	v.add_child(UIKit.lbl("Add a scene", 14, UIKit.GOLD))
+	var gb = UIKit.btn("🗺 Generate a map…", _open_map_generator, "Open the map generator and use \"＋ Add as scene\" (light and fog of war are on its Environment tab)")
+	v.add_child(gb)
+	var sr = UIKit.hbox(4)
+	scene_maps_pick = OptionButton.new()
+	scene_maps_pick.fit_to_longest_item = false
+	UIKit.expand(scene_maps_pick)
+	sr.add_child(scene_maps_pick)
+	sr.add_child(UIKit.btn("＋ Add", func():
+		if scene_maps_pick.selected < 0 or str(scene_maps_pick.get_item_metadata(scene_maps_pick.selected)) == "":
+			return
+		var m = CharacterStore.load_map(str(scene_maps_pick.get_item_metadata(scene_maps_pick.selected)))
+		if m.is_empty():
+			_flash("That map could not be read.")
+			return
+		Session.request({"type": "dm_scene_add", "map": m}), "Add a saved map as a scene (maps saved without fog of war get heavy fog)"))
+	v.add_child(sr)
+	var br = UIKit.hbox(4)
+	br.add_child(UIKit.expand(UIKit.btn("＋ Copy of this map", func(): Session.request({"type": "dm_scene_copy"}), "A new scene from the map the party is on, as it is now")))
+	br.add_child(UIKit.expand(UIKit.btn("＋ Blank", func(): Session.request({"type": "dm_scene_blank", "edit": true}), "An empty floor the size of the current map, with heavy fog. It opens backstage, so you can paint it while the party plays on.")))
+	v.add_child(br)
+	scene_import_row = UIKit.hbox(4)
+	scene_import_pick = OptionButton.new()
+	scene_import_pick.fit_to_longest_item = false
+	UIKit.expand(scene_import_pick)
+	scene_import_row.add_child(scene_import_pick)
+	scene_import_row.add_child(UIKit.btn("Import", func():
+		if scene_import_pick.selected >= 0:
+			Session.request({"type": "dm_scene_import", "game": str(scene_import_pick.get_item_metadata(scene_import_pick.selected))}),
+		"Copy every scene of another game into this one, as fresh maps"))
+	v.add_child(UIKit.lbl("Scenes from another game:", 12, UIKit.MUTED))
+	v.add_child(scene_import_row)
+	scene_save_note = UIKit.lbl("", 12, UIKit.MUTED)
+	v.add_child(scene_save_note)
+	_fill_scene_imports()
+	_fill_maps(map_pick.get_item_metadata(map_pick.selected) if map_pick and map_pick.selected >= 0 else "")
+	_refresh_scenes()
+
+## Other games' scene books, for Import.
+func _fill_scene_imports() -> void:
+	if scene_import_pick == null:
+		return
+	scene_import_pick.clear()
+	var mine: String = Session.campaign_name.validate_filename()
+	for g in CharacterStore.list_campaigns():
+		if g != mine:
+			scene_import_pick.add_item(g)
+			scene_import_pick.set_item_metadata(scene_import_pick.item_count - 1, g)
+	scene_import_pick.disabled = scene_import_pick.item_count == 0
+	if scene_import_pick.item_count == 0:
+		scene_import_pick.add_item("(no other games)")
+		scene_import_pick.set_item_metadata(0, "")
+
+func _scene_row(id: String) -> Dictionary:
+	for r in Session.scene_rows():
+		if r.id == id:
+			return r
+	return {}
+
+static func _scene_line(r: Dictionary) -> String:
+	return "%s%s%s%s" % ["📍 " if r.active else "", "✏ " if r.get("editing", false) else "", r.name, "" if r.shown or r.active else "   (hidden)"]
+
+## Keep the Scenes tab in step with the scene book (rebuilt only when something changed).
+func _refresh_scenes() -> void:
+	if scenes_list == null or not Session.is_server():
+		return
+	var rows: Array = Session.scene_rows()
+	var sig := str(rows) + "|" + scene_sel + "|" + str(Session.state.in_combat)
+	if sig == _scene_sig:
+		return
+	_scene_sig = sig
+	if _scene_row(scene_sel).is_empty():
+		scene_sel = Session.active_scene
+	scenes_list.clear()
+	for r in rows:
+		var i := scenes_list.add_item(_scene_line(r))
+		scenes_list.set_item_metadata(i, r.id)
+		var fog_id := Fog.preset_of(r.fog)
+		scenes_list.set_item_tooltip(i, "%d × %d squares · %s · %s fog of war%s%s" % [r.w, r.h, Lighting.LABELS.get(r.light, r.light), fog_id.capitalize(),
+			"\nThe party is here." if r.active else "", "" if r.active or r.visited else "\nNot visited yet."])
+		if not r.shown and not r.active:
+			scenes_list.set_item_custom_fg_color(i, UIKit.MUTED)
+		if r.id == scene_sel:
+			scenes_list.select(i)
+	var row := _scene_row(scene_sel)
+	scene_box.visible = not row.is_empty()
+	if rows.is_empty():
+		var i := scenes_list.add_item("Only this map so far. Add a scene below.")
+		scenes_list.set_item_metadata(i, "")
+		scenes_list.set_item_disabled(i, true)
+	if scene_save_note:
+		scene_save_note.text = ("Saved automatically with the game \"%s\": host it again under that name to carry on." % Session.campaign_name) if Session.campaign_name != "" \
+			else "A solo game keeps its scenes until you leave. Host a game to have them saved under its name."
+	if row.is_empty():
+		return
+	if not scene_name_edit.has_focus():
+		scene_name_edit.text = str(row.name)
+	scene_shown_chk.set_pressed_no_signal(row.shown or row.active)
+	scene_shown_chk.disabled = row.active
+	for i in scene_light_opt.item_count:
+		if str(scene_light_opt.get_item_metadata(i)) == str(row.light):
+			scene_light_opt.select(i)
+	var fid := Fog.preset_of(row.fog)
+	for i in scene_fog_opt.item_count:
+		if str(scene_fog_opt.get_item_metadata(i)) == fid:
+			scene_fog_opt.select(i)
+	scene_go_btn.disabled = row.active
+	scene_go_btn.text = "📍 The party is here" if row.active else "➜ Move the party here"
+	scene_edit_btn.disabled = row.active
+	scene_edit_btn.text = "↩ Stop editing (back to the party)" if row.get("editing", false) else "✏ Edit backstage"
+	scene_rm_btn.disabled = row.active
+	var bits: Array = ["%d × %d squares" % [row.w, row.h]]
+	if not row.active:
+		bits.append("visited before: it is as the party left it" if row.visited else "not visited yet")
+		if row.get("editing", false):
+			bits.append("on your screen now, players can't see it")
+		if Session.state.in_combat:
+			bits.append("moving ends the fight")
+	scene_info.text = " · ".join(bits)
+
+# ---------------------------------------------------------------- the Places window
+
+## The scenes this screen may look at: every scene for the DM, the shown ones (and the current) for players.
+func _places() -> Array:
+	if Session.is_server() and Session.is_dm():
+		return Session.scene_rows()
+	return Session.vstate.get("scene_list", [])
+
+func _open_places(pick := "") -> void:
+	if not is_instance_valid(places_win) or places_win.is_queued_for_deletion():
+		places_win = DialogPanel.new("🗺 Places", Vector2(1000, 680))
+		var body = UIKit.hbox(10)
+		UIKit.expand(body, true, true)
+		places_win.body.add_child(body)
+		places_list = ItemList.new()
+		places_list.custom_minimum_size = Vector2(230, 0)
+		places_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		places_list.item_selected.connect(func(i):
+			var id := str(places_list.get_item_metadata(i))
+			if id != "":
+				places_want = id
+				Session.request_scene_view(id))
+		body.add_child(places_list)
+		var right = UIKit.vbox(6)
+		UIKit.expand(right, true, true)
+		body.add_child(right)
+		places_preview = MapGeneratorPanel.MapPreview.new()
+		UIKit.expand(places_preview, true, true)
+		places_preview.custom_minimum_size = Vector2(0, 300)
+		var pp = UIKit.panel(places_preview, Color("#0b0910"))
+		pp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		right.add_child(pp)
+		places_note = UIKit.lbl("", 13, UIKit.MUTED)
+		places_note.autowrap_mode = TextServer.AUTOWRAP_WORD
+		right.add_child(places_note)
+		ui.add_child(places_win)
+	_fill_places_list(pick)
+
+func _fill_places_list(pick := "") -> void:
+	if not is_instance_valid(places_win) or places_win.is_queued_for_deletion():
+		return
+	var rows := _places()
+	if pick == "":
+		pick = places_want
+	if pick == "" or not rows.any(func(r): return r.id == pick):
+		for r in rows:
+			if r.get("active", false):
+				pick = r.id
+	places_list.clear()
+	for r in rows:
+		var i := places_list.add_item(_scene_line({"active": r.get("active", false), "name": r.name, "shown": r.get("shown", true)}))
+		places_list.set_item_metadata(i, r.id)
+		if r.id == pick:
+			places_list.select(i)
+	if rows.is_empty():
+		places_preview.set_map({})
+		places_note.text = "No places yet: the DM hasn't shown the party any."
+		return
+	if pick != "" and pick != str(places_preview.map.get("id", "")):
+		places_want = pick
+		Session.request_scene_view(pick)
+
+## A scene picture arrived (asked for, or put on screen by the DM).
+func _on_scene_view(view: Dictionary, shown: bool) -> void:
+	if shown:
+		places_want = str(view.id)
+		_open_places(str(view.id))
+		_show_banner("🗺 " + str(view.name))
+	elif not is_instance_valid(places_win) or places_win.is_queued_for_deletion() or str(view.id) != places_want:
+		return
+	places_win.title_lbl.text = "🗺 " + str(view.name)
+	places_preview.set_map(view)
+	var notes: Array = []
+	if view.get("active", false):
+		notes.append("The party is here.")
+	if view.has("explored"):
+		var any := false
+		for b in view.explored:
+			if b != 0:
+				any = true
+				break
+		notes.append("Only the ground the party has explored is shown." if any else "The party hasn't explored any of this place yet.")
+	if shown:
+		notes.push_front("The DM is showing you this map.")
+	if Session.is_dm() and not shown:
+		notes.append("Your view: start points in blue, monsters in red (outlined: hidden). Players never see monsters here.")
+	places_note.text = " ".join(notes)

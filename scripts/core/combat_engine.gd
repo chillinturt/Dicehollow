@@ -1798,6 +1798,33 @@ func _spell_actions(c: Dictionary) -> Array:
 			out.append(_spell_action(c, e, sid))
 	return out
 
+## Whether action `a` can only target a creature its user can see. Most targeted spells say "a creature you
+## can see" (Hold Person, Healing Word, Magic Missile, Sacred Flame...); spells with an attack roll can be
+## aimed at an unseen creature at disadvantage instead, and touch spells (Cure Wounds) need no sight.
+func sight_needed(a: Dictionary) -> bool:
+	if not a.has("spell") or a.get("repeat", false) or not a.get("target", "") in ["enemy", "creature", "ally", "ally_other"]:
+		return false
+	var sp: Dictionary = Data.spell(str(a.spell))
+	var cb = sp.get("combat", null)
+	if not cb is Dictionary or cb.get("attack", null) != null or cb.get("weapon_attack", false):
+		return false
+	return int(sp.get("range", 0)) > 5
+
+## Why `o` can't see `t`, as " (in darkness)" etc. for messages ("" for no particular reason).
+func sight_reason(o: Dictionary, t: Dictionary) -> String:
+	var why: String = Lighting.dark_reason(self, o, t)
+	if why != "":
+		return " (%s)" % why
+	if has_cond(o, "blinded"):
+		return " (blinded)"
+	if has_cond(t, "invisible"):
+		return " (invisible)"
+	if obscured_between(o, t):
+		return " (heavily obscured)"
+	if t.get("hidden", false):
+		return " (hidden)"
+	return ""
+
 ## The hotbar action for casting spell `sid` from casting entry `e` (a class, a race, or an item: see Inventory).
 func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 	var sp = Data.spell(sid)
@@ -2174,6 +2201,31 @@ func wild_shape_forms(c: Dictionary) -> Array:
 
 # ================================================================ execute
 
+## Turn `c` to face cell `toward` (free, no action: what a bullseye lantern's beam follows). The facing keeps the
+## exact angle (a reduced [dx, dy]), not just one of eight directions. False if it can't turn or nothing changed.
+func face(c: Dictionary, toward) -> bool:
+	if c.is_empty() or not toward is Vector2i or not c.has("pos") or not alive(c) or c.hp <= 0 or is_incapacitated(c):
+		return false
+	var d: Vector2i = toward - c.pos
+	if d == Vector2i.ZERO:
+		return false
+	var f := aim_vector(d)
+	if c.get("facing", []) == f:
+		return false
+	c.facing = f
+	return true
+
+## [dx, dy] divided by their greatest common divisor, so the same angle always reads the same.
+static func aim_vector(d: Vector2i) -> Array:
+	var a := absi(d.x)
+	var b := absi(d.y)
+	while b != 0:
+		var t := a % b
+		a = b
+		b = t
+	a = maxi(a, 1)
+	return [d.x / a, d.y / a]
+
 ## Validate and run an action. params: {targets: [ids], cell: Vector2i, slot: int, opts: {}}
 func execute(cid: String, aid: String, params: Dictionary) -> bool:
 	var c = C(cid)
@@ -2206,7 +2258,7 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 	# Facing (a bullseye lantern's beam follows it): toward the creature or point aimed at.
 	var aim: Vector2i = targets[0].pos if not targets.is_empty() and targets[0].id != c.id else (cellp if cell_v is Vector2i else c.pos)
 	if aim != c.pos:
-		c.facing = [signi(aim.x - c.pos.x), signi(aim.y - c.pos.y)]
+		c.facing = aim_vector(aim - c.pos)
 	# Range / sight validation for creature targets.
 	if a.target in ["enemy", "ally", "creature", "ally_other", "ally_dead"]:
 		if targets.is_empty():
@@ -2227,6 +2279,9 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 				return false
 			if t.id != c.id and not los(c, t):
 				log_line("[color=#888]No line of sight to %s.[/color]" % t.name)
+				return false
+			if t.id != c.id and sight_needed(a) and not can_see(c, t):
+				log_line("[color=#888]%s can't see %s%s, and %s needs a creature you can see.[/color]" % [c.name, t.name, sight_reason(c, t), a.name])
 				return false
 	# From inside a Rope Trick space nothing can be aimed at the world outside.
 	if rope_space(c) != "" and (a.target == "point" or (not a.get("area", {}).is_empty() and a.area.get("shape", "") != "emanation")):
@@ -2394,10 +2449,18 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array) -> void:
 		"hide":
 			var hs: Dictionary = stealth_roll(c)
 			var roll: int = int(hs.total)
+			# Only enemies that can see `c` by the light matter: darkness hides it from the rest outright,
+			# and dim light (lightly obscured) is -5 to their passive Perception.
 			var best = 0
+			var blind_to: int = 0
 			for o in enemies_of(c):
 				if conscious(o):
-					best = maxi(best, int(o.get("passive", 10)))
+					if Lighting.hidden_by_dark(self, o, c):
+						blind_to += 1
+						continue
+					best = maxi(best, Lighting.passive_vs(self, o, c))
+			if blind_to > 0:
+				hs.note = str(hs.note) + (", unseen in the dark by %d" % blind_to)
 			if roll >= best:
 				c.hidden = true
 				log_line("%s hides (Stealth %d%s vs passive Perception %d)." % [nm(c), roll, hs.note, best])
@@ -5471,3 +5534,49 @@ func long_rest() -> void:
 	log_line("[color=#8fd0ff]The party takes a long rest and recovers fully.[/color]")
 	# Attunement changes queued for a rest (Inventory).
 	Inventory.rest_attunements(self)
+
+# ---------------------------------------------------------------- light and darkness spells (see Lighting)
+
+## Light / Continual Flame: something the touched creature holds or wears sheds bright light 20 ft and dim
+## light 20 ft more. Casting Light again ends the earlier one (Continual Flame lasts until dispelled).
+func _sp_light_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
+	var t: Dictionary = targets[0] if not targets.is_empty() else c
+	var li: Dictionary = cbd.get("light", {"bright": 20, "ft": 40})
+	if sp.id == "light":
+		for o in all_combatants():
+			remove_effects_where(o, func(e): return str(e.get("spell", "")) == "light" and str(e.get("src", "")) == c.id)
+	add_effect(t, {"name": sp.name, "spell": sp.id, "src": c.id, "light_ft": int(li.get("ft", 40)), "light_bright": int(li.get("bright", 20)),
+		"light_level": int(ctx.slot), "rounds": maxi(1, int(sp.get("duration_rounds", 600))), "tick_cid": c.id, "tick_on": "end"})
+	log_line("  Something %s carries glows: bright light %d ft, dim light %d ft more." % [nm(t), int(li.get("bright", 20)), int(li.get("ft", 40)) - int(li.get("bright", 20))])
+	return true
+
+## Darkness: magical darkness that darkvision can't pierce. Its area dispels light from spells of 2nd level
+## or lower that it overlaps (Light, Continual Flame, Dancing Lights, Flaming Sphere).
+func _sp_darkness(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
+	_generic_spell(c, sp, cbd, targets, ctx)
+	var cells: Array = []
+	for z in s.zones:
+		if str(z.get("src", "")) == c.id and str(z.get("spell", "")) == sp.id:
+			cells = z.cells
+	for name in Lighting.darkness_dispels(self, cells):
+		log_line("  The darkness snuffs out %s." % name)
+	return true
+
+## Daylight: bright light 60 ft and dim light 60 ft more from a point; it dispels magical darkness of 3rd
+## level or lower that its area overlaps.
+func _sp_daylight(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
+	var n := Lighting.daylight_dispels(self, ctx.cell, 60)
+	_generic_spell(c, sp, cbd, targets, ctx)
+	if n > 0:
+		log_line("  The daylight dispels %s." % ("the magical darkness" if n == 1 else "%d areas of magical darkness" % n))
+	return true
+
+## Darkvision: a touched willing creature sees in the dark out to 60 ft for 8 hours.
+func _sp_darkvision_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
+	var t: Dictionary = targets[0] if not targets.is_empty() else c
+	if Lighting.sense_ft(t, "darkvision") >= 60:
+		log_line("  %s already sees 60 ft in the dark." % nm(t))
+	add_effect(t, {"name": sp.name, "spell": sp.id, "src": c.id, "senses": "darkvision 60 ft",
+		"rounds": maxi(1, int(sp.get("duration_rounds", 4800))), "tick_cid": c.id, "tick_on": "end"})
+	log_line("  %s can see in the dark (darkvision 60 ft)." % nm(t))
+	return true

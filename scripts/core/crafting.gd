@@ -1,0 +1,544 @@
+class_name Crafting
+extends RefCounted
+## Tool proficiencies, tool checks, custom backgrounds and downtime crafting, under the 2014 rules.
+##
+## Tool proficiencies (PHB chapters 2-5): a class, background or race grants some tools outright and lets the
+## player pick others ("one type of artisan's tools", "three musical instruments"). Each pick is a slot with a
+## key ("class:bard:0", "bg:guild_artisan:0", "race:dwarf:0"); the sheet keeps the player's choice in
+## `tool_picks` {key: tool id}, and an unpicked slot uses its default. `tools` holds any more the player has
+## (a feat, training, the DM's say-so). Vehicles (land / water) are proficiencies without an item.
+##
+## Tool checks (PHB p.154): an ability check with the tool adds the proficiency bonus when proficient (double
+## with expertise: a rogue's on thieves' tools, an artificer's Tool Expertise). Jack of All Trades adds half
+## to tools you aren't proficient with.
+##
+## Custom background (PHB p.125): two skills, two tool proficiencies or languages, the feature of one of the
+## backgrounds, and the starting equipment of one of them. Kept on the sheet as `custom_bg` with
+## background = "custom".
+##
+## Crafting (PHB p.187): you need proficiency with the tool the item is made with, and the tool. Raw materials
+## cost half the item's price, paid when you start. Every day of downtime spent working adds 5 gp of the
+## item's price; when the work reaches the price, the item is done. Several characters proficient with the tool
+## can work on one project, each spending their own days. A character may maintain a modest lifestyle while
+## crafting without paying for it, so downtime days cost nothing else. The DM grants downtime days (the sheet's
+## `downtime`); projects are kept on the sheet as `crafting`.
+
+const CP_PER_DAY := 500         # 5 gp of progress per day of work
+const MAX_PROJECTS := 6
+
+const VEHICLES := {"vehicles_land": "Vehicles (land)", "vehicles_water": "Vehicles (water)"}
+const TOOL_TYPES := {"artisan": "Artisan's tools", "gaming": "Gaming sets", "instrument": "Musical instruments", "kit": "Kits and other tools"}
+
+## The usual ability for a check with each tool (Xanathar's Guide to Everything; the DM can ask for another).
+const TOOL_ABILITY := {"thieves_tools": "dex", "disguise_kit": "cha", "forgery_kit": "dex", "herbalism_kit": "int",
+	"navigators_tools": "wis", "poisoners_kit": "int", "alchemists_supplies": "int", "brewers_supplies": "int",
+	"calligraphers_supplies": "dex", "carpenters_tools": "str", "cartographers_tools": "int", "cobblers_tools": "dex",
+	"cooks_utensils": "wis", "glassblowers_tools": "int", "jewelers_tools": "int", "leatherworkers_tools": "dex",
+	"masons_tools": "str", "painters_supplies": "wis", "potters_tools": "int", "smiths_tools": "str",
+	"tinkers_tools": "dex", "weavers_tools": "dex", "woodcarvers_tools": "dex", "dice_set": "wis",
+	"playing_cards": "wis", "dragonchess_set": "int", "three_dragon_ante": "wis", "vehicles_land": "dex", "vehicles_water": "wis"}
+
+## Tool grants. An entry is a tool id (always granted) or a pick {"of": [types or tool ids], "def": default id}.
+const CLASS_TOOLS := {
+	"rogue": ["thieves_tools"],
+	"druid": ["herbalism_kit"],
+	"bard": [{"of": ["instrument"], "def": "lute"}, {"of": ["instrument"], "def": "flute"}, {"of": ["instrument"], "def": "lyre"}],
+	"monk": [{"of": ["artisan", "instrument"], "def": "brewers_supplies"}],
+	"artificer": ["thieves_tools", "tinkers_tools", {"of": ["artisan"], "def": "smiths_tools"}],
+}
+## Multiclassing into the class (PHB p.164; artificer: Tasha's).
+const MC_CLASS_TOOLS := {
+	"rogue": ["thieves_tools"],
+	"bard": [{"of": ["instrument"], "def": "lute"}],
+	"artificer": ["thieves_tools", "tinkers_tools"],
+}
+const BACKGROUND_TOOLS := {
+	"charlatan": ["disguise_kit", "forgery_kit"],
+	"criminal": [{"of": ["gaming"], "def": "dice_set"}, "thieves_tools"],
+	"entertainer": ["disguise_kit", {"of": ["instrument"], "def": "lute"}],
+	"folk_hero": [{"of": ["artisan"], "def": "carpenters_tools"}, "vehicles_land"],
+	"guild_artisan": [{"of": ["artisan"], "def": "smiths_tools"}],
+	"hermit": ["herbalism_kit"],
+	"noble": [{"of": ["gaming"], "def": "playing_cards"}],
+	"outlander": [{"of": ["instrument"], "def": "flute"}],
+	"sailor": ["navigators_tools", "vehicles_water"],
+	"soldier": [{"of": ["gaming"], "def": "dice_set"}, "vehicles_land"],
+	"urchin": ["disguise_kit", "thieves_tools"],
+	"far_traveler": [{"of": ["instrument", "gaming"], "def": "lute"}],
+	"clan_crafter": [{"of": ["artisan"], "def": "smiths_tools"}],
+}
+const RACE_TOOLS := {
+	"dwarf": [{"of": ["smiths_tools", "brewers_supplies", "masons_tools"], "def": "smiths_tools"}],
+	"gnome/rock": ["tinkers_tools"],
+}
+
+## Background features (PHB chapter 4, SCAG, Curse of Strahd): roleplaying benefits, shown on the sheet. A
+## custom background takes one of them.
+const BACKGROUND_FEATURES := {
+	"acolyte": ["Shelter of the Faithful", "You and your companions can expect free healing and care at a temple of your faith, and the support of its priests."],
+	"charlatan": ["False Identity", "You have a second identity, with documentation, acquaintances and disguises, and can forge documents you have seen."],
+	"criminal": ["Criminal Contact", "You have a reliable contact who acts as your liaison to a network of criminals."],
+	"entertainer": ["By Popular Demand", "You can always find a place to perform, and receive free lodging and food of a modest or comfortable standard while you perform each night."],
+	"folk_hero": ["Rustic Hospitality", "Common folk will shelter you from the law or anyone searching for you, though they won't risk their lives for you."],
+	"guild_artisan": ["Guild Membership", "Your guild offers lodging and food if necessary, pays for your funeral, and supports you in legal trouble."],
+	"hermit": ["Discovery", "Your seclusion gave you access to a unique and powerful discovery: a truth about the cosmos, a hidden site, a lost secret."],
+	"noble": ["Position of Privilege", "You are welcome in high society, and people assume you have the right to be wherever you are."],
+	"outlander": ["Wanderer", "You recall the geography of lands you've seen, and can find food and fresh water for yourself and up to five others each day."],
+	"sage": ["Researcher", "When you don't know a piece of lore, you often know where and from whom you can obtain it."],
+	"sailor": ["Ship's Passage", "You can secure free passage on a sailing ship for yourself and your companions, in return for help with the crew's work."],
+	"soldier": ["Military Rank", "Soldiers loyal to your former organization recognize your authority, and you can requisition simple equipment and horses."],
+	"urchin": ["City Secrets", "You know the secret patterns of cities: outside combat, you and your companions travel between places in a city twice as fast."],
+	"haunted_one": ["Heart of Darkness", "Common folk sense your burden and do all they can to help you, even taking up arms beside you."],
+	"far_traveler": ["All Eyes on You", "Your foreign accent and manners draw curiosity and interest wherever you go, and doors open to you."],
+	"city_watch": ["Watcher's Eye", "You easily find the local watch post, and spot the dens of criminal activity in a settlement."],
+	"clan_crafter": ["Respect of the Stout Folk", "Dwarves give you free room and board in any settlement where they live, and treat you as one of their own."],
+	"cloistered_scholar": ["Library Access", "You have free access to most libraries and can get to restricted texts with the right connections."],
+}
+
+## Languages (PHB chapter 4), for a custom background's picks.
+const LANGUAGES := ["Common", "Dwarvish", "Elvish", "Giant", "Gnomish", "Goblin", "Halfling", "Orc",
+	"Abyssal", "Celestial", "Draconic", "Deep Speech", "Infernal", "Primordial", "Sylvan", "Undercommon"]
+
+## What each item is made with, by id. Weapons and armor not listed go by their material (see tool_for).
+const CRAFT_TOOL := {
+	# Weapons of wood, cord and leather.
+	"club": "woodcarvers_tools", "greatclub": "woodcarvers_tools", "quarterstaff": "woodcarvers_tools",
+	"shortbow": "woodcarvers_tools", "longbow": "woodcarvers_tools", "blowgun": "woodcarvers_tools",
+	"light_crossbow": "woodcarvers_tools", "heavy_crossbow": "woodcarvers_tools", "hand_crossbow": "woodcarvers_tools",
+	"arrows": "woodcarvers_tools", "crossbow_bolts": "woodcarvers_tools", "javelin": "woodcarvers_tools",
+	"sling": "leatherworkers_tools", "whip": "leatherworkers_tools", "net": "weavers_tools",
+	"padded": "weavers_tools", "leather": "leatherworkers_tools", "studded_leather": "leatherworkers_tools", "hide": "leatherworkers_tools",
+	"blowgun_needles": "smiths_tools", "sling_bullets": "smiths_tools",
+	# Alchemy, herbs and poison.
+	"acid_vial": "alchemists_supplies", "alchemists_fire": "alchemists_supplies", "oil": "alchemists_supplies",
+	"perfume": "alchemists_supplies", "soap": "alchemists_supplies",
+	"antitoxin": "herbalism_kit", "potion_healing": "herbalism_kit", "healers_kit": "herbalism_kit",
+	"poison_basic": "poisoners_kit",
+	# Cloth.
+	"clothes_common": "weavers_tools", "clothes_costume": "weavers_tools", "clothes_fine": "weavers_tools",
+	"clothes_travelers": "weavers_tools", "robes": "weavers_tools", "blanket": "weavers_tools", "bedroll": "weavers_tools",
+	"tent": "weavers_tools", "rope_hempen": "weavers_tools", "rope_silk": "weavers_tools", "sack": "weavers_tools",
+	"string": "weavers_tools", "basket": "weavers_tools",
+	# Leather.
+	"backpack": "leatherworkers_tools", "pouch": "leatherworkers_tools", "waterskin": "leatherworkers_tools",
+	"quiver": "leatherworkers_tools", "case_map": "leatherworkers_tools", "component_pouch": "leatherworkers_tools",
+	# Wood.
+	"chest": "carpenters_tools", "ladder": "carpenters_tools", "pole": "carpenters_tools", "ram_portable": "carpenters_tools",
+	"bucket": "carpenters_tools", "torch": "carpenters_tools",
+	"arcane_focus_rod": "woodcarvers_tools", "arcane_focus_staff": "woodcarvers_tools", "arcane_focus_wand": "woodcarvers_tools",
+	"druidic_focus_staff": "woodcarvers_tools", "fishing_tackle": "woodcarvers_tools", "signal_whistle": "woodcarvers_tools",
+	"ink_pen": "woodcarvers_tools",
+	# Metal.
+	"ball_bearings": "tinkers_tools", "bell": "smiths_tools", "caltrops": "smiths_tools", "chain": "smiths_tools",
+	"crowbar": "smiths_tools", "grappling_hook": "smiths_tools", "hammer": "smiths_tools", "sledgehammer": "smiths_tools",
+	"hunting_trap": "smiths_tools", "manacles": "smiths_tools", "mirror_steel": "smiths_tools", "pick_miners": "smiths_tools",
+	"piton": "smiths_tools", "pot_iron": "smiths_tools", "shovel": "smiths_tools", "spikes_iron": "smiths_tools",
+	"climbers_kit": "smiths_tools", "mess_kit": "tinkers_tools", "block_and_tackle": "tinkers_tools",
+	"lock": "tinkers_tools", "lantern_bullseye": "tinkers_tools", "lantern_hooded": "tinkers_tools", "tinderbox": "tinkers_tools",
+	# Glass and clay.
+	"bottle_glass": "glassblowers_tools", "vial": "glassblowers_tools", "hourglass": "glassblowers_tools",
+	"magnifying_glass": "glassblowers_tools", "spyglass": "glassblowers_tools", "arcane_focus_crystal": "glassblowers_tools",
+	"arcane_focus_orb": "glassblowers_tools", "jug": "potters_tools", "flask": "potters_tools", "lamp": "potters_tools",
+	# Jewels, ink and paper, food.
+	"holy_symbol_amulet": "jewelers_tools", "holy_symbol_emblem": "jewelers_tools",
+	"ink": "calligraphers_supplies", "book": "calligraphers_supplies", "paper": "calligraphers_supplies", "parchment": "calligraphers_supplies",
+	"rations": "cooks_utensils",
+}
+
+# ================================================================ tools
+
+static func is_tool_id(id: String) -> bool:
+	return VEHICLES.has(id) or str(Data.item(id).get("cat", "")) == "tool"
+
+static func tool_name(id: String) -> String:
+	if VEHICLES.has(id):
+		return str(VEHICLES[id])
+	return str(Data.item(id).get("name", Data.pretty(id)))
+
+## Every tool, optionally only those of the listed types / ids ("of" in a grant), sorted by name.
+static func all_tools(of: Array = []) -> Array:
+	var out: Array = []
+	for d in Data.items.values():
+		if str(d.get("cat", "")) != "tool":
+			continue
+		if not of.is_empty() and not (str(d.get("tool", "")) in of or str(d.id) in of):
+			continue
+		out.append(str(d.id))
+	if of.is_empty():
+		out.append_array(VEHICLES.keys())
+	out.sort_custom(func(a, b): return tool_name(a) < tool_name(b))
+	return out
+
+## A plain description of what a pick may be ("artisan's tools or musical instrument").
+static func pick_label(of: Array) -> String:
+	var parts: Array = []
+	for t in of:
+		match str(t):
+			"artisan": parts.append("artisan's tools")
+			"gaming": parts.append("gaming set")
+			"instrument": parts.append("musical instrument")
+			"kit": parts.append("tool")
+			_: parts.append(tool_name(str(t)))
+	return " or ".join(parts)
+
+## The tool grants a sheet has, in order: [{key, source, id (fixed) | of + def (pick)}].
+static func grants(ch: Dictionary) -> Array:
+	var out: Array = []
+	var push := func(source: String, prefix: String, arr: Array) -> void:
+		for i in arr.size():
+			var g = arr[i]
+			if g is String:
+				out.append({"key": "%s:%d" % [prefix, i], "source": source, "id": g})
+			else:
+				out.append({"key": "%s:%d" % [prefix, i], "source": source, "of": g.of, "def": g.def})
+	var i := 0
+	for c in ch.get("classes", []):
+		var cid := str(c.get("id", ""))
+		var table: Dictionary = CLASS_TOOLS if i == 0 else MC_CLASS_TOOLS
+		push.call(str(Data.cls(cid).get("name", Data.pretty(cid))), "class:" + cid, table.get(cid, []))
+		i += 1
+	var bg := str(ch.get("background", ""))
+	if bg == "custom":
+		# A custom background's two picks that are tools (the others are languages).
+		var cb: Dictionary = custom_bg(ch)
+		var n := 0
+		for t in cb.get("tools", []):
+			if is_tool_id(str(t)):
+				out.append({"key": "bg:custom:%d" % n, "source": str(cb.get("name", "Custom background")), "id": str(t)})
+				n += 1
+	else:
+		push.call(Data.pretty(bg), "bg:" + bg, BACKGROUND_TOOLS.get(bg, []))
+	var race := str(ch.get("race", ""))
+	push.call(str(Data.race(race).get("name", Data.pretty(race))), "race:" + race, RACE_TOOLS.get(race, []))
+	var rs := "%s/%s" % [race, str(ch.get("subrace", ""))]
+	push.call(str(Data.race(race).get("name", Data.pretty(race))), "race:" + rs, RACE_TOOLS.get(rs, []))
+	return out
+
+## The tool a pick slot holds: the player's choice if it's allowed, else the default.
+static func pick_of(ch: Dictionary, g: Dictionary) -> String:
+	if g.has("id"):
+		return str(g.id)
+	var picks = ch.get("tool_picks", {})
+	var chosen := str(picks.get(g.key, "")) if picks is Dictionary else ""
+	if chosen != "" and chosen in all_tools(g.of):
+		return chosen
+	return str(g.def)
+
+## The tools a character is proficient with: its grants and picks, then any extras in `tools`.
+static func tool_profs(ch: Dictionary) -> Array:
+	var out: Array = []
+	for g in grants(ch):
+		var t := pick_of(ch, g)
+		if is_tool_id(t) and not t in out:
+			out.append(t)
+	var own = ch.get("tools", [])
+	if own is Array:
+		for t in own:
+			if is_tool_id(str(t)) and not str(t) in out:
+				out.append(str(t))
+	return out
+
+## Tools with expertise: a rogue's Expertise on thieves' tools (in the sheet's `expertise`), and every proficient
+## tool for an artificer with Tool Expertise (6th level).
+static func tool_expertise(ch: Dictionary, profs: Array) -> Array:
+	if Rules.class_level(ch, "artificer") >= 6:
+		return profs.duplicate()
+	return profs.filter(func(t): return t in ch.get("expertise", []))
+
+## The bonus for a check with `tool` using `ab` for a combatant (or a derived sheet with "mods", "prof",
+## "tools", "tool_exp", "feats").
+static func check_bonus(c: Dictionary, tool: String, ab: String) -> int:
+	var b := int(c.get("mods", {}).get(ab, 0))
+	var pb := int(c.get("prof", 2))
+	if tool in c.get("tool_exp", []):
+		b += pb * 2
+	elif tool in c.get("tools", []):
+		b += pb
+	elif "jack_of_all_trades" in c.get("features", {}) or "jack_of_all_trades" in c.get("feats", []):
+		b += int(pb / 2)
+	return b
+
+# ================================================================ custom background
+
+static func custom_bg(ch: Dictionary) -> Dictionary:
+	var cb = ch.get("custom_bg", {})
+	return cb if cb is Dictionary else {}
+
+## A fresh custom background, starting from a standard one's skills, feature and equipment.
+static func new_custom_bg(from: String) -> Dictionary:
+	if not Data.BACKGROUNDS.has(from):
+		from = "soldier"
+	var tools: Array = []
+	for g in BACKGROUND_TOOLS.get(from, []):
+		tools.append(g if g is String else str(g.def))
+	tools = tools.filter(func(t): return is_tool_id(str(t)))
+	while tools.size() < 2:
+		tools.append("lang:" + str(LANGUAGES[1 + tools.size()]))
+	return {"name": "Custom (%s)" % Data.pretty(from), "skills": Data.BACKGROUNDS[from].duplicate(), "tools": tools.slice(0, 2),
+		"feature": from, "kit": from}
+
+## The two skills a background gives.
+static func bg_skills(ch: Dictionary) -> Array:
+	var bg := str(ch.get("background", ""))
+	if bg == "custom":
+		return custom_bg(ch).get("skills", []).filter(func(s): return Data.SKILLS.has(str(s))).slice(0, 2)
+	return Data.BACKGROUNDS.get(bg, [])
+
+## The background's display name.
+static func bg_name(ch: Dictionary) -> String:
+	var bg := str(ch.get("background", ""))
+	if bg == "custom":
+		return str(custom_bg(ch).get("name", "Custom background"))
+	return Data.pretty(bg)
+
+## Which standard background's starting equipment and gold the character has.
+static func bg_kit(ch: Dictionary) -> String:
+	var bg := str(ch.get("background", ""))
+	if bg == "custom":
+		var k := str(custom_bg(ch).get("kit", ""))
+		return k if Data.BACKGROUNDS.has(k) else "soldier"
+	return bg
+
+## The background feature [name, description] ([] if none).
+static func bg_feature(ch: Dictionary) -> Array:
+	var bg := str(ch.get("background", ""))
+	var key := str(custom_bg(ch).get("feature", "")) if bg == "custom" else bg
+	return BACKGROUND_FEATURES.get(key, [])
+
+## Languages from a custom background's picks.
+static func bg_languages(ch: Dictionary) -> Array:
+	if str(ch.get("background", "")) != "custom":
+		return []
+	var out: Array = []
+	for t in custom_bg(ch).get("tools", []):
+		if str(t).begins_with("lang:"):
+			out.append(str(t).substr(5))
+	return out
+
+## What's wrong with a custom background ("" if it's fine).
+static func custom_problem(ch: Dictionary) -> String:
+	var cb := custom_bg(ch)
+	var sk: Array = cb.get("skills", [])
+	if sk.size() != 2 or str(sk[0]) == str(sk[1]) or not sk.all(func(s): return Data.SKILLS.has(str(s))):
+		return "Choose two different skills."
+	var tl: Array = cb.get("tools", [])
+	if tl.size() != 2 or str(tl[0]) == str(tl[1]):
+		return "Choose two different tool proficiencies or languages."
+	if not BACKGROUND_FEATURES.has(str(cb.get("feature", ""))):
+		return "Choose a background feature."
+	return ""
+
+## Starting-kit substitutions: the background's default tool picks replaced by the player's (an entertainer who
+## plays the viol gets a viol, not a lute).
+static func kit_swaps(ch: Dictionary) -> Dictionary:
+	var out := {}
+	if str(ch.get("background", "")) == "custom":
+		return out
+	for g in grants(ch):
+		if g.has("def") and str(g.key).begins_with("bg:"):
+			var p := pick_of(ch, g)
+			if p != str(g.def) and not VEHICLES.has(p):
+				out[str(g.def)] = p
+	return out
+
+# ================================================================ crafting
+
+## The tool item `id` is made with ("" if it can't be crafted: magic items, packs, treasure, holy water...).
+static func tool_for(id: String) -> String:
+	var d := Data.item(id)
+	if d.is_empty() or int(d.get("price", 0)) <= 0:
+		return ""
+	if CRAFT_TOOL.has(id):
+		return str(CRAFT_TOOL[id])
+	var kind := str(d.get("kind", ""))
+	if kind == "weapon" or kind == "armor" or id == "shield":
+		return "smiths_tools"   # metal weapons, metal armor, shields
+	return ""
+
+## Every craftable item, sorted by name: [{id, name, tool, price (one lot), bundle}].
+static func recipes() -> Array:
+	var out: Array = []
+	for d in Data.items.values():
+		var t := tool_for(str(d.id))
+		if t == "":
+			continue
+		out.append({"id": str(d.id), "name": str(d.name), "tool": t, "price": int(d.price), "bundle": maxi(1, Inventory.bundle_of(d))})
+	out.sort_custom(func(a, b): return str(a.name) < str(b.name))
+	return out
+
+## Recipes a character can work on (proficient with the tool).
+static func recipes_for(profs: Array) -> Array:
+	return recipes().filter(func(r): return str(r.tool) in profs)
+
+static func projects(sh: Dictionary) -> Array:
+	var p = sh.get("crafting", [])
+	return p if p is Array else []
+
+static func project(sh: Dictionary, pid: String) -> Dictionary:
+	for p in projects(sh):
+		if str(p.get("pid", "")) == pid:
+			return p
+	return {}
+
+static func downtime(sh: Dictionary) -> int:
+	return int(sh.get("downtime", 0))
+
+## Why `h` (the one holding the coins and gear) with tool proficiencies `profs` can't start making `qty` lots of
+## `id` ("" if it can).
+static func start_problem(sh: Dictionary, h: Dictionary, profs: Array, id: String, qty: int) -> String:
+	var t := tool_for(id)
+	if t == "":
+		return "That can't be crafted."
+	if qty < 1 or qty > 100:
+		return "Make between 1 and 100 at a time."
+	if not t in profs:
+		return "Making that takes proficiency with %s." % tool_name(t)
+	if not Inventory.has_item(h, t):
+		return "You need %s with you." % tool_name(t)
+	if projects(sh).size() >= MAX_PROJECTS:
+		return "Finish or abandon a project first (at most %d at a time)." % MAX_PROJECTS
+	if Inventory.wealth_cp(h.get("coins", {})) < materials_cp(id, qty):
+		return "The raw materials cost %s." % Inventory.fmt_cp(materials_cp(id, qty))
+	return ""
+
+## Half the price: the raw materials.
+static func materials_cp(id: String, qty: int) -> int:
+	return int(ceil(int(Data.item(id).get("price", 0)) * qty / 2.0))
+
+## Start a project: pays for the materials from `h` and puts it on the sheet `sh`. Returns the project.
+static func start(sh: Dictionary, h: Dictionary, id: String, qty: int) -> Dictionary:
+	var cost := materials_cp(id, qty)
+	if not Inventory.pay(h, cost):
+		return {}
+	var n := int(sh.get("craft_seq", 0)) + 1
+	sh.craft_seq = n
+	var p := {"pid": "cr%d" % n, "id": id, "qty": qty, "tool": tool_for(id), "need": int(Data.item(id).get("price", 0)) * qty,
+		"done": 0, "paid": cost}
+	if not sh.get("crafting", null) is Array:
+		sh.crafting = []
+	sh.crafting.append(p)
+	return p
+
+## Days of work the project still needs.
+static func days_left(p: Dictionary) -> int:
+	return maxi(0, int(ceil((int(p.need) - int(p.done)) / float(CP_PER_DAY))))
+
+## Why a worker (their sheet `wsh`, proficiencies `profs`, gear `wh`) can't spend `days` on project `p`.
+static func work_problem(wsh: Dictionary, wh: Dictionary, profs: Array, p: Dictionary, days: int) -> String:
+	if p.is_empty():
+		return "That project is gone."
+	if days < 1:
+		return "Spend at least one day."
+	if downtime(wsh) < days:
+		return "Only %d day%s of downtime left (the DM grants downtime)." % [downtime(wsh), "" if downtime(wsh) == 1 else "s"]
+	if not str(p.tool) in profs:
+		return "Working on it takes proficiency with %s." % tool_name(str(p.tool))
+	if not Inventory.has_item(wh, str(p.tool)):
+		return "You need %s with you." % tool_name(str(p.tool))
+	return ""
+
+## Spend `days` of the worker's downtime on project `p` (no more than it needs). Returns the days used.
+static func work(wsh: Dictionary, p: Dictionary, days: int) -> int:
+	var used := mini(days, days_left(p))
+	wsh.downtime = downtime(wsh) - used
+	p.done = mini(int(p.need), int(p.done) + used * CP_PER_DAY)
+	return used
+
+static func finished(p: Dictionary) -> bool:
+	return int(p.done) >= int(p.need)
+
+## Hand a finished project's items to `h` and take it off the sheet. Returns the items' name.
+static func complete(sh: Dictionary, h: Dictionary, pid: String) -> String:
+	var p := project(sh, pid)
+	if p.is_empty() or not finished(p):
+		return ""
+	var d := Data.item(str(p.id))
+	var pieces := int(p.qty) * maxi(1, Inventory.bundle_of(d))
+	Inventory.add(h, str(p.id), pieces)
+	sh.crafting.erase(p)
+	return ("%d× %s" % [pieces, d.name]) if pieces > 1 else str(d.name)
+
+## Abandon a project: the unused share of the materials can be sold back (refunded at the same rate).
+static func abandon(sh: Dictionary, h: Dictionary, pid: String) -> int:
+	var p := project(sh, pid)
+	if p.is_empty():
+		return 0
+	var back := int(floor(int(p.paid) * (1.0 - float(p.done) / maxf(1.0, float(p.need)))))
+	if back > 0:
+		Inventory.give_coins(h, {"gp": back / 100, "sp": (back % 100) / 10, "cp": back % 10})
+	sh.crafting.erase(p)
+	return back
+
+## "Longsword: 6 of 15 gp done (2 days left)".
+static func describe(p: Dictionary) -> String:
+	var d := Data.item(str(p.id))
+	var pieces := int(p.qty) * maxi(1, Inventory.bundle_of(d))
+	return "%s%s: %s of %s done (%d day%s left)" % [("%d× " % pieces) if pieces > 1 else "", str(d.get("name", p.id)),
+		Inventory.fmt_cp(int(p.done)), Inventory.fmt_cp(int(p.need)), days_left(p), "" if days_left(p) == 1 else "s"]
+
+# ================================================================ fabricate
+
+## Fabricate (PHB p.239, 4th level, 10 minutes, outside a fight) turns raw materials into products of the same
+## material: one Large or smaller object (Medium for metal or stone). Every item the game crafts fits that, so
+## the limit is one item, or one lot of ammunition (20 arrows...), per casting. It reshapes, it doesn't brew:
+## alchemy, herbs, poison and food (and ink) stay downtime crafting. Items that "require a high degree of
+## craftsmanship, such as jewelry, weapons, glass, or armor" need proficiency with the artisan's tools they're
+## made with (here: weapons, armor and shields, glass, jewelry, and the tinker's fine mechanisms); you don't
+## need to carry the tools. The raw materials cost half the price, as for crafting, unless the DM says the
+## party has them on hand (state `fabricate_free`).
+const FAB_SPELL := "fabricate"
+const FAB_LEVEL := 4
+const FAB_NO_TOOLS := ["alchemists_supplies", "herbalism_kit", "poisoners_kit", "cooks_utensils"]
+const FAB_NO_ITEMS := ["ink"]
+const FAB_FINE_TOOLS := ["glassblowers_tools", "jewelers_tools", "tinkers_tools"]
+
+## Whether Fabricate can make item `id` at all (whatever the caster's proficiencies).
+static func fabricable(id: String) -> bool:
+	var t := tool_for(id)
+	return t != "" and not t in FAB_NO_TOOLS and not id in FAB_NO_ITEMS
+
+## The artisan's tools Fabricate needs proficiency with to make `id` ("" when it needs none: rope, a chest...).
+static func fab_tool(id: String) -> String:
+	if not fabricable(id):
+		return ""
+	var t := tool_for(id)
+	var kind := str(Data.item(id).get("kind", ""))
+	if kind == "weapon" or kind == "armor" or id == "shield" or t in FAB_FINE_TOOLS:
+		return t
+	return ""
+
+## Every item a caster with tool proficiencies `profs` can fabricate (recipes() entries).
+static func fab_recipes(profs: Array) -> Array:
+	return recipes().filter(func(r): return fabricable(str(r.id)) and (fab_tool(str(r.id)) == "" or fab_tool(str(r.id)) in profs))
+
+## What the raw materials for one casting cost (0 when the DM says they're on hand).
+static func fab_cost(id: String, free: bool) -> int:
+	return 0 if free else materials_cp(id, 1)
+
+## Why combatant `c` (it holds the coins; tool proficiencies `profs`, prepared Fabricate: `knows`, lowest free
+## slot of 4th level or higher: `slot`) can't fabricate `id` ("" if it can). `in_combat`: a fight is on.
+static func fab_problem(c: Dictionary, profs: Array, id: String, knows: bool, slot: int, free: bool, in_combat: bool) -> String:
+	if not knows:
+		return "You don't have Fabricate prepared."
+	if in_combat:
+		return "Fabricate takes 10 minutes: not in the middle of a fight."
+	if not fabricable(id):
+		return "Fabricate reshapes materials: it can't make that (alchemy, herbs, poison and food need downtime crafting)." if tool_for(id) != "" else "That can't be made."
+	var t := fab_tool(id)
+	if t != "" and not t in profs:
+		return "Fine work like that takes proficiency with %s." % tool_name(t)
+	if slot <= 0:
+		return "No spell slot of 4th level or higher left."
+	if Inventory.wealth_cp(c.get("coins", {})) < fab_cost(id, free):
+		return "The raw materials cost %s." % Inventory.fmt_cp(fab_cost(id, free))
+	return ""
+
+## Fabricate `id` for `c` (problems already checked; the caller spends the slot): pays for the materials and
+## hands over the item. Returns the items' name.
+static func fabricate(c: Dictionary, id: String, free: bool) -> String:
+	if not Inventory.pay(c, fab_cost(id, free)):
+		return ""
+	var d := Data.item(id)
+	var pieces := maxi(1, Inventory.bundle_of(d))
+	Inventory.add(c, id, pieces)
+	return ("%d× %s" % [pieces, d.name]) if pieces > 1 else str(d.name)

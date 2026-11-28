@@ -1,0 +1,284 @@
+extends Node
+## Tool proficiencies (grants and the player's picks), tool checks, custom backgrounds and downtime crafting
+## (Crafting), under the 2014 rules, the Fabricate spell, plus the game server's "craft", "dm_downtime" and
+## "dm_fabricate_free" requests.
+## Run: Godot --headless --path . res://tests/crafting_test.tscn   (exit code 1 on failure)
+
+var fails := 0
+var passes := 0
+
+func check(cond: bool, what: String) -> void:
+	if cond:
+		passes += 1
+		print("  ok   ", what)
+	else:
+		fails += 1
+		print("  FAIL ", what)
+
+func premade(name_part: String) -> Dictionary:
+	for p in CharacterStore.premades():
+		if str(p.name).contains(name_part):
+			return p.duplicate(true)
+	return {}
+
+func _ready() -> void:
+	_data()
+	_tool_picks()
+	_tool_checks()
+	_custom_background()
+	_crafting_core()
+	_session()
+	_fabricate()
+	print("CRAFTING DONE passed=%d failed=%d" % [passes, fails])
+	get_tree().quit(1 if fails > 0 else 0)
+
+func _data() -> void:
+	print("== tools in the data")
+	var artisan := Crafting.all_tools(["artisan"])
+	check(artisan.size() == 17, "all 17 PHB artisan's tools (%d)" % artisan.size())
+	check(Crafting.all_tools(["instrument"]).size() == 10, "all 10 PHB musical instruments")
+	check(Crafting.all_tools(["gaming"]).size() == 4, "all 4 PHB gaming sets")
+	check(Crafting.is_tool_id("vehicles_land") and Crafting.tool_name("vehicles_water") == "Vehicles (water)", "vehicles are proficiencies without an item")
+	for r in Crafting.recipes():
+		if Data.item(str(r.tool)).is_empty():
+			check(false, "%s is made with a tool that exists (%s)" % [r.id, r.tool])
+	check(Crafting.tool_for("longsword") == "smiths_tools" and Crafting.tool_for("longbow") == "woodcarvers_tools" and Crafting.tool_for("leather") == "leatherworkers_tools", "weapons and armor go by their material")
+	check(Crafting.tool_for("potion_healing") == "herbalism_kit" and Crafting.tool_for("antitoxin") == "herbalism_kit", "an herbalism kit makes potions of healing and antitoxin (PHB p.154)")
+	check(Crafting.tool_for("poison_basic") == "poisoners_kit" and Crafting.tool_for("alchemists_fire") == "alchemists_supplies", "poison and alchemist's fire")
+	check(Crafting.tool_for("bag_of_holding") == "" and Crafting.tool_for("explorers_pack") == "" and Crafting.tool_for("gem_100") == "" and Crafting.tool_for("holy_water") == "", "no magic items, packs, treasure or holy water")
+
+func _tool_picks() -> void:
+	print("== tool proficiencies and picks")
+	var bard := Rules.new_character()
+	bard.classes = [{"id": "bard", "level": 1, "subclass": ""}]
+	bard.background = "entertainer"
+	var st := Rules.derive(bard)
+	check("lute" in st.tools and "flute" in st.tools and "lyre" in st.tools and "disguise_kit" in st.tools, "a bard entertainer, unpicked: the default instruments and a disguise kit")
+	bard.tool_picks = {"class:bard:0": "bagpipes", "class:bard:1": "viol", "bg:entertainer:1": "drum"}
+	st = Rules.derive(bard)
+	check("bagpipes" in st.tools and "viol" in st.tools and "drum" in st.tools and not "lute" in st.tools and not "flute" in st.tools, "picked: bagpipes, viol and a drum instead")
+	bard.tool_picks = {"class:bard:0": "smiths_tools"}
+	check("lute" in Rules.derive(bard).tools and not "smiths_tools" in Rules.derive(bard).tools, "a pick that isn't allowed (smith's tools as an instrument) falls back to the default")
+	var dwarf := premade("Brannoc")
+	check("smiths_tools" in Rules.derive(dwarf).tools, "a dwarf knows smith's tools by default")
+	dwarf.tool_picks = {"race:dwarf:0": "masons_tools"}
+	check("masons_tools" in Rules.derive(dwarf).tools and not "smiths_tools" in Rules.derive(dwarf).tools, "or mason's tools if picked")
+	dwarf.tool_picks = {"race:dwarf:0": "weavers_tools"}
+	check("smiths_tools" in Rules.derive(dwarf).tools, "but not weaver's tools (only smith's, brewer's or mason's)")
+	var soldier := premade("Grukka")
+	check("vehicles_land" in Rules.derive(soldier).tools and "dice_set" in Rules.derive(soldier).tools, "a soldier: a gaming set and land vehicles")
+	soldier.tools = ["cooks_utensils"]
+	check("cooks_utensils" in Rules.derive(soldier).tools, "extra proficiencies on the sheet count too")
+	var art := Rules.new_character()
+	art.classes = [{"id": "artificer", "level": 1, "subclass": ""}]
+	art.tool_picks = {"class:artificer:2": "jewelers_tools"}
+	check("jewelers_tools" in Rules.derive(art).tools and "tinkers_tools" in Rules.derive(art).tools, "an artificer picks an artisan's tool on top of thieves' and tinker's tools")
+	# Starting equipment: the picked tool, not the default.
+	var folk := Rules.new_character()
+	folk.background = "folk_hero"
+	folk.tool_picks = {"bg:folk_hero:0": "potters_tools"}
+	Inventory.starting_inventory(folk)
+	check(Inventory.count(folk, "potters_tools") == 1 and Inventory.count(folk, "carpenters_tools") == 0, "a folk hero who picked potter's tools starts with potter's tools")
+
+func _tool_checks() -> void:
+	print("== tool checks")
+	var rogue := premade("Pip")
+	var st := Rules.derive(rogue)
+	var base := {"mods": st.mods, "prof": st.prof, "tools": st.tools, "tool_exp": st.tool_exp, "features": st.features}
+	check(Crafting.check_bonus(base, "thieves_tools", "dex") == int(st.mods.dex) + int(st.prof), "thieves' tools: DEX + proficiency")
+	check(Crafting.check_bonus(base, "smiths_tools", "str") == int(st.mods.str), "not proficient: the ability alone")
+	rogue.expertise = rogue.get("expertise", []) + ["thieves_tools"]
+	st = Rules.derive(rogue)
+	check("thieves_tools" in st.tool_exp, "a rogue's Expertise can go on thieves' tools")
+	var c := CombatantFactory.from_character("p1", rogue, 1)
+	check(Crafting.check_bonus(c, "thieves_tools", "dex") == int(st.mods.dex) + 2 * int(st.prof), "double proficiency on the check")
+	var art := Rules.new_character()
+	art.classes = [{"id": "artificer", "level": 6, "subclass": ""}]
+	var ast := Rules.derive(art)
+	check("tinkers_tools" in ast.tool_exp and "thieves_tools" in ast.tool_exp, "artificer Tool Expertise (6th level): every proficient tool")
+	var bard := Rules.new_character()
+	bard.classes = [{"id": "bard", "level": 2, "subclass": ""}]
+	var bst := Rules.derive(bard)
+	var bc := {"mods": bst.mods, "prof": bst.prof, "tools": bst.tools, "tool_exp": bst.tool_exp, "features": bst.features}
+	check(Crafting.check_bonus(bc, "smiths_tools", "str") == int(bst.mods.str) + int(bst.prof / 2), "Jack of All Trades: half proficiency with other tools")
+
+func _custom_background() -> void:
+	print("== custom background")
+	var ch := Rules.new_character()
+	ch.background = "custom"
+	ch.custom_bg = {"name": "Exiled Alchemist", "skills": ["arcana", "medicine"], "tools": ["alchemists_supplies", "lang:Draconic"], "feature": "sage", "kit": "hermit"}
+	check(Crafting.custom_problem(ch) == "", "a valid custom background")
+	var st := Rules.derive(ch)
+	check("arcana" in st.skill_prof and "medicine" in st.skill_prof, "its two skills are proficient")
+	check("alchemists_supplies" in st.tools, "its tool pick is a proficiency")
+	check(Crafting.bg_languages(ch) == ["Draconic"], "its language pick is a language")
+	check(Crafting.bg_name(ch) == "Exiled Alchemist" and str(Crafting.bg_feature(ch)[0]) == "Researcher", "its name and the sage's feature")
+	Inventory.starting_inventory(ch)
+	check(int(ch.coins.gp) == 5 and Inventory.count(ch, "herbalism_kit") == 1, "a hermit's equipment: an herbalism kit and 5 gp")
+	ch.custom_bg.skills = ["arcana", "arcana"]
+	check(Crafting.custom_problem(ch) != "", "the same skill twice is refused")
+	var fresh := Crafting.new_custom_bg("criminal")
+	check(fresh.skills == ["deception", "stealth"] and "thieves_tools" in fresh.tools and fresh.tools.size() == 2, "a new custom background starts from a standard one")
+
+func _crafting_core() -> void:
+	print("== crafting")
+	var ch := premade("Grukka")
+	ch.erase("inventory")
+	Inventory.ensure(ch)
+	ch.coins = {"pp": 0, "gp": 100, "ep": 0, "sp": 0, "cp": 0}
+	var profs: Array = Rules.derive(ch).tools
+	check(Crafting.start_problem(ch, ch, profs, "longsword", 1) != "", "a soldier can't forge a longsword (no smith's tools proficiency)")
+	ch.tools = ["smiths_tools"]
+	profs = Rules.derive(ch).tools
+	check(Crafting.start_problem(ch, ch, profs, "longsword", 1).contains("with you"), "proficient but without the tools: refused")
+	Inventory.add(ch, "smiths_tools", 1)
+	check(Crafting.start_problem(ch, ch, profs, "longsword", 1) == "", "with smith's tools in the pack: allowed")
+	var p := Crafting.start(ch, ch, "longsword", 1)
+	check(Inventory.wealth_cp(ch.coins) == 10000 - 750, "the raw materials cost half the price (7 gp 5 sp of 15 gp)")
+	check(Crafting.days_left(p) == 3, "15 gp at 5 gp a day: 3 days")
+	ch.downtime = 2
+	check(Crafting.work_problem(ch, ch, profs, p, 3) != "", "can't spend more downtime than you have")
+	check(Crafting.work(ch, p, 2) == 2 and Crafting.days_left(p) == 1 and Crafting.downtime(ch) == 0, "two days: one left")
+	ch.downtime = 10
+	check(Crafting.work(ch, p, 5) == 1 and Crafting.downtime(ch) == 9, "no more days are used than the work needs")
+	var swords := Inventory.count(ch, "longsword")
+	check(Crafting.finished(p) and Crafting.complete(ch, ch, str(p.pid)) == "Longsword" and Inventory.count(ch, "longsword") == swords + 1, "done: the longsword is in the pack")
+	check(Crafting.projects(ch).is_empty(), "and the project is gone")
+	# Cheap things: many in one day (PHB: items worth 5 gp in total per day).
+	ch.tools = ["woodcarvers_tools"]
+	Inventory.add(ch, "woodcarvers_tools", 1)
+	profs = Rules.derive(ch).tools
+	var arrows := Inventory.count(ch, "arrows")
+	var pa := Crafting.start(ch, ch, "arrows", 5)
+	check(Crafting.days_left(pa) == 1, "100 arrows (5 gp) take one day")
+	Crafting.work(ch, pa, 1)
+	Crafting.complete(ch, ch, str(pa.pid))
+	check(Inventory.count(ch, "arrows") == arrows + 100, "and give 100 arrows")
+	# Abandoning: the unworked share of the materials comes back.
+	ch.tools = ["smiths_tools"]
+	var pp := Crafting.start(ch, ch, "plate", 1)   # 1,500 gp: materials 750 gp
+	check(pp.is_empty(), "plate armor's materials (750 gp) are more than 92 gp")
+	ch.coins.gp = 1000
+	pp = Crafting.start(ch, ch, "plate", 1)
+	var w := Inventory.wealth_cp(ch.coins)
+	Crafting.work(ch, pp, 9)   # 45 of 1,500 gp
+	var back := Crafting.abandon(ch, ch, str(pp.pid))
+	check(back == int(floor(75000 * (1.0 - 4500.0 / 150000.0))) and Inventory.wealth_cp(ch.coins) == w + back, "abandoning sells back the unworked materials")
+
+func _session() -> void:
+	print("== the game server")
+	Session.start_offline("DM", 20, 12)
+	Session.auto_monsters = false
+	var ch := premade("Brannoc")   # a hill dwarf: smith's tools
+	ch.id = "craft_test_dwarf"
+	ch.erase("inventory")
+	var cid := Session.add_character(ch, 1, Vector2i(3, 3))
+	var c: Dictionary = Session.engine.C(cid)
+	Inventory.add(c, "smiths_tools", 1)
+	c.coins = {"pp": 0, "gp": 200, "ep": 0, "sp": 0, "cp": 0}
+	var ch2 := premade("Grukka")
+	ch2.id = "craft_test_helper"
+	ch2.tools = ["smiths_tools"]
+	var cid2 := Session.add_character(ch2, 1, Vector2i(4, 3))
+	var c2: Dictionary = Session.engine.C(cid2)
+	Inventory.add(c2, "smiths_tools", 1)
+	Session.request({"type": "craft", "cid": cid, "op": "start", "id": "chain_mail", "qty": 1})
+	var projs := Crafting.projects(Session.sheets[cid])
+	check(projs.size() == 1 and Inventory.wealth_cp(Session.sheets[cid].coins) == 20000 - 3750, "the dwarf starts chain mail (75 gp: 37 gp 5 sp of materials), saved on the sheet")
+	var pid := str(projs[0].pid)
+	Session.request({"type": "craft", "cid": cid, "op": "work", "pid": pid, "days": 3})
+	check(int(projs[0].done) == 0, "no downtime yet: no work")
+	Session.request({"type": "dm_downtime", "cids": [cid, cid2], "days": 7})
+	check(Crafting.downtime(Session.sheets[cid]) == 7 and Crafting.downtime(Session.sheets[cid2]) == 7, "the DM grants a week of downtime")
+	var gob := Session.add_monster("goblin", Vector2i(12, 8))
+	Session.request({"type": "dm_start_combat"})
+	check(Session.state.in_combat, "a fight starts")
+	Session.request({"type": "craft", "cid": cid, "op": "work", "pid": pid, "days": 3})
+	check(int(Crafting.projects(Session.sheets[cid])[0].done) == 0, "no crafting in a fight")
+	Session.request({"type": "dm_end_combat"})
+	Session.request({"type": "dm_remove", "cid": gob})
+	Session.request({"type": "craft", "cid": cid, "op": "work", "pid": pid, "days": 7})
+	check(int(Crafting.projects(Session.sheets[cid])[0].done) == 3500 and Crafting.downtime(Session.sheets[cid]) == 0, "7 days: 35 of 75 gp")
+	Session.request({"type": "craft", "cid": cid2, "op": "work", "pid": pid, "owner": cid, "days": 7})
+	check(int(Crafting.projects(Session.sheets[cid])[0].done) == 7000 and Crafting.downtime(Session.sheets[cid2]) == 0, "a party member with smith's tools helps with their own days (70 of 75 gp)")
+	var mails := Inventory.count(c, "chain_mail")
+	Session.request({"type": "dm_downtime", "cids": [cid], "days": 3})
+	Session.request({"type": "craft", "cid": cid, "op": "work", "pid": pid, "days": 3})
+	check(Crafting.projects(Session.sheets[cid]).is_empty() and Inventory.count(c, "chain_mail") == mails + 1 and Inventory.count(Session.sheets[cid], "chain_mail") == mails + 1, "one more day finishes it: the chain mail is in the dwarf's pack and on the sheet")
+	check(Crafting.downtime(Session.sheets[cid]) == 2, "only the day it needed is spent")
+	# Helping takes the same tool proficiency.
+	var ch3 := premade("Pip")
+	ch3.id = "craft_test_rogue"
+	var cid3 := Session.add_character(ch3, 1, Vector2i(5, 3))
+	Session.request({"type": "craft", "cid": cid, "op": "start", "id": "mace", "qty": 1})
+	var pid2 := str(Crafting.projects(Session.sheets[cid])[0].pid)
+	Session.request({"type": "dm_downtime", "cids": [cid3], "days": 2})
+	Session.request({"type": "craft", "cid": cid3, "op": "work", "pid": pid2, "owner": cid, "days": 1})
+	check(int(Crafting.projects(Session.sheets[cid])[0].done) == 0 and Crafting.downtime(Session.sheets[cid3]) == 2, "a rogue without smith's tools can't help")
+	Session.request({"type": "craft", "cid": cid, "op": "abandon", "pid": pid2})
+	check(Crafting.projects(Session.sheets[cid]).is_empty(), "the dwarf abandons the mace")
+	# A player editing the sheet can't hand themselves downtime.
+	var edited: Dictionary = Session.sheets[cid].duplicate(true)
+	edited.downtime = 999
+	Session.request({"type": "set_sheet", "cid": cid, "sheet": edited})
+	check(Crafting.downtime(Session.sheets[cid]) == 2, "downtime on an edited sheet stays what the DM granted")
+	# A tool check from the roller.
+	var got: Array = []
+	var grab := func(evs: Array): got.append_array(evs)
+	Session.state_changed.connect(grab)
+	Session.request({"type": "roll", "cids": [cid], "kind": "check", "tool": "smiths_tools"})
+	Session.state_changed.disconnect(grab)
+	var logs: String = " | ".join(got.filter(func(e): return e is Dictionary and e.get("t", "") == "log").map(func(e): return str(e.get("text", ""))))
+	check(logs.contains("Smith's Tools") and logs.contains("(proficient)"), "a check with smith's tools adds proficiency (and says so)")
+
+func _fabricate() -> void:
+	print("== fabricate")
+	check(Crafting.fabricable("rope_hempen") and Crafting.fab_tool("rope_hempen") == "" and Crafting.fab_tool("chest") == "", "plain things (rope, a chest) need no tool proficiency")
+	check(Crafting.fab_tool("longsword") == "smiths_tools" and Crafting.fab_tool("longbow") == "woodcarvers_tools" and Crafting.fab_tool("padded") == "weavers_tools" and Crafting.fab_tool("shield") == "smiths_tools", "weapons, armor and shields need their artisan's tools")
+	check(Crafting.fab_tool("spyglass") == "glassblowers_tools" and Crafting.fab_tool("holy_symbol_amulet") == "jewelers_tools" and Crafting.fab_tool("lock") == "tinkers_tools", "glass, jewelry and fine mechanisms too")
+	check(not Crafting.fabricable("potion_healing") and not Crafting.fabricable("alchemists_fire") and not Crafting.fabricable("poison_basic") and not Crafting.fabricable("rations") and not Crafting.fabricable("ink"), "no potions, alchemy, poison, food or ink")
+	check(not Crafting.fabricable("bag_of_holding") and not Crafting.fabricable("explorers_pack"), "no magic items or packs")
+	var plain := Crafting.fab_recipes([]).map(func(r): return str(r.id))
+	check("rope_hempen" in plain and "chest" in plain and not "longsword" in plain and not "antitoxin" in plain, "with no tools: plain things only")
+	check("longsword" in Crafting.fab_recipes(["smiths_tools"]).map(func(r): return str(r.id)), "with smith's tools: a longsword")
+	# The server.
+	var ch := Rules.new_character()
+	ch.name = "Fabricating Wizard"
+	ch.id = "craft_test_wizard"
+	ch.classes = [{"id": "wizard", "level": 9, "subclass": ""}]
+	ch.spells = {"wizard": ["fabricate"]}
+	var cid := Session.add_character(ch, 1, Vector2i(6, 3))
+	var c: Dictionary = Session.engine.C(cid)
+	check(Session.engine.knows_spell(c, "fabricate") and Session.engine.slots_free(c, 4) == 3 and Session.engine.slots_free(c, 5) == 1, "a 9th-level wizard with Fabricate: three 4th-level slots and one 5th")
+	c.coins = {"pp": 0, "gp": 100, "ep": 0, "sp": 0, "cp": 0}
+	Session.request({"type": "dm_fabricate_free", "on": false})
+	var ropes := Inventory.count(c, "rope_hempen")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "rope_hempen"})
+	check(Inventory.count(c, "rope_hempen") == ropes + 1 and Inventory.count(Session.sheets[cid], "rope_hempen") == ropes + 1, "Fabricate makes a hempen rope at once (on the sheet too)")
+	check(Inventory.wealth_cp(c.coins) == 10000 - Crafting.materials_cp("rope_hempen", 1), "paying half its price for the materials")
+	check(Session.engine.slots_free(c, 4) == 2, "it spends a 4th-level slot")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "longsword"})
+	check(Inventory.count(c, "longsword") == 0 and Session.engine.slots_free(c, 4) == 2, "no longsword without smith's tools, and no slot spent")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "potion_healing"})
+	check(Inventory.count(c, "potion_healing") == 0 and Session.engine.slots_free(c, 4) == 2, "no potion of healing")
+	Session.request({"type": "dm_fabricate_free", "on": true})
+	check(bool(Session.state.get("fabricate_free", false)), "the DM says the raw materials are on hand")
+	var before := Inventory.wealth_cp(c.coins)
+	var chests := Inventory.count(c, "chest")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "chest"})
+	check(Inventory.count(c, "chest") == chests + 1 and Inventory.wealth_cp(c.coins) == before, "a chest from materials on hand costs nothing")
+	var arrows := Inventory.count(c, "arrows")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "arrows"})
+	check(Inventory.count(c, "arrows") == arrows + 20, "ammunition comes as one lot (20 arrows)")
+	check(Session.engine.slots_free(c, 4) == 0 and Session.engine.slots_free(c, 5) == 1, "the 4th-level slots are gone")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "bucket"})
+	check(Session.engine.slots_free(c, 5) == 0 and Inventory.count(c, "bucket") >= 1, "then it uses the 5th-level slot")
+	var buckets := Inventory.count(c, "bucket")
+	Session.request({"type": "craft", "cid": cid, "op": "fabricate", "id": "bucket"})
+	check(Inventory.count(c, "bucket") == buckets, "no slot of 4th level or higher left: no more")
+	# Someone without the spell.
+	var rogue: Dictionary = Session.state.combatants.values().filter(func(o): return o.get("kind", "") == "pc" and str(o.name).contains("Pip"))[0]
+	var r_ropes := Inventory.count(rogue, "rope_hempen")
+	Session.request({"type": "craft", "cid": str(rogue.id), "op": "fabricate", "id": "rope_hempen"})
+	check(Inventory.count(rogue, "rope_hempen") == r_ropes, "a rogue without Fabricate can't")
+	Session.request({"type": "dm_fabricate_free", "on": false})

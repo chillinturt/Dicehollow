@@ -57,6 +57,15 @@ func _characters() -> void:
 	for t in ce.tabs.get_tab_count():
 		ce.tabs.current_tab = t
 		await audit(ce, "characters/new/%s" % ce.tabs.get_tab_title(t))
+	# A custom background (Basics) and a bard's tool picks (Skills).
+	ce.ch.background = "custom"
+	ce.ch.custom_bg = Crafting.new_custom_bg("guild_artisan")
+	ce.ch.classes = [{"id": "bard", "level": 3, "subclass": ""}]
+	ce._rebuild()
+	for t in ce.tabs.get_tab_count():
+		if ce.tabs.get_tab_title(t) in ["Basics", "Skills"]:
+			ce.tabs.current_tab = t
+			await audit(ce, "characters/custom-bg/%s" % ce.tabs.get_tab_title(t))
 	# Dialogs opened from the builder.
 	if ce.has_method("_open_level_up"):
 		ce.list_box.select(0)
@@ -81,6 +90,22 @@ func _battle() -> void:
 	for t in b.dm_tabs.get_tab_count():
 		b.dm_tabs.current_tab = t
 		await audit(b.ui, "battle/setup/dm-" + b.dm_tabs.get_tab_title(t), b)
+	# Scenes: a book with a long-named hidden scene, then the Places window (the DM's view of a scene).
+	var sm := MapGenerator.generate(MapGenerator.defaults_for("forest"))
+	sm.name = "The Whispering Wood beyond the Old King's Road"
+	Session.request({"type": "dm_scene_add", "map": sm})
+	Session.request({"type": "dm_scene_blank"})
+	for t in b.dm_tabs.get_tab_count():
+		if b.dm_tabs.get_tab_title(t) == "Scenes":
+			b.dm_tabs.current_tab = t
+	b.scene_sel = Session.scene_order[1]
+	b._scene_sig = ""
+	b._refresh_scenes()
+	await audit(b.ui, "battle/setup/dm-Scenes-book", b)
+	b._open_places(Session.scene_order[1])
+	await audit(b.ui, "battle/places", b)
+	b.places_win.close()
+	await _frames(1)
 	b.dm_tabs.current_tab = 0
 	Session.request({"type": "dm_start_combat"})
 	await _frames()
@@ -114,6 +139,13 @@ func _battle() -> void:
 	# Panels opened over the map.
 	b._open_map_generator()
 	await audit(b.ui, "battle/map-generator", b)
+	for n in b.ui.get_children():
+		if n is MapGeneratorPanel:
+			var gt: TabContainer = n._find_tabs()
+			for t in gt.get_tab_count():
+				if gt.get_tab_title(t) == "Environment":
+					gt.current_tab = t
+					await audit(b.ui, "battle/map-generator/Environment", b)
 	for n in b.ui.get_children():
 		if n is MapGeneratorPanel:
 			n.close()
@@ -196,6 +228,16 @@ func _dialogs_from(owner: Node, ui_root: Control, tag: String) -> void:
 				owner.control_cid = c.id
 				owner._refresh_ui()
 				await audit(ui_root, "%s/card-with-storage/%s" % [tag, c.name], owner)
+				# A lit bullseye lantern too: the 🔦 Aim light button on the busiest card, then aiming mode.
+				if owner.has_method("_start_aim_light"):
+					Session.engine.add_effect(c, {"name": "Bullseye lantern (lit)", "src": c.id, "light_uid": "lt_layout", "light_ft": 120, "light_bright": 60, "light_id": "lantern_bullseye", "rounds": 600, "tick_cid": c.id})
+					owner._refresh_ui()
+					await audit(ui_root, "%s/card-with-lantern/%s" % [tag, c.name], owner)
+					owner._start_aim_light()
+					await audit(ui_root, "%s/aiming-lantern/%s" % [tag, c.name], owner)
+					owner._cancel_mode()
+					Session.engine.remove_effects_where(c, func(e): return str(e.get("light_uid", "")) == "lt_layout")
+					owner._refresh_ui()
 				var stw = owner._open_stash(c.id, oid)
 				await audit(ui_root, "%s/storage-empty/%s" % [tag, c.name], owner)
 				var st := MapObjects.store_of(MapObjects.by_id(Session.state, oid))
@@ -214,6 +256,38 @@ func _dialogs_from(owner: Node, ui_root: Control, tag: String) -> void:
 				Session.request({"type": "dm_object", "at": spot})
 				for o in MapObjects.at(Session.state, spot):
 					MapObjects.remove(Session.engine, o)
+				await _frames(1)
+				break
+		# The crafting window for every PC: no downtime, then a week of it with a project under way.
+		if owner.has_method("_open_crafting"):
+			for c in Session.state.combatants.values():
+				if c.kind != "pc":
+					continue
+				var cw = owner._open_crafting(c.id)
+				await audit(ui_root, "%s/crafting/%s" % [tag, c.name], owner)
+				cw.close()
+				await _frames(1)
+			Session.request({"type": "dm_downtime", "days": 7})
+			for c in Session.state.combatants.values():
+				var makers: Array = c.get("tools", []).filter(func(t): return not Crafting.recipes_for([t]).is_empty()) if c.kind == "pc" else []
+				if makers.is_empty():
+					continue
+				var t0: String = str(makers[0])
+				Inventory.add(c, t0, 1)
+				Inventory.give_coins(c, {"gp": 500})
+				Session.request({"type": "craft", "cid": c.id, "op": "start", "id": str(Crafting.recipes_for([t0])[0].id), "qty": 2})
+				await _frames(1)
+				owner.control_cid = c.id
+				owner._refresh_ui()
+				await audit(ui_root, "%s/card-with-downtime/%s" % [tag, c.name], owner)
+				var cw2 = owner._open_crafting(c.id)
+				owner.craft_panel._all = true
+				owner.craft_panel.refresh()
+				await audit(ui_root, "%s/crafting-project/%s" % [tag, c.name], owner)
+				cw2.close()
+				var sw2 = owner._open_sheet(c.id)
+				await audit(ui_root, "%s/sheet-with-crafting/%s" % [tag, c.name], owner)
+				sw2.close()
 				await _frames(1)
 				break
 		# Level-up wizard for every PC, walking every step.

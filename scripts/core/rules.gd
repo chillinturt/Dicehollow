@@ -301,6 +301,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	st.armor_prof = armor_prof
 	st.weapon_prof = weapon_prof
 	st.tools = Inventory.tool_profs(ch)
+	st.tool_exp = Crafting.tool_expertise(ch, st.tools)   # double proficiency (rogue Expertise, artificer Tool Expertise)
 	var save_bonus: Dictionary = {}
 	for a in Data.ABILITIES:
 		save_bonus[a] = mods[a] + (pb if a in saves else 0) + int(mm.saves)
@@ -308,7 +309,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 
 	# --- skills
 	var skill_prof: Array = []
-	for s in ch.get("skills", []) + Data.BACKGROUNDS.get(ch.get("background", ""), []) + race.get("skills", []):
+	for s in ch.get("skills", []) + Crafting.bg_skills(ch) + race.get("skills", []):
 		if not s in skill_prof:
 			skill_prof.append(s)
 	var expertise: Array = ch.get("expertise", [])
