@@ -31,6 +31,7 @@ func _ready() -> void:
 	_fabricate()
 	_scrolls()
 	_restcasting()
+	_rituals()
 	print("CRAFTING DONE passed=%d failed=%d" % [passes, fails])
 	get_tree().quit(1 if fails > 0 else 0)
 
@@ -420,7 +421,7 @@ func _restcasting() -> void:
 	check(int(c.get("aid_bonus", 0)) > 0 and int(c.max_hp) > base_max and int(c.hp) == int(eng.eff_max_hp(c)), "Aid lasts, and its extra hit points are healed")
 	# An hour of casting spoils the rest.
 	Session.request({"type": "dm_long_rest", "window": true})
-	Session.state.resting.cast_s = 3595
+	Session.state.resting.spent[cid] = 3595
 	var used := int(c.slots_used[0])
 	eng.execute(cid, "sp:bless", {"targets": [cid], "slot": 1})
 	check(int(c.slots_used[0]) == used, "a spell that would make an hour of casting isn't cast")
@@ -441,3 +442,69 @@ func _restcasting() -> void:
 	Session.request({"type": "dm_remove", "cid": gob})
 	Session.request({"type": "dm_finish_rest"})
 	check(eng.resting().is_empty(), "finished after the fight")
+
+func _act_of(c: Dictionary, aid: String) -> Dictionary:
+	return Session.engine.find_action(c, aid)
+
+func _rituals() -> void:
+	print("== rituals / restcasting time / awakened spellbook")
+	var eng: CombatEngine = Session.engine
+	var ch := Rules.new_character()
+	ch.name = "Ritual Scribe"
+	ch.id = "craft_test_ritual_scribe"
+	ch.classes = [{"id": "wizard", "level": 2, "subclass": "scribes"}]
+	ch.spellbook = ["mage_armor", "detect_magic", "identify", "alarm", "find_familiar", "magic_missile"]
+	ch.spells = {"wizard": ["mage_armor", "magic_missile"]}
+	var cid := Session.add_character(ch, 1, Vector2i(4, 5))
+	var c: Dictionary = eng.C(cid)
+	var ch2 := Rules.new_character()
+	ch2.name = "Ritual Cleric"
+	ch2.id = "craft_test_ritual_cleric"
+	ch2.classes = [{"id": "cleric", "level": 3, "subclass": "life"}]
+	ch2.spells = {"cleric": ["detect_magic", "bless", "cure_wounds"]}
+	var cid2 := Session.add_character(ch2, 1, Vector2i(5, 5))
+	var cl: Dictionary = eng.C(cid2)
+	# Ritual Casting.
+	var dm := _act_of(c, "rit:detect_magic")
+	check(not dm.is_empty() and dm.enabled, "a wizard can cast Detect Magic as a ritual from the spellbook, unprepared")
+	check(_act_of(c, "rit:mage_armor").is_empty() and _act_of(c, "rit:magic_missile").is_empty(), "only ritual spells get ritual actions")
+	check(not _act_of(cl, "rit:detect_magic").is_empty() and _act_of(cl, "rit:purify_food_and_drink").is_empty(), "a cleric: prepared rituals only")
+	var used0 := int(c.slots_used[0])
+	eng.execute(cid, "rit:detect_magic", {"targets": [cid]})
+	check(int(c.slots_used[0]) == used0, "a ritual spends no spell slot")
+	check(CombatEngine.action_cast_seconds(dm, Data.spell("detect_magic")) == 606, "a ritual takes 10 minutes longer (action + 10 min)")
+	# The quick ritual (Awakened Spellbook, Order of Scribes 2nd).
+	check(eng.res_left(c, "awakened_ritual") == 1, "the Awakened Spellbook gives one quick ritual per long rest")
+	var q := _act_of(c, "ritq:identify")
+	check(not q.is_empty() and q.enabled and CombatEngine.action_cast_seconds(q, Data.spell("identify")) == 60, "quick ritual: Identify in its normal minute")
+	check(_act_of(cl, "ritq:detect_magic").is_empty(), "no quick rituals without the Awakened Spellbook")
+	# Restcasting time: 59:59 each.
+	Session.request({"type": "dm_long_rest", "window": true})
+	check(eng.rest_time_left(cid) == 3599, "a fresh rest leaves 59:59 of activity")
+	eng.execute(cid, "rit:identify", {"targets": [cid]})
+	check(eng.rest_spent(cid) == 660, "a ritual Identify uses 11 minutes of the rest")
+	eng.execute(cid, "ritq:alarm", {"cell": Vector2i(4, 6)})
+	check(eng.rest_spent(cid) == 720 and eng.res_left(c, "awakened_ritual") == 0, "the quick ritual Alarm uses 1 minute, and the day's quick ritual")
+	check(not _act_of(c, "ritq:detect_magic").enabled, "only one quick ritual per long rest")
+	check(not _act_of(c, "rit:find_familiar").enabled, "Find Familiar as a ritual (1 hour 10 minutes) would spoil the rest")
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 59, "seconds": 0, "what": "pacing"})
+	check(eng.rest_spent(cid) == 720, "a task that would make an hour is refused")
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 47, "seconds": 59, "what": "studying the map"})
+	check(eng.rest_spent(cid) == 3599 and eng.rest_time_left(cid) == 0, "tasks can fill the rest up to 59:59")
+	check(not _act_of(c, "sp:mage_armor").enabled, "then not even a 6-second spell fits")
+	Session.request({"type": "rest_task", "cid": cid, "seconds": 1, "what": "one more second"})
+	check(eng.rest_spent(cid) == 3599, "one more second is refused")
+	check(eng.rest_time_left(cid2) == 3599 and _act_of(cl, "sp:bless").enabled, "each character has their own hour")
+	Session.request({"type": "dm_finish_rest"})
+	check(eng.res_left(c, "awakened_ritual") == 1, "the quick ritual comes back after the long rest")
+	# Fights: no slow rituals, but the quick ritual works in its normal casting time.
+	var gob := Session.add_monster("goblin", Vector2i(14, 9))
+	Session.request({"type": "dm_long_rest", "window": true})
+	Session.request({"type": "dm_start_combat"})
+	check(_act_of(c, "rit:detect_magic").is_empty(), "no 10-minute rituals in a fight")
+	check(not _act_of(c, "ritq:detect_magic").is_empty() and str(_act_of(c, "ritq:detect_magic").cost) == "action", "the quick ritual can be cast in a fight, as an action")
+	Session.request({"type": "dm_end_combat"})
+	check(eng.rest_spent(cid) >= 6, "a fight during a long rest counts toward the hour")
+	Session.request({"type": "dm_remove", "cid": gob})
+	Session.request({"type": "dm_finish_rest"})
+	check(eng.resting().is_empty(), "rest finished")

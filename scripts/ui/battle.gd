@@ -176,6 +176,18 @@ var places_list: ItemList
 var places_preview: Control
 var places_note: Label
 var places_want := ""
+# The 🌙 Restcasting window (open while a rest waits for the DM to finish it).
+var rest_win_btn: Button
+var rest_win: DialogPanel
+var rest_who: OptionButton
+var rest_status: Label
+var rest_bar: ProgressBar
+var rest_spells: VBoxContainer
+var rest_log: Label
+var rest_task_what: LineEdit
+var rest_task_min: SpinBox
+var rest_task_sec: SpinBox
+var rest_was_on := false
 const FOG_REVEAL := 10     # paint_value for the DM's reveal / re-fog brushes
 const FOG_HIDE := 11
 
@@ -256,6 +268,9 @@ func _build_hud() -> void:
 	places_btn = UIKit.btn("🗺 Places", func(): _open_places(), "The places the party knows: look at the ground explored there")
 	places_btn.visible = false
 	tbr.add_child(UIKit.expand(places_btn))
+	rest_win_btn = UIKit.btn("🌙 Restcasting", func(): _open_restcast(), "A rest is under way: cast spells and rituals, or spend time on downtime tasks, before it ends (less than an hour each)")
+	rest_win_btn.visible = false
+	tbr.add_child(UIKit.expand(rest_win_btn))
 	tbr.add_child(_build_view_menu())
 	tb.add_child(tbr)
 	tb.add_child(_build_volume())
@@ -706,7 +721,7 @@ func _build_dm() -> void:
 	rr.add_child(UIKit.expand(UIKit.btn("Long Rest", func(): Session.request({"type": "dm_long_rest", "window": dm_restcast}), "Everyone takes a long rest (8 hours)")))
 	cv.add_child(rr)
 	var rc = UIKit.check("Pause before the rest ends (restcasting)", dm_restcast, func(p): dm_restcast = p)
-	rc.tooltip_text = "The hours pass, then the rest waits for you to finish it: casters can cast spells first and get the slots back when it ends, and spells cast then last from that moment (Aid, Mage Armor...). PHB p.186: less than an hour of casting in all. Untick to rest in one click."
+	rc.tooltip_text = "The hours pass, then the rest waits for you to finish it: casters can cast spells first and get the slots back when it ends, and spells cast then last from that moment (Aid, Mage Armor...). PHB p.186: each character may spend up to 59:59 on casting, tasks and fighting (the 🌙 Restcasting window). Untick to rest in one click."
 	cv.add_child(rc)
 	rest_lbl = UIKit.lbl("", 13, UIKit.MUTED)
 	rest_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -1789,7 +1804,13 @@ func _refresh_ui() -> void:
 	if rest_lbl != null:
 		var rs = Session.state.get("resting", {})
 		var on: bool = rs is Dictionary and not rs.is_empty()
-		rest_lbl.text = ("🌙 %s rest under way: %d of 60 minutes of casting used. Finish it when the casters are done." % ["Long" if str(rs.get("kind", "")) == "long" else "Short", int(rs.get("cast_s", 0)) / 60]) if on else "No rest under way."
+		var used_txt: PackedStringArray = []
+		if on:
+			for cid in rs.get("who", []):
+				var rc: Dictionary = Session.vengine.C(str(cid))
+				if not rc.is_empty() and rc.kind == "pc":
+					used_txt.append("%s %s" % [rc.name, CombatEngine.fmt_mmss(Session.vengine.rest_spent(rc.id))])
+		rest_lbl.text = ("🌙 %s rest under way. Activity used (59:59 each): %s. Finish it when the casters are done." % ["Long" if str(rs.get("kind", "")) == "long" else "Short", ", ".join(used_txt) if not used_txt.is_empty() else "none"]) if on else "No rest under way."
 		for b in rest_btns:
 			if is_instance_valid(b):
 				b.disabled = not on
@@ -1840,6 +1861,7 @@ func _refresh_ui() -> void:
 	if is_instance_valid(sheet_win) and not Session.vengine.C(sheet_cid).is_empty():
 		sheet_win.update_live(Session.vengine.C(sheet_cid), Session.pending_levels(sheet_cid))
 	_refresh_scenes()
+	_refresh_restcast()
 	if places_btn != null:
 		places_btn.visible = not _places().is_empty()
 	if is_instance_valid(places_win) and not places_win.is_queued_for_deletion() and str(_places()) != str(places_win.get_meta("rows", "")):
@@ -3032,7 +3054,7 @@ func _dtype_options(c: Dictionary, a: Dictionary, slot: int) -> Array:
 		return []
 	if sp.id == "chromatic_orb":
 		return ["acid", "cold", "fire", "lightning", "poison", "thunder"]
-	if c.features.has("awakened_spellbook") and a.get("class", "") == "wizard" and slot > 0:
+	if c.features.has("awakened_spellbook") and a.get("class", "") == "wizard" and slot > 0 and int(a.get("ritual", 0)) == 0:
 		var types: Array = [cb.damage[0].type]
 		for e in c.casting:
 			if e["class"] != "wizard":
@@ -4024,3 +4046,162 @@ func _on_scene_view(view: Dictionary, shown: bool) -> void:
 	if Session.is_dm() and not shown:
 		notes.append("Your view: start points in blue, monsters in red (outlined: hidden). Players never see monsters here.")
 	places_note.text = " ".join(notes)
+
+# ---------------------------------------------------------------- the Restcasting window
+# While a rest waits for the DM to finish it (Session state.resting), each resting character may spend up to
+# 59 minutes 59 seconds on strenuous activity (PHB p.186: an hour of it interrupts the rest): casting spells
+# (rituals take 10 minutes longer; the Awakened Spellbook's quick ritual doesn't), downtime tasks, fighting.
+
+## The resting characters this screen can act for.
+func _rest_mine() -> Array:
+	var out: Array = []
+	var rs = Session.vstate.get("resting", {})
+	if not rs is Dictionary or rs.is_empty():
+		return out
+	for cid in rs.get("who", []):
+		var c: Dictionary = Session.vengine.C(str(cid))
+		if not c.is_empty() and _can_control(c) and (c.kind == "pc" or not Session.is_dm()):
+			out.append(c)
+	return out
+
+func _open_restcast() -> void:
+	if is_instance_valid(rest_win) and not rest_win.is_queued_for_deletion():
+		_fill_restcast()
+		return
+	rest_win = DialogPanel.new("🌙 Restcasting", Vector2(720, 640))
+	var v = UIKit.vbox(8)
+	UIKit.expand(v, true, true)
+	rest_win.body.add_child(v)
+	var intro = UIKit.lbl("The hours of the rest have passed. Before it ends, each resting character may spend up to 59:59 on strenuous activity: casting spells, downtime tasks, fighting. A full hour interrupts the rest (PHB p.186). Slots spent now come back when the DM finishes the rest, and spells cast now last from now (Mage Armor, Aid...). Rituals need no slot but take 10 minutes longer.", 13, UIKit.MUTED)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(intro)
+	var wr = UIKit.hbox(6)
+	wr.add_child(UIKit.lbl("Character:", 14))
+	rest_who = OptionButton.new()
+	rest_who.item_selected.connect(func(_i): _fill_restcast())
+	wr.add_child(UIKit.expand(rest_who))
+	v.add_child(wr)
+	rest_status = UIKit.lbl("", 15, UIKit.GOLD)
+	v.add_child(rest_status)
+	rest_bar = UIKit.bar(0, CombatEngine.REST_CAST_CAP - 1, UIKit.ACCENT, 12)
+	v.add_child(rest_bar)
+	v.add_child(UIKit.lbl("Spells you can cast now", 14))
+	rest_spells = UIKit.vbox(3)
+	var sc = UIKit.scroll(rest_spells)
+	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	sc.custom_minimum_size = Vector2(0, 200)
+	v.add_child(sc)
+	v.add_child(UIKit.lbl("Downtime task", 14))
+	var tr = UIKit.hbox(6)
+	rest_task_what = LineEdit.new()
+	rest_task_what.placeholder_text = "What (walk the perimeter, study a map...)"
+	rest_task_what.max_length = 60
+	tr.add_child(UIKit.expand(rest_task_what))
+	rest_task_min = UIKit.spin(0, 59, 10)
+	rest_task_min.suffix = "min"
+	tr.add_child(rest_task_min)
+	rest_task_sec = UIKit.spin(0, 59, 0)
+	rest_task_sec.suffix = "s"
+	tr.add_child(rest_task_sec)
+	v.add_child(tr)
+	var tb = UIKit.hbox(6)
+	tb.add_child(UIKit.expand(UIKit.btn("⏳ All the time left", func():
+		var left: int = Session.vengine.rest_time_left(_rest_sel())
+		rest_task_min.value = left / 60
+		rest_task_sec.value = left % 60, "Fill in every second still free (59:59 on a fresh rest)")))
+	tb.add_child(UIKit.expand(UIKit.btn("Spend the time", func():
+		var cid := _rest_sel()
+		if cid == "":
+			return
+		Session.request({"type": "rest_task", "cid": cid, "minutes": int(rest_task_min.value), "seconds": int(rest_task_sec.value), "what": rest_task_what.text})
+		rest_task_what.text = "", "Book this much activity against the character's hour")))
+	v.add_child(tb)
+	rest_log = UIKit.lbl("", 12, UIKit.MUTED)
+	rest_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(rest_log)
+	ui.add_child(rest_win)
+	_fill_restcast()
+
+## The character picked in the window ("" if none).
+func _rest_sel() -> String:
+	if rest_who == null or rest_who.item_count == 0 or rest_who.selected < 0:
+		return ""
+	return str(rest_who.get_item_metadata(rest_who.selected))
+
+func _fill_restcast() -> void:
+	if not is_instance_valid(rest_win) or rest_win.is_queued_for_deletion():
+		return
+	var eng: CombatEngine = Session.vengine
+	var mine := _rest_mine()
+	var want := _rest_sel()
+	if want == "" or not mine.any(func(o): return o.id == want):
+		want = control_cid if mine.any(func(o): return o.id == control_cid) else (str(mine[0].id) if not mine.is_empty() else "")
+	rest_who.clear()
+	for o in mine:
+		rest_who.add_item("%s  (%s left)" % [o.name, CombatEngine.fmt_mmss(eng.rest_time_left(o.id))])
+		rest_who.set_item_metadata(rest_who.item_count - 1, o.id)
+		if o.id == want:
+			rest_who.select(rest_who.item_count - 1)
+	for ch in rest_spells.get_children():
+		ch.queue_free()
+	var rs = Session.vstate.get("resting", {})
+	if not rs is Dictionary or rs.is_empty():
+		rest_status.text = "No rest under way."
+		rest_bar.value = 0
+		rest_log.text = ""
+		return
+	if want == "":
+		rest_status.text = "None of your characters is resting."
+		rest_bar.value = 0
+		rest_log.text = ""
+		return
+	var c: Dictionary = eng.C(want)
+	var used: int = eng.rest_spent(want)
+	rest_status.text = "%s rest  •  %s used  •  %s left" % ["Long" if str(rs.get("kind", "")) == "long" else "Short", CombatEngine.fmt_mmss(used), CombatEngine.fmt_mmss(eng.rest_time_left(want))]
+	rest_bar.value = used
+	var n := 0
+	for a in eng.get_actions(c):
+		if a.kind != "spell" or a.cost == "reaction" or (int(a.level) == 0 and int(a.get("ritual", 0)) == 0):
+			continue
+		var sp: Dictionary = Data.spell(str(a.spell))
+		var row = UIKit.hbox(6)
+		var t: String = CombatEngine.fmt_mmss(CombatEngine.action_cast_seconds(a, sp))
+		var name_l = UIKit.lbl("L%d %s" % [int(a.level), a.name], 14, UIKit.INK if a.enabled else UIKit.MUTED)
+		name_l.tooltip_text = str(a.desc) + ("" if a.enabled else "\n[%s]" % a.reason)
+		name_l.mouse_filter = Control.MOUSE_FILTER_PASS
+		row.add_child(UIKit.expand(name_l))
+		row.add_child(UIKit.lbl(t, 13, UIKit.MUTED))
+		var cb = UIKit.btn("Cast", func():
+			control_cid = want
+			_on_action_pressed(a), "Cast it now (%s of the rest's time)" % t)
+		cb.disabled = not a.enabled
+		if not a.enabled:
+			cb.tooltip_text = str(a.reason)
+		row.add_child(cb)
+		rest_spells.add_child(row)
+		n += 1
+	if n == 0:
+		rest_spells.add_child(UIKit.lbl("No leveled spells or rituals to cast.", 13, UIKit.MUTED))
+	var lines: PackedStringArray = []
+	for tk in rs.get("tasks", []):
+		if str(tk.get("cid", "")) == want:
+			lines.append("%s  %s" % [CombatEngine.fmt_mmss(int(tk.s)), str(tk.what)])
+	rest_log.text = ("Done so far: " + ", ".join(lines)) if not lines.is_empty() else "Nothing done yet this rest."
+
+## Keep the window and its button in step with the game; it opens when a rest window starts.
+func _refresh_restcast() -> void:
+	var rs = Session.vstate.get("resting", {})
+	var on: bool = rs is Dictionary and not rs.is_empty()
+	var mine := _rest_mine()
+	if rest_win_btn != null:
+		rest_win_btn.visible = on and (not mine.is_empty() or Session.is_dm())
+	if on and not rest_was_on and not mine.is_empty():
+		_open_restcast()
+	elif not on and rest_was_on and is_instance_valid(rest_win) and not rest_win.is_queued_for_deletion():
+		rest_win.queue_free()
+	rest_was_on = on
+	if is_instance_valid(rest_win) and not rest_win.is_queued_for_deletion():
+		var key := str(rs) + str(mine.map(func(o): return [o.slots_used, o.get("pact_used", 0), o.resources]))
+		if key != str(rest_win.get_meta("key", "")):
+			rest_win.set_meta("key", key)
+			_fill_restcast()

@@ -78,7 +78,7 @@ func start_combat() -> void:
 			adv = 1
 			remove_effects_where(c, func(e): return e.get("tag", "") == "vigilant_blessing")
 		var r = Dice.roll_d20(adv, c.tags.has("halfling_lucky"))
-		var bonus: int = int(c.init_bonus) + int(mod_sum(c, "initiative"))
+		var bonus: int = int(c.init_bonus) + int(mod_sum(c, "initiative")) + guidance_bonus(c)
 		for e in c.effects:
 			if e.get("tag", "") == "gift_of_alacrity":
 				bonus += Dice.d(8)
@@ -139,6 +139,18 @@ func _free_cell_near(p: Vector2i) -> Vector2i:
 func end_combat() -> void:
 	settle_pending_hit()
 	s.in_combat = false
+	# A fight during a long rest counts toward each fighter's hour of strenuous activity (PHB p.186).
+	if not resting().is_empty():
+		var secs: int = maxi(1, int(s.get("round", 1))) * 6
+		for cid in s.get("order", []):
+			var f: Dictionary = C(str(cid))
+			if f.is_empty() or not f.id in resting().get("who", []):
+				continue
+			if rest_spent(f.id) + secs >= REST_CAST_CAP:
+				resting().who.erase(f.id)
+				log_line("[color=#ff9c8f]%s has now spent an hour on strenuous activity: the rest is spoiled for them.[/color]" % nm(f))
+			else:
+				_rest_spend(f, secs, "fighting")
 	s.order = []
 	s.round = 0
 	for c in all_combatants():
@@ -1994,7 +2006,7 @@ func skill_check(c: Dictionary, ab: String) -> Dictionary:
 	var r: Dictionary = Dice.roll_d20(adv, c.tags.has("halfling_lucky"))
 	if ESCAPE_SKILL.has(ab):
 		_reliable(c, str(ESCAPE_SKILL[ab]), r)
-	var b: int = _escape_bonus(c, ab)
+	var b: int = _escape_bonus(c, ab) + guidance_bonus(c)
 	var tot: int = int(r.roll) + b
 	# Indomitable Might (barbarian 18th): a Strength check totals at least the Strength score.
 	if ab == "str" and c.features.has("indomitable_might"):
@@ -2034,7 +2046,7 @@ func stealth_roll(c: Dictionary) -> Dictionary:
 	var adv: int = (1 if has_adv else 0) - (1 if has_dis else 0)
 	var r: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
 	_reliable(c, "stealth", r)
-	var b: int = skill_bonus(c, "stealth")
+	var b: int = skill_bonus(c, "stealth") + guidance_bonus(c)
 	var total: int = int(r.roll) + b
 	dice_event(c.id, "Stealth", d20_faces(r), b, total)
 	return {"total": total, "adv": adv, "note": (" (%s)" % ", ".join(why)) if not why.is_empty() else ""}
@@ -2109,6 +2121,35 @@ func _spell_actions(c: Dictionary) -> Array:
 				continue
 			seen[sid] = true
 			out.append(_spell_action(c, e, sid))
+	# Rituals (PHB p.201-202): no slot, 10 minutes longer, so only outside a fight. The quick ritual of the
+	# Awakened Spellbook (Order of Scribes) keeps the normal casting time, once per long rest.
+	var quick: bool = c.features.has("awakened_spellbook") and c.resources.has("awakened_ritual")
+	for e in c.casting:
+		for sid in ritual_spells(e):
+			if not s.in_combat and not seen.has("rit:" + sid):
+				seen["rit:" + sid] = true
+				out.append(_spell_action(c, e, sid, 1))
+			if quick and str(e["class"]) == "wizard" and not seen.has("ritq:" + sid):
+				seen["ritq:" + sid] = true
+				out.append(_spell_action(c, e, sid, 2))
+	return out
+
+## Classes whose Spellcasting lets them cast rituals (2014 PHB / TCoE): a wizard any ritual in the spellbook
+## (prepared or not), a cleric, druid or artificer a prepared one, a bard a known one.
+const RITUAL_CLASSES := ["wizard", "cleric", "druid", "bard", "artificer"]
+
+## The ritual spells casting entry `e` can cast as rituals.
+func ritual_spells(e: Dictionary) -> Array:
+	var out: Array = []
+	if not str(e.get("class", "")) in RITUAL_CLASSES:
+		return out
+	for sid in e.get("spellbook", []) + e.get("spells", []):
+		var sp: Dictionary = Data.spell(str(sid))
+		if sp.is_empty() or not bool(sp.get("ritual", false)) or sid in out:
+			continue
+		if int(sp.get("level", 0)) < 1 or int(sp.get("level", 0)) > int(e.get("max_level", 9)):
+			continue
+		out.append(sid)
 	return out
 
 ## Whether action `a` can only target a creature its user can see. Most targeted spells say "a creature you
@@ -2139,7 +2180,8 @@ func sight_reason(o: Dictionary, t: Dictionary) -> String:
 	return ""
 
 ## The hotbar action for casting spell `sid` from casting entry `e` (a class, a race, or an item: see Inventory).
-func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
+## `ritual`: 1 = cast as a ritual (no slot, 10 minutes longer), 2 = the Awakened Spellbook's quick ritual.
+func _spell_action(c: Dictionary, e: Dictionary, sid: String, ritual := 0) -> Dictionary:
 	var sp = Data.spell(sid)
 	var lv = int(sp.get("level", 0))
 	var ct: String = sp.get("casting_time", "action")
@@ -2171,7 +2213,9 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 		rng = 300
 	var slots: Array = []
 	var innate = false
-	if lv == 0 or sid in e.get("at_will", []):
+	if ritual > 0:
+		slots = [lv]   # a ritual is cast at the spell's own level, without a slot
+	elif lv == 0 or sid in e.get("at_will", []):
 		slots = [0]
 	elif c.resources.has("innate_" + sid):
 		if res_left(c, "innate_" + sid) > 0:
@@ -2182,6 +2226,8 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 			if slots_free(c, L) > 0:
 				slots.append(L)
 	var cost = "action" if ct == "action" else ("bonus" if ct == "bonus" else ("reaction" if ct == "reaction" else "long"))
+	if ritual == 1:
+		cost = "long"   # 10 minutes longer: never in a fight
 	# Circle of Mortality (Grave Domain): Spare the Dying is a bonus action with a 30 ft range.
 	if sid == "spare_the_dying" and c.features.has("circle_of_mortality"):
 		cost = "bonus"
@@ -2203,12 +2249,25 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 	var quick: bool = cost == "action" and str(c.get("toggles", {}).get("metamagic", "")) == "quickened" and res_left(c, "sorcery_points") >= 2
 	if quick:
 		cost = "bonus"
-	var a = _act("sp:" + sid, sp.name, "spell", cost if cost != "long" else "action", tgt, rng, desc,
+	var aid: String = ["sp:", "rit:", "ritq:"][ritual] + sid
+	var aname: String = sp.name + ["", " (ritual)", " (quick ritual)"][ritual]
+	if ritual == 1:
+		desc = "Ritual: no spell slot, but it takes 10 minutes longer. " + desc
+	elif ritual == 2:
+		desc = "Awakened Spellbook: cast as a ritual (no slot) in its normal casting time, once per long rest. " + desc
+	var a = _act(aid, aname, "spell", cost if cost != "long" else "action", tgt, rng, desc,
 		{"spell": sid, "level": lv, "slots": slots, "class": e["class"], "area": cbd.get("area", {}), "innate": innate,
 		 "concentration": sp.get("concentration", false), "max_targets": int(cbd.get("max_targets", 1)), "targets_per_slot": int(cbd.get("targets_per_slot", 0)),
 		 "dc": int(e.dc), "spell_attack": int(e.attack), "cat": "spell", "school": sp.get("school", ""),
-		 "quickened": quick, "base_cost": "action" if quick or embody or elder else (cost if cost != "long" else "action"), "embodiment": embody})
-	if slots.is_empty():
+		 "quickened": quick, "base_cost": "action" if quick or embody or elder else (cost if cost != "long" else "action"), "embodiment": embody,
+		 "ritual": ritual})
+	if ritual == 2:
+		a.res = "awakened_ritual"
+	var secs: int = action_cast_seconds(a, sp)
+	if ritual == 2 and res_left(c, "awakened_ritual") <= 0:
+		a.enabled = false
+		a.reason = "Quick ritual already used (comes back after a long rest)"
+	elif slots.is_empty():
 		a.enabled = false
 		a.reason = "No spell slots"
 	elif cost == "reaction":
@@ -2216,13 +2275,17 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 		a.reason = "Reaction (cast automatically)"
 	elif cost == "long":
 		a.enabled = not s.in_combat
-		a.reason = "Casting time too long for combat"
+		a.reason = "A ritual takes 10 minutes longer: not in a fight" if ritual == 1 else "Casting time too long for combat"
 	elif spell_block_reason(c, cost, lv) != "":
 		a.enabled = false
 		a.reason = spell_block_reason(c, cost, lv)
-	elif restcast_block(sp) != "":
+	elif restcast_block(c, sp, secs) != "":
 		a.enabled = false
-		a.reason = restcast_block(sp)
+		a.reason = restcast_block(c, sp, secs)
+	# Restcasting: a "long" (ritual / minute+) cast can still be over the time left in the rest.
+	if a.enabled and cost == "long" and restcast_block(c, sp, secs) != "":
+		a.enabled = false
+		a.reason = restcast_block(c, sp, secs)
 	# Feeblemind: no spells at all. Silence: no spells with a verbal component.
 	if mod_any(c, "no_spells"):
 		a.enabled = false
@@ -4002,12 +4065,16 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		return false
 	var block := spell_block_reason(c, cost, int(a.level))
 	if block == "":
-		block = restcast_block(sp)
+		block = restcast_block(c, sp, action_cast_seconds(a, sp))
 	if block != "":
 		log_line("[color=#888]%s can't cast %s: %s.[/color]" % [c.name, sp.name, block])
 		return false
-	if not resting().is_empty() and not s.in_combat:
-		s.resting.cast_s = int(s.resting.get("cast_s", 0)) + cast_seconds(sp)
+	var ritual: int = int(a.get("ritual", 0))
+	if ritual == 2 and res_left(c, "awakened_ritual") <= 0:
+		log_line("[color=#888]%s has already used the Awakened Spellbook's quick ritual today.[/color]" % c.name)
+		return false
+	if not s.in_combat:
+		_rest_spend(c, action_cast_seconds(a, sp), sp.name + (" (ritual)" if ritual > 0 else ""))
 	if meta != "":
 		spend_res(c, "sorcery_points", mm_cost)
 		log_line("%s uses %s Spell (%d SP)." % [nm(c), meta.capitalize(), mm_cost])
@@ -4030,6 +4097,10 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		# A wand's charges or a scroll (Inventory). A failed check to read a scroll spends the action.
 		if not Inventory.spend_for_cast(self, c, a, slot):
 			return true
+	elif ritual > 0:
+		slot = int(a.level)   # no slot spent
+		if ritual == 2:
+			spend_res(c, "awakened_ritual")
 	elif a.get("innate", false):
 		spend_res(c, "innate_" + a.spell)
 	elif slot > 0:
@@ -4041,6 +4112,10 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 	remove_effects_where(c, func(e): return e.get("cond", "") == "invisible" and e.get("breaks", false))
 	c.hidden = false
 	var lvtxt = "" if slot == 0 else " (level %d)" % slot
+	if ritual == 1:
+		lvtxt = " as a ritual (10 minutes longer, no slot)"
+	elif ritual == 2:
+		lvtxt = " as a quick ritual (Awakened Spellbook: no slot, normal casting time)"
 	log_line("%s casts [b][color=#c8a0ff]%s[/color][/b]%s." % [nm(c), sp.name, lvtxt])
 	sfx("cast", c.id)
 	# Counterspell from the other side.
@@ -5488,9 +5563,29 @@ func _sp_resistance(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 		add_effect(t, {"name": "Resistance", "src": c.id, "spell": sp.id, "conc": true, "one_save": true, "mods": {"save_dice": "1d4"}, "rounds": 10, "tick_cid": c.id})
 	return true
 
+## Guidance (PHB 2014): +1d4 to one ability check before the spell ends. Initiative is a Dexterity check
+## (PHB p.177/189), so it counts, as do the checks the engine rolls itself (grapple, shove, escape, Stealth...).
 func _sp_guidance(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
-	log_line("  Guidance helps with ability checks (resolve at the table).")
+	for t in (targets if not targets.is_empty() else [c]):
+		add_effect(t, {"name": "Guidance", "tag": "guidance", "src": c.id, "spell": sp.id, "conc": true, "rounds": 10, "tick_cid": c.id})
 	return true
+
+## Spends Guidance on an ability check `c` is making: returns the 1d4 (0 without Guidance) and ends the spell.
+func guidance_bonus(c: Dictionary) -> int:
+	var g: Dictionary = {}
+	for e in c.get("effects", []):
+		if e.get("tag", "") == "guidance":
+			g = e
+			break
+	if g.is_empty():
+		return 0
+	var r: int = Dice.d(4)
+	log_line("  Guidance: +%d" % r)
+	var caster = s.combatants.get(str(g.get("src", "")))
+	if caster != null and str(caster.get("conc", {}).get("spell", "")) == "guidance":
+		end_concentration(caster, true)
+	remove_effects_where(c, func(e): return e.get("tag", "") == "guidance")
+	return r
 
 func _sp_blade_ward(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
 	add_effect(c, {"name": "Blade Ward", "src": c.id, "mods": {"resist": ["bludgeoning", "piercing", "slashing"]}, "rounds": 1, "tick_cid": c.id})
@@ -7005,22 +7100,78 @@ func _subclass_feature(c: Dictionary, a: Dictionary, t: Dictionary, targets: Arr
 # pass (shorter spells and effects run out), then, while s.resting is open, the party may cast spells; the rest
 # ends with finish_rest, which recovers slots, hit points and features. A spell cast in that last stretch
 # lasts from then on, and the slot it used comes back: Aid's extra hit points are healed too, an 8-hour Mage
-# Armor is up on waking. A long rest is interrupted by at least 1 hour of casting (or walking, fighting...),
-# so all casting in the window must total less than an hour; a short rest is only an hour long, so the same
-# cap applies. A fight breaks a short rest; a long rest survives less than an hour of it (see start_combat).
+# Armor is up on waking. A long rest is interrupted by "a period of strenuous activity — at least 1 hour of
+# walking, fighting, casting spells, or similar adventuring activity" (PHB p.186), so each resting character
+# may spend up to 59 minutes 59 seconds in all on casting (rituals count their extra 10 minutes), other
+# downtime tasks (rest_task) and fighting; the same cap is used for a short rest. A fight breaks a short
+# rest; a long rest survives less than an hour of it (see start_combat / end_combat).
 # short_rest() / long_rest() do both steps at once.
 
-const REST_CAST_CAP := 3600   # seconds of casting that interrupt the rest
+const REST_CAST_CAP := 3600   # seconds of strenuous activity that interrupt the rest (3599 = 59:59 is allowed)
+const RITUAL_EXTRA := 600     # a ritual takes 10 minutes longer than the spell's casting time
 ## Casting times the data only gives as "minute" or "hour", in seconds, where it isn't 1 minute / 1 hour.
 const CAST_SECONDS := {"find_steed": 600, "find_greater_steed": 600, "fabricate": 600, "prayer_of_healing": 600,
 	"heroes_feast": 600, "mordenkainens_private_sanctum": 600, "forbiddance": 600, "guards_and_wards": 600,
 	"contingency": 600, "planar_ally": 600, "awaken": 28800, "hallow": 86400, "simulacrum": 43200}
 
-## The rest in progress ({} when none): {"kind": "short" | "long", "cast_s": seconds cast so far, "who": ids
-## that will benefit}.
+## The rest in progress ({} when none): {"kind": "short" | "long", "who": ids that will benefit,
+## "spent": {cid: seconds of strenuous activity so far}, "tasks": [{cid, what, s}], "cast_s": the most
+## any one character has spent (for display)}.
 func resting() -> Dictionary:
 	var r = s.get("resting", {})
 	return r if r is Dictionary else {}
+
+## Seconds of strenuous activity creature `cid` has spent during the rest in progress.
+func rest_spent(cid: String) -> int:
+	var sp = resting().get("spent", {})
+	return int(sp.get(cid, 0)) if sp is Dictionary else 0
+
+## Seconds creature `cid` can still spend without spoiling its rest (3599 = 59:59 at the start; 0 when no
+## rest is on or the creature isn't resting).
+func rest_time_left(cid: String) -> int:
+	var r := resting()
+	if r.is_empty() or not cid in r.get("who", []):
+		return 0
+	return maxi(0, REST_CAST_CAP - 1 - rest_spent(cid))
+
+## Book `secs` of activity for `c` during the rest in progress (nothing if no rest, or `c` isn't resting).
+func _rest_spend(c: Dictionary, secs: int, what: String) -> void:
+	var r := resting()
+	if r.is_empty() or not c.id in r.get("who", []) or secs <= 0:
+		return
+	if not r.get("spent", null) is Dictionary:
+		r.spent = {}
+	if not r.get("tasks", null) is Array:
+		r.tasks = []
+	r.spent[c.id] = int(r.spent.get(c.id, 0)) + secs
+	r.tasks.append({"cid": c.id, "what": what, "s": secs})
+	r.cast_s = maxi(int(r.get("cast_s", 0)), int(r.spent[c.id]))
+
+## "59:59" for 3599 seconds.
+static func fmt_mmss(secs: int) -> String:
+	return "%d:%02d" % [secs / 60, secs % 60] if secs < 3600 else "%d:%02d:%02d" % [secs / 3600, (secs / 60) % 60, secs % 60]
+
+## A downtime task during the rest (walking a perimeter, studying, crafting...): `secs` seconds of activity
+## booked against `cid`'s hour. Returns "" when done, else why not.
+func rest_task(cid: String, secs: int, what: String) -> String:
+	var c: Dictionary = C(cid)
+	var r := resting()
+	if r.is_empty():
+		return "No rest is under way."
+	if s.in_combat:
+		return "Not in the middle of a fight."
+	if c.is_empty() or not cid in r.get("who", []):
+		return "%s isn't resting." % ("That creature" if c.is_empty() else nm(c))
+	if secs <= 0:
+		return "Give the task some time."
+	if rest_spent(cid) + secs >= REST_CAST_CAP:
+		return "%s has only %s left: an hour of activity would interrupt the rest." % [nm(c), fmt_mmss(rest_time_left(cid))]
+	what = what.strip_edges().left(60)
+	if what == "":
+		what = "a task"
+	_rest_spend(c, secs, what)
+	log_line("[color=#c8a0ff]🌙 %s spends %s on %s (%s of the rest's 59:59 left).[/color]" % [nm(c), fmt_mmss(secs), what, fmt_mmss(rest_time_left(cid))])
+	return ""
 
 static func cast_seconds(sp: Dictionary) -> int:
 	if CAST_SECONDS.has(str(sp.get("id", ""))):
@@ -7030,13 +7181,20 @@ static func cast_seconds(sp: Dictionary) -> int:
 		"hour": return 3600
 	return 6
 
-## Why casting `sp` now would spoil the rest in progress ("" if it's fine, or no rest is on).
-func restcast_block(sp: Dictionary) -> String:
+## How long casting action `a` (spell `sp`) takes, in seconds: a ritual adds 10 minutes, the quick ritual doesn't.
+static func action_cast_seconds(a: Dictionary, sp: Dictionary) -> int:
+	return cast_seconds(sp) + (RITUAL_EXTRA if int(a.get("ritual", 0)) == 1 else 0)
+
+## Why `c` casting `sp` now (taking `secs`, default its casting time) would spoil the rest in progress
+## ("" if it's fine, no rest is on, or `c` isn't one of the resters).
+func restcast_block(c: Dictionary, sp: Dictionary, secs := -1) -> String:
 	var r := resting()
-	if r.is_empty() or s.in_combat:
+	if r.is_empty() or s.in_combat or not c.get("id", "") in r.get("who", []):
 		return ""
-	if int(r.get("cast_s", 0)) + cast_seconds(sp) >= REST_CAST_CAP:
-		return "An hour of casting would interrupt the rest"
+	if secs < 0:
+		secs = cast_seconds(sp)
+	if rest_spent(c.id) + secs >= REST_CAST_CAP:
+		return "Only %s of the rest left: an hour of activity would interrupt it" % fmt_mmss(rest_time_left(c.id))
 	return ""
 
 func short_rest() -> void:
@@ -7063,7 +7221,7 @@ func begin_short_rest() -> void:
 		if alive(c):
 			who.append(c.id)
 	s.clock = int(s.get("clock", 0)) + 600  # an hour
-	s.resting = {"kind": "short", "cast_s": 0, "who": who}
+	s.resting = {"kind": "short", "cast_s": 0, "who": who, "spent": {}, "tasks": []}
 	log_line("[color=#8fd0ff]The party settles down for a short rest.[/color]")
 
 func _finish_short_rest(who: Array) -> void:
@@ -7225,7 +7383,7 @@ func begin_long_rest() -> void:
 		c.ward = 0
 	s.zones = []
 	s.clock = int(s.get("clock", 0)) + 4800  # eight hours
-	s.resting = {"kind": "long", "cast_s": 0, "who": who}
+	s.resting = {"kind": "long", "cast_s": 0, "who": who, "spent": {}, "tasks": []}
 	log_line("[color=#8fd0ff]The party settles in for a long rest.[/color]")
 
 func _finish_long_rest(who: Array) -> void:

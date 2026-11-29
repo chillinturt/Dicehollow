@@ -668,6 +668,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("arcane_jolt"): add_res.call("arcane_jolt", "Arcane Jolt", maxi(1, mods.int), "long")
 	if feats_set.has("momentary_stasis"): add_res.call("momentary_stasis", "Momentary Stasis", maxi(1, mods.int), "long")
 	if feats_set.has("chronal_shift"): add_res.call("chronal_shift", "Chronal Shift", 2, "long")
+	if feats_set.has("awakened_spellbook"): add_res.call("awakened_ritual", "Quick Ritual (Awakened Spellbook)", 1, "long")
 	if feats_set.has("bladesong"): add_res.call("bladesong", "Bladesong", pb, "long")
 	if feats_set.has("fighting_spirit"): add_res.call("fighting_spirit", "Fighting Spirit", 3, "long")
 	if feats_set.has("hexblades_curse"): add_res.call("hexblades_curse", "Hexblade's Curse", 1, "short")

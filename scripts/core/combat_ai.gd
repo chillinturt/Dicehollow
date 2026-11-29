@@ -268,6 +268,9 @@ func _evaluate(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 		"msave":
 			return _eval_area(c, a, reach, a.m.get("damage", []), int(a.m.get("dc", 10)), a.m.get("save", "dex"), a.m.get("half_on_save", true), a.m.get("condition", ""))
 		"spell":
+			# Rituals are for players: the AI casts with slots (the quick ritual is kept for them too).
+			if int(a.get("ritual", 0)) > 0:
+				return {}
 			return _eval_spell(c, a, reach)
 		"feature":
 			return _eval_feature(c, a, reach)

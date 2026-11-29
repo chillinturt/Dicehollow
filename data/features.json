@@ -204,7 +204,7 @@
  {"id":"fey_presence","name":"Fey Presence","desc":"Action: creatures within 10 ft make a WIS save or are frightened until the end of your next turn. Once per short rest.","auto":true},
 
  {"id":"arcane_recovery","name":"Arcane Recovery","desc":"Recover spell slots on a short rest once per day.","auto":true},
- {"id":"ritual_casting","name":"Ritual Casting","desc":"Cast ritual spells from your spellbook without preparing them."},
+ {"id":"ritual_casting","name":"Ritual Casting","desc":"Cast ritual spells from your spellbook without preparing them: no spell slot, 10 minutes longer (the \"(ritual)\" actions, outside fights).","auto":true},
  {"id":"sculpt_spells","name":"Sculpt Spells","desc":"Allies are untouched by your evocation spells' areas.","auto":true},
  {"id":"potent_cantrip","name":"Potent Cantrip","desc":"Creatures that save against your cantrips still take half damage.","auto":true},
  {"id":"empowered_evocation","name":"Empowered Evocation","desc":"Add INT to one damage roll of your wizard evocation spells.","auto":true},
@@ -214,7 +214,7 @@
  {"id":"tactical_wit","name":"Tactical Wit","desc":"Add INT to initiative.","auto":true},
  {"id":"arcane_deflection","name":"Arcane Deflection","desc":"Reaction: +2 AC against a hit or +4 to a failed save (automatic).","auto":true},
  {"id":"wizardly_quill","name":"Wizardly Quill","desc":"Summon a magic quill that copies spells quickly."},
- {"id":"awakened_spellbook","name":"Awakened Spellbook","desc":"When casting a wizard spell with a slot, swap its damage type for one from another spell of that level in your book.","auto":true},
+ {"id":"awakened_spellbook","name":"Awakened Spellbook","desc":"When casting a wizard spell with a slot, swap its damage type for one from another spell of that level in your book. Once per long rest, cast a ritual in the spell's normal casting time instead of 10 minutes longer (the \"quick ritual\" actions; usable even in a fight).","auto":true},
  {"id":"manifest_mind","name":"Manifest Mind","desc":"Project your spellbook's mind and cast spells from its space."},
  {"id":"master_scrivener","name":"Master Scrivener","desc":"Create a free upcast scroll after each long rest."},
  {"id":"one_with_the_word","name":"One with the Word","desc":"Burn spells out of your book to cancel damage."},

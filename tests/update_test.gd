@@ -179,6 +179,59 @@ func _ready() -> void:
 	check(not is_instance_valid(m2.update_win), "no window when the check fails")
 	m2.queue_free()
 
+	print("== changelog")
+	var rels := [
+		{"tag_name": "v9.9.9", "published_at": "2030-01-02T03:04:05Z", "body": "## What's new\n\n- **Big** thing\n\n## Download\n\n- zip"},
+		{"tag_name": "v9.9.8", "draft": true, "body": "secret"},
+		{"tag_name": "v" + Session.VERSION, "published_at": "2026-11-29T00:00:00Z", "body": "Older notes."},
+		{"tag_name": "v0.0.1", "body": ""}]
+	var cl := Updater.changelog_bbcode(rels)
+	check(cl.find("v9.9.9") >= 0 and cl.find("v9.9.9") < cl.find("v" + Session.VERSION), "newest release first")
+	check(cl.contains("2030-01-02") and cl.contains("[b]Big[/b]"), "date and notes shown")
+	check(not cl.contains("secret") and not cl.contains("zip"), "drafts and download sections left out")
+	check(cl.contains("(this version)"), "this build's release is marked")
+	check(cl.contains("No notes."), "a release without notes still listed")
+	check(Updater.changelog_bbcode({"message": "rate limited"}) == "" and Updater.changelog_bbcode(null) == "", "junk gives no changelog")
+	var cl_got := {}
+	var cl_up := Updater.new()
+	add_child(cl_up)
+	cl_up.changelog_ready.connect(func(bb): cl_got["bb"] = bb)
+	cl_up.changelog_failed.connect(func(m): cl_got["err"] = m)
+	cl_up.fetch_changelog()
+	var ct := 0.0
+	while cl_got.is_empty() and ct < 20.0:
+		await get_tree().create_timer(0.25).timeout
+		ct += 0.25
+	if cl_got.has("bb"):
+		check(cl_got.bb.contains("v0.11.0"), "live changelog from GitHub lists v0.11.0")
+		check(Updater.cached_changelog() == cl_got.bb, "changelog cached for offline use")
+	else:
+		print("  skip offline or GitHub unavailable: ", cl_got.get("err", "timed out"))
+	cl_got.clear()
+	cl_up.changelog_url = "https://dicehollow-offline.invalid/releases"
+	cl_up.fetch_changelog()
+	ct = 0.0
+	while cl_got.is_empty() and ct < 30.0:
+		await get_tree().create_timer(0.25).timeout
+		ct += 0.25
+	check(cl_got.has("err"), "offline: changelog fetch fails cleanly (%s)" % cl_got.get("err", "still waiting"))
+	cl_up.queue_free()
+	var m3 = load("res://scenes/main_menu.tscn").instantiate()
+	add_child(m3)
+	await get_tree().process_frame
+	var m3_texts := []
+	_collect(m3, m3_texts)
+	check(m3_texts.has("📜 What's new") and m3_texts.has("Version " + Session.VERSION), "title screen has the What's new button by the version")
+	m3._show_changelog()
+	await get_tree().process_frame
+	await get_tree().process_frame
+	check(is_instance_valid(m3.changelog_win), "changelog window opens")
+	check(Rect2(Vector2.ZERO, get_viewport().get_visible_rect().size).encloses(m3.changelog_win.get_global_rect()), "changelog window fits the screen")
+	m3._show_changelog()
+	await get_tree().process_frame
+	check(m3._updater().changelog_ready.get_connections().size() == 1, "reopening doesn't stack handlers")
+	m3.queue_free()
+
 	print("== title-screen prompt")
 	var menu = load("res://scenes/main_menu.tscn").instantiate()
 	add_child(menu)

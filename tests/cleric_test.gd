@@ -106,6 +106,23 @@ func _base() -> void:
 	give_turn(cs[0])
 	eng.execute(cs[0].id, "turn_undead", {"targets": [cs[0].id]})
 	check(cs[1].dead or cs[1].hp <= 0, "an 8th-level cleric destroys a CR 1/4 zombie that fails against Turn Undead")
+	# Guidance: initiative is a Dexterity check, so Guidance cast before the fight adds 1d4 to it and ends.
+	cs = board([[cleric("life", 5), Vector2i(4, 6)], [fighter(), Vector2i(5, 6)]], [["orc", "enemy", Vector2i(20, 6)]], false)
+	var g_ally = cs[1]
+	check(eng.execute(cs[0].id, "sp:guidance", {"targets": [g_ally.id]}), "Guidance can be cast before a fight")
+	check(eng.has_tag(g_ally, "guidance"), "Guidance marks the touched creature")
+	clear_log()
+	eng.start_combat()
+	var gi: int = int(g_ally.init) - int(g_ally.init_bonus) - int(eng.mod_sum(g_ally, "initiative"))
+	check(log_text().contains("Guidance: +"), "Guidance adds its 1d4 to the initiative roll")
+	check(gi >= 2 and gi <= 24, "initiative total includes the d4 (d20 + d4 = %d)" % gi)
+	check(not eng.has_tag(g_ally, "guidance"), "Guidance is spent by the initiative roll")
+	check(cs[0].conc.is_empty(), "the cleric's concentration on Guidance ends once it's used")
+	# Without Guidance nothing is added.
+	eng.end_combat()
+	clear_log()
+	eng.start_combat()
+	check(not log_text().contains("Guidance: +"), "no Guidance bonus without the spell")
 
 # ------------------------------------------------------------------ Life
 

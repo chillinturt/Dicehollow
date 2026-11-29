@@ -20,6 +20,11 @@ const API := "https://api.github.com/repos/" + REPO + "/releases/latest"
 const PAGE := "https://github.com/" + REPO + "/releases/latest"
 const SETTINGS := "user://settings.cfg"
 const DOWNLOAD := "user://update_download.zip"
+const RELEASES_API := "https://api.github.com/repos/" + REPO + "/releases?per_page=50"
+const CHANGELOG_CACHE := "user://changelog.json"
+
+signal changelog_ready(bbcode: String)
+signal changelog_failed(msg: String)
 
 ## Only ask once per run (coming back to the title screen doesn't ask again).
 static var checked := false
@@ -31,6 +36,8 @@ var _want_bytes := 0
 var target_exe := ""
 ## Where to ask for the latest release (tests point this somewhere unreachable).
 var api_url := API
+## Where to fetch the release list for the changelog (tests point this somewhere unreachable).
+var changelog_url := RELEASES_API
 
 # ---------------------------------------------------------------- settings
 
@@ -136,6 +143,33 @@ static func notes_bbcode(body: String) -> String:
 		lines.append(l)
 	return "\n".join(lines).strip_edges()
 
+## The changelog (BBCode) built from GitHub's release list JSON: newest first, drafts and
+## pre-releases left out, each release's version (and date) as a heading over its "What's new" notes.
+## The release this build is gets a "(this version)" tag. "" if the JSON isn't a release list.
+static func changelog_bbcode(rels) -> String:
+	if not (rels is Array):
+		return ""
+	var parts: Array = []
+	for rel in rels:
+		var info := release_info(rel)
+		if info.is_empty():
+			continue
+		var head := "[font_size=19][color=#%s]%s[/color][/font_size]" % [UIKit.GOLD.to_html(false), info.tag]
+		var date := str(rel.get("published_at", "")).substr(0, 10)
+		if date != "":
+			head += "  [color=#%s]%s[/color]" % [UIKit.MUTED.to_html(false), date]
+		if compare_versions(info.version, Session.VERSION) == 0:
+			head += "  [color=#%s](this version)[/color]" % UIKit.GOOD.to_html(false)
+		var notes: String = info.notes if str(info.notes) != "" else "[i]No notes.[/i]"
+		parts.append(head + "\n" + notes)
+	return "\n\n".join(parts)
+
+## The last changelog fetched (shown straight away, and when offline). "" if never fetched.
+static func cached_changelog() -> String:
+	if not FileAccess.file_exists(CHANGELOG_CACHE):
+		return ""
+	return changelog_bbcode(JSON.parse_string(FileAccess.get_file_as_string(CHANGELOG_CACHE)))
+
 ## Unpack the executable from a release zip and swap it in for exe_path. Returns "" or an error.
 static func install_zip(zip_path: String, exe_path: String) -> String:
 	var zip := ZIPReader.new()
@@ -234,6 +268,31 @@ static func release_info(rel) -> Dictionary:
 			info.asset_url = str(a.get("browser_download_url", ""))
 			info.asset_size = int(a.get("size", 0))
 	return info
+
+## Fetch every release's notes (its own request, so it can run alongside an update check).
+## Emits changelog_ready with BBCode (and caches the JSON) or changelog_failed.
+func fetch_changelog() -> void:
+	var http := HTTPRequest.new()
+	http.timeout = 15.0
+	add_child(http)
+	http.request_completed.connect(func(result: int, code: int, _h: PackedStringArray, body: PackedByteArray):
+		http.queue_free()
+		if result != HTTPRequest.RESULT_SUCCESS or code != 200:
+			changelog_failed.emit("Couldn't reach GitHub (%s)." % (("HTTP %d" % code) if result == HTTPRequest.RESULT_SUCCESS else "no connection"))
+			return
+		var text := body.get_string_from_utf8()
+		var bb := changelog_bbcode(JSON.parse_string(text))
+		if bb == "":
+			changelog_failed.emit("GitHub sent an unexpected answer.")
+			return
+		var f := FileAccess.open(CHANGELOG_CACHE, FileAccess.WRITE)
+		if f != null:
+			f.store_string(text)
+			f.close()
+		changelog_ready.emit(bb), CONNECT_ONE_SHOT)
+	if http.request(changelog_url, ["Accept: application/vnd.github+json", "User-Agent: Dicehollow-updater"]) != OK:
+		http.queue_free()
+		changelog_failed.emit.call_deferred("Couldn't reach GitHub.")
 
 func install(info: Dictionary) -> void:
 	if _busy:

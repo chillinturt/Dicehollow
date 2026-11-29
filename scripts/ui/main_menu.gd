@@ -43,7 +43,14 @@ func _ready() -> void:
 	if Session.last_end_reason != "":
 		status_lbl.text = Session.last_end_reason
 		Session.last_end_reason = ""
-	left.add_child(UIKit.lbl("Version " + Session.VERSION, 12, UIKit.MUTED))
+	var ver_row := UIKit.hbox(10)
+	ver_row.add_child(UIKit.lbl("Version " + Session.VERSION, 12, UIKit.MUTED))
+	var log_btn := UIKit.btn("📜 What's new", _show_changelog, "Changelog: the notes from every Dicehollow release on GitHub")
+	log_btn.flat = true
+	log_btn.add_theme_font_size_override("font_size", 12)
+	log_btn.add_theme_color_override("font_color", UIKit.GOLD)
+	ver_row.add_child(log_btn)
+	left.add_child(ver_row)
 	# Right column: context panel.
 	right = UIKit.vbox(10)
 	UIKit.expand(right, true, true)
@@ -150,6 +157,42 @@ func _offer_update(info: Dictionary, forced := false) -> void:
 	row.add_child(go)
 	row.add_child(later)
 	row.add_child(skip)
+
+var changelog_win: DialogPanel
+
+## The changelog window: the last fetched notes straight away, then GitHub's current list.
+func _show_changelog() -> void:
+	if is_instance_valid(changelog_win):
+		changelog_win.queue_free()
+	changelog_win = DialogPanel.new("What's new in Dicehollow", Vector2(720, 640))
+	add_child(changelog_win)
+	var b := changelog_win.body
+	var msg := DialogPanel.wrap_lbl("Fetching release notes from GitHub…", 13)
+	b.add_child(msg)
+	var notes := UIKit.rich(Updater.cached_changelog(), false)
+	UIKit.expand(notes, true, true)
+	b.add_child(notes)
+	var row := UIKit.hbox(10)
+	b.add_child(row)
+	var page := UIKit.btn("Open releases page", func(): OS.shell_open("https://github.com/" + Updater.REPO + "/releases"),
+		"Opens the GitHub releases page in your browser")
+	UIKit.expand(page)
+	row.add_child(page)
+	row.add_child(UIKit.btn("Close", changelog_win.close))
+	var win := changelog_win
+	var up := _updater()
+	for sig in [up.changelog_ready, up.changelog_failed]:   # drop handlers from an earlier window
+		for c in sig.get_connections():
+			sig.disconnect(c.callable)
+	up.changelog_ready.connect(func(bb):
+		if is_instance_valid(win):
+			msg.visible = false
+			notes.text = bb, CONNECT_ONE_SHOT)
+	up.changelog_failed.connect(func(e):
+		if is_instance_valid(win):
+			msg.text = e + (" Showing the notes from last time." if notes.text != "" else " Try again later, or open the releases page.")
+			msg.add_theme_color_override("font_color", UIKit.BAD), CONNECT_ONE_SHOT)
+	up.fetch_changelog()
 
 func _spacer(h: int) -> Control:
 	var c = Control.new()

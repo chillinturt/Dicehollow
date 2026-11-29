@@ -42,6 +42,10 @@ func _menu() -> void:
 	for f in ["_show_host", "_show_join", "_show_solo"]:
 		m.call(f)
 		await audit(m, "menu/" + f.trim_prefix("_show_"))
+	m._show_changelog()
+	await _frames()
+	await audit(m, "menu/changelog")
+	m.changelog_win.close()
 	m.queue_free()
 	await _frames(1)
 
@@ -115,6 +119,14 @@ func _battle() -> void:
 	b.places_win.set_minimized(false)
 	await audit(b.ui, "battle/places-restored", b)
 	b.places_win.close()
+	await _frames(1)
+	# The 🌙 Restcasting window during a long rest that waits for the DM.
+	Session.request({"type": "dm_long_rest", "window": true})
+	b._refresh_ui()
+	b._open_restcast()
+	await audit(b.ui, "battle/restcasting", b)
+	b.rest_win.close()
+	Session.request({"type": "dm_finish_rest"})
 	await _frames(1)
 	# The DM toolbox keeps to its column on every tab (a wide row would push it over the map).
 	for t in b.dm_tabs.get_tab_count():

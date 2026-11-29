@@ -643,6 +643,13 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			_give(peer, c, engine.C(str(req.get("to", ""))), req)
 		"stash":
 			_stash(peer, c, req)
+		"rest_task":
+			# Restcasting window: book time on a downtime task against the character's hour (59:59 at most).
+			if can_control(peer, c):
+				var why: String = engine.rest_task(c.id, int(req.get("minutes", 0)) * 60 + int(req.get("seconds", 0)), str(req.get("what", "")))
+				if why != "":
+					_tell(peer, why)
+					return
 		"craft":
 			_craft(peer, c, req)
 		"set_auto_fix":
@@ -832,7 +839,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 						engine.begin_long_rest()
 					else:
 						engine.begin_short_rest()
-					engine.log_line("[color=#c8a0ff]🌙 Before the rest ends, casters may cast spells (restcasting): the slots come back when it ends, and spells cast now last from now. Less than an hour of casting in all, or the rest is spoiled. The DM finishes the rest.[/color]")
+					engine.log_line("[color=#c8a0ff]🌙 Before the rest ends, casters may cast spells (restcasting): the slots come back when it ends, and spells cast now last from now. Each resting character has 59:59 for casting (rituals take 10 minutes longer), downtime tasks and fighting: a full hour spoils the rest. Open the 🌙 Restcasting window. The DM finishes the rest.[/color]")
 				elif is_long:
 					engine.long_rest()
 				else:
@@ -1843,7 +1850,7 @@ const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remov
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
 	"dm_background", "dm_bg_layer"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
-	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "dm_place_character", "dm_owner", "dm_init"]
+	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "dm_place_character", "dm_owner", "dm_init"]
 
 func is_backstage() -> bool:
 	return not _edit.is_empty()
