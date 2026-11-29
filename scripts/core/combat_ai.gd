@@ -218,7 +218,7 @@ func _best_plan(c: Dictionary, costs: Array) -> Dictionary:
 	for a in actions:
 		# Items from the pack (potions, scrolls, wand charges) are the player's to spend, not the AI's.
 		# (Magic or silvered ammunition too: its own attack buttons carry "ammo_uid".)
-		if not a.enabled or not a.cost in costs or a.kind in ["toggle", "basic", "mspecial"] or str(a.id).begins_with("inv:") or a.has("ammo_uid"):
+		if not a.enabled or not a.cost in costs or a.kind in ["toggle", "mspecial"] or (a.kind == "basic" and a.id != "stabilize") or str(a.id).begins_with("inv:") or a.has("ammo_uid"):
 			continue
 		if not use_resources and _costs_resources(a):
 			continue
@@ -271,6 +271,14 @@ func _evaluate(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 			return _eval_spell(c, a, reach)
 		"feature":
 			return _eval_feature(c, a, reach)
+		"basic":
+			if a.id == "stabilize":
+				# First aid on a dying ally (a DC 10 Medicine check) when nothing better is on offer.
+				for o in eng.allies_of(c, false):
+					if eng.dying(o):
+						var pos = _candidate_cells(c, o, 5, reach, false)
+						if not pos.is_empty():
+							return {"aid": a.id, "value": 9.0, "targets": [o.id], "cell": pos.cell}
 		"mprotector":
 			var n = 0
 			for o in eng.allies_of(c):

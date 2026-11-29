@@ -270,7 +270,35 @@ func _engine() -> void:
 	hero.turn = eng.new_turn(hero)
 	eng.execute(hero.id, "inv:kit:" + uid_of(hero, "healers_kit"), {"targets": [ally.id]})
 	check(ally.death.stable and int(Inventory.find(hero, uid_of(hero, "healers_kit")).charges) == 9, "a healer's kit stabilizes (9 uses left)")
+	# Stabilize without a kit or spell (PHB p.197): an action and a DC 10 Wisdom (Medicine) check.
+	ally.death = {"s": 1, "f": 2, "stable": false, "dead": false}
+	check(not eng.find_action(hero, "stabilize").is_empty(), "Stabilize is offered while an ally is dying")
+	var saved_skills = hero.get("skills", {}).duplicate()
+	hero.skills = saved_skills.duplicate()
+	var was_fighting: bool = st.in_combat
+	st.in_combat = true
+	var was_order: Array = st.order.duplicate()
+	var was_turn = st.turn
+	st.order = [hero.id, ally.id, gob.id]
+	st.turn = 0
+	hero.skills["medicine"] = 20
+	hero.turn = eng.new_turn(hero)
+	eng.execute(hero.id, "stabilize", {"targets": [ally.id]})
+	check(ally.death.stable and ally.death.s == 0 and ally.death.f == 0 and int(hero.turn.action) == 0, "Stabilize: a passed Medicine check makes a dying ally stable (an action, tallies reset)")
+	check(eng.find_action(hero, "stabilize").is_empty(), "Stabilize is not offered once nobody is dying")
+	ally.death = {"s": 0, "f": 0, "stable": false, "dead": false}
+	hero.skills["medicine"] = -20
+	hero.turn = eng.new_turn(hero)
+	eng.execute(hero.id, "stabilize", {"targets": [ally.id]})
+	check(not ally.death.stable and int(hero.turn.action) == 0, "Stabilize: a failed Medicine check spends the action and the ally keeps dying")
 	ally.hp = ally.max_hp
+	hero.turn = eng.new_turn(hero)
+	eng.execute(hero.id, "stabilize", {"targets": [ally.id]})
+	check(int(hero.turn.action) > 0, "Stabilize on a conscious ally doesn't spend the action")
+	hero.skills = saved_skills
+	st.in_combat = was_fighting
+	st.order = was_order
+	st.turn = was_turn
 	ally.death = {"s": 0, "f": 0, "stable": false, "dead": false}
 	# Light: a lantern burns oil and lets its bearer see in the dark.
 	st.fog = {"mode": "soft", "range": 30}
@@ -1205,7 +1233,7 @@ func _labels(n: Node, out: Array) -> Array:
 
 func _polish() -> void:
 	print("== polish")
-	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.10.0", "the version is 0.10.0 (clients must match the host)")
+	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.11.0", "the version is 0.11.0 (clients must match the host)")
 	var ch := premade("Grukka")
 	Inventory.add(ch, "cloak_of_protection", 1)
 	Inventory.add(ch, "gem_50", 2)

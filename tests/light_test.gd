@@ -197,6 +197,11 @@ func _ready() -> void:
 	check(cast(guard, "darkvision", {"targets": [guard.id], "slot": 2}), "Darkvision cast on the guard")
 	check(Lighting.sense_ft(guard, "darkvision") == 60 and eng.can_see(guard, gob), "after: darkvision 60 ft sees the goblin")
 	check(Fog.special_sight_ft(guard) == 60, "and the fog of war knows it")
+	var wd := int(eng.s.w)
+	var vgrid := Lighting.view_grid(eng, [guard])
+	check(Lighting.grid(eng)[5 * wd + 8] == Lighting.DARK and vgrid[5 * wd + 8] == Lighting.DIM, "the map is shaded as the guard sees it: darkness within darkvision shows as dim")
+	check(vgrid[5 * wd + 15] == Lighting.DARK, "beyond its darkvision the map stays dark")
+	check(Lighting.view_grid(eng, [])[5 * wd + 8] == Lighting.DARK, "with no viewers the shading is the true light")
 
 	print("== Sunlight Sensitivity")
 	r = board([["kobold", "enemy", Vector2i(2, 5)], ["guard", "party", Vector2i(3, 5)]], "daylight")

@@ -1419,7 +1419,14 @@ func _sync_tokens(events: Array) -> void:
 func _update_fog() -> void:
 	var eng: CombatEngine = Session.vengine
 	# Light and darkness, shaded on the map (see Lighting).
-	map_view.light = PackedByteArray() if Lighting.all_bright(eng) else Lighting.grid(eng)
+	# Players see it through their characters' eyes (darkvision lifts the shade); the DM sees the true light,
+	# or the party's view when previewing the fog.
+	if Lighting.all_bright(eng):
+		map_view.light = PackedByteArray()
+	elif Session.is_dm() and not fog_preview:
+		map_view.light = Lighting.grid(eng)
+	else:
+		map_view.light = Lighting.view_grid(eng, Fog.sources(eng, 0 if Session.is_dm() else Session.my_peer()))
 	if Session.is_dm():
 		var party: Dictionary = Fog.view_for(eng, 0)
 		fog_view = party if fog_preview else {}

@@ -32,15 +32,15 @@ func _ready() -> void:
 	left.add_child(UIKit.header("Characters"))
 	list_box = ItemList.new()
 	UIKit.expand(list_box, true, true)
-	list_box.item_selected.connect(_on_pick)
+	list_box.item_selected.connect(func(i): _guard_unsaved(func(): _on_pick(i)))
 	left.add_child(list_box)
 	var row1 = UIKit.hbox()
-	row1.add_child(UIKit.expand(UIKit.btn("New", _new_char)))
+	row1.add_child(UIKit.expand(UIKit.btn("New", func(): _guard_unsaved(_new_char))))
 	row1.add_child(UIKit.expand(UIKit.btn("Duplicate", _dup_char)))
 	row1.add_child(UIKit.expand(UIKit.btn("Delete", _delete_char)))
 	left.add_child(row1)
 	left.add_child(UIKit.btn("Add premade characters", _add_premades, "Adds the sample party, including builds based on your Scribe Artificer and Chronurgist sheets."))
-	left.add_child(UIKit.btn("← Back to menu", func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn")))
+	left.add_child(UIKit.btn("← Back to menu", func(): _guard_unsaved(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))))
 	# Right: editor.
 	var right = UIKit.vbox(8)
 	UIKit.expand(right, true, true)
@@ -104,6 +104,7 @@ func _reload_list(select_id := "") -> void:
 func _on_pick(idx: int) -> void:
 	ch = chars[idx].duplicate(true)
 	_ensure_fields()
+	dirty = false
 	_rebuild()
 
 func _new_char() -> void:
@@ -112,6 +113,7 @@ func _new_char() -> void:
 	ch.score_method = "standard"
 	_apply_class_defaults(ch.classes[0].id)
 	list_box.deselect_all()
+	dirty = false
 	_rebuild()
 
 func _dup_char() -> void:
@@ -150,6 +152,7 @@ func _save() -> void:
 	_backup_before_save()
 	CharacterStore.save_character(ch)
 	_reload_list(ch.id)
+	dirty = false
 	title_lbl.text = "%s — saved ✓" % ch.name
 
 ## Keep the saved version in the history before overwriting it with builder edits. Edits saved within
@@ -193,6 +196,7 @@ func _open_level_up() -> LevelUpWizard:
 		ch = nxt
 		CharacterStore.save_character(ch)
 		_reload_list(ch.id)
+		dirty = false
 		_rebuild()
 		title_lbl.text = "%s — now level %d ✓ (backup in History)" % [ch.name, Rules.total_level(ch)])
 	add_child(w)
@@ -213,6 +217,7 @@ func _restore(index: int) -> void:
 		_ensure_fields()
 		CharacterStore.save_character(ch)
 		_reload_list(ch.id)
+		dirty = false
 		_rebuild()
 		title_lbl.text = "%s — restored ✓" % ch.name
 		dlg.queue_free())
@@ -232,7 +237,7 @@ func _ensure_fields() -> void:
 func _rebuild() -> void:
 	var cur = tabs.current_tab
 	UIKit.clear(tabs)
-	title_lbl.text = str(ch.get("name", ""))
+	title_lbl.text = str(ch.get("name", "")) + (UNSAVED if dirty else "")
 	_tab_basics()
 	_tab_classes()
 	_tab_abilities()
@@ -261,9 +266,49 @@ func _row(parent: Control, label: String, ctrl: Control, w := 170) -> Control:
 	parent.add_child(h)
 	return ctrl
 
-func _changed(rebuild := false) -> void:
+## Shown after the name while the sheet has edits that aren't saved yet.
+const UNSAVED := "  • unsaved changes"
+
+func _mark_unsaved() -> void:
 	dirty = true
-	title_lbl.text = "%s *" % ch.get("name", "")
+	title_lbl.text = str(ch.get("name", "")) + UNSAVED
+
+## Run `then` (switch character, new character, leave) once unsaved edits are saved or discarded.
+func _guard_unsaved(then: Callable) -> void:
+	if not dirty:
+		then.call()
+		return
+	var keep_id := str(ch.get("id", ""))
+	var dlg = ConfirmationDialog.new()
+	dlg.title = "Unsaved changes"
+	dlg.dialog_text = "%s has changes that haven't been saved.\nSave them before you go?" % ch.get("name", "This character")
+	dlg.ok_button_text = "Save"
+	dlg.cancel_button_text = "Stay here"
+	dlg.add_button("Discard changes", true, "discard")
+	var reselect := func():
+		list_box.deselect_all()
+		for i in chars.size():
+			if keep_id != "" and str(chars[i].get("id", "")) == keep_id:
+				list_box.select(i)
+	dlg.confirmed.connect(func():
+		dlg.queue_free()
+		_save()
+		if not dirty:
+			then.call()
+		else:
+			reselect.call())  # save refused (e.g. skills not finished): stay and show why
+	dlg.custom_action.connect(func(_a):
+		dlg.queue_free()
+		dirty = false
+		then.call())
+	dlg.canceled.connect(func():
+		dlg.queue_free()
+		reselect.call())
+	add_child(dlg)
+	dlg.popup_centered()
+
+func _changed(rebuild := false) -> void:
+	_mark_unsaved()
 	if rebuild:
 		_rebuild()
 	else:
@@ -313,7 +358,7 @@ func _tab_basics() -> void:
 	var form = UIKit.vbox(8)
 	UIKit.expand(form)
 	top.add_child(form)
-	_row(form, "Character name", UIKit.line(str(ch.name), "Name", func(t): ch.name = t; title_lbl.text = t + " *"; _refresh_sheet()))
+	_row(form, "Character name", UIKit.line(str(ch.name), "Name", func(t): ch.name = t; _mark_unsaved(); _refresh_sheet()))
 	_row(form, "Player", UIKit.line(str(ch.get("player", "")), "Player name", func(t): ch.player = t))
 	var races: Array = []
 	for r in Data.races.values():
@@ -1019,7 +1064,7 @@ func _wl(text: String, fsize := 14, color := UIKit.INK) -> Label:
 func _tab_plan() -> void:
 	var v = _page("Level Plan")
 	var plan := LevelPlanView.new(ch, true)
-	plan.changed.connect(func(_p): dirty = true; title_lbl.text = "%s *" % ch.get("name", ""))
+	plan.changed.connect(func(_p): _mark_unsaved())
 	v.add_child(plan)
 
 func _tab_history() -> void:

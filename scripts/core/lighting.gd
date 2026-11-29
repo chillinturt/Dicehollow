@@ -209,6 +209,47 @@ static func beam_cells(eng: EngineBase, c: Dictionary, toward: Vector2i) -> Arra
 static func grid(eng: EngineBase) -> PackedByteArray:
 	return maps(eng).grid
 
+## The light grid as `viewers` perceive it, for shading the map on their screen: within darkvision darkness
+## counts as dim and dim as bright (not magical darkness); blindsight, truesight and Devil's Sight (120 ft)
+## see everything in range as bright, as seen_level does. Blinded or downed creatures add nothing.
+static func view_grid(eng: EngineBase, viewers: Array) -> PackedByteArray:
+	var base: PackedByteArray = grid(eng)
+	var out := base.duplicate()
+	var magic: PackedByteArray = maps(eng).magic
+	var w: int = int(eng.s.w)
+	var h: int = int(eng.s.h)
+	for o in viewers:
+		if not o.has("pos") or not Fog.can_look(eng, o) or eng.has_cond(o, "blinded"):
+			continue
+		var dv := sense_ft(o, "darkvision") / 5
+		var clear := maxi(sense_ft(o, "blindsight"), sense_ft(o, "truesight")) / 5   # bright, even magic dark
+		var ds := 24 if _devils_sight(o) else 0
+		var reach := maxi(dv, maxi(clear, ds))
+		if reach <= 0:
+			continue
+		var cells: Array = eng.occupied_cells(o)
+		var lo: Vector2i = cells[0]
+		var hi: Vector2i = cells[0]
+		for q in cells:
+			lo = Vector2i(mini(lo.x, q.x), mini(lo.y, q.y))
+			hi = Vector2i(maxi(hi.x, q.x), maxi(hi.y, q.y))
+		for y in range(maxi(0, lo.y - reach), mini(h, hi.y + reach + 1)):
+			var dy: int = maxi(0, maxi(lo.y - y, y - hi.y))
+			for x in range(maxi(0, lo.x - reach), mini(w, hi.x + reach + 1)):
+				var d: int = maxi(dy, maxi(0, maxi(lo.x - x, x - hi.x)))   # grid distance in squares
+				var i := y * w + x
+				if out[i] == BRIGHT:
+					continue
+				var lv: int = base[i]
+				if d <= clear or d <= ds:
+					lv = BRIGHT
+				elif magic[i] == 1:
+					continue
+				elif d <= dv:
+					lv = mini(BRIGHT, lv + 1)
+				out[i] = maxi(out[i], lv)
+	return out
+
 ## The light level on cell p.
 static func level_at(eng: EngineBase, p: Vector2i) -> int:
 	if not eng.in_bounds(p):

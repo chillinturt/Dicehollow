@@ -521,6 +521,43 @@ func _recharge_need(c: Dictionary, name: String) -> int:
 			return maxi(2, int(a.get("recharge", 5)))
 	return 5
 
+## A creature at 0 hit points still making death saves (not yet stable or dead).
+func dying(o: Dictionary) -> bool:
+	return alive(o) and o.get("kind", "") == "pc" and int(o.get("hp", 1)) <= 0 and not o.death.get("stable", false) \
+		and not o.death.get("dead", false) and not beyond_death(o)
+
+## Make `t` stable (PHB p.197): it stops rolling death saves, and both tallies reset to zero.
+func make_stable(t: Dictionary) -> void:
+	t.death.stable = true
+	t.death.s = 0
+	t.death.f = 0
+
+## The Stabilize action: a DC 10 Wisdom (Medicine) check on a dying creature within 5 ft (PHB p.197).
+## Poison, fear and exhaustion give disadvantage; Reliable Talent applies. Returns whether it worked.
+func stabilize_check(c: Dictionary, t: Dictionary) -> bool:
+	if t.is_empty() or not dying(t):
+		log_line("[color=#888]Only a dying creature (0 hit points, not yet stable) can be stabilized.[/color]")
+		return false
+	if dist(c, t) > 5:
+		log_line("[color=#888]%s must be within 5 ft of %s to give first aid.[/color]" % [nm(c), nm(t)])
+		return false
+	var adv: int = 0
+	if exhaustion(c) >= 1 or has_cond(c, "poisoned") or has_cond(c, "frightened"):
+		adv = -1
+	var r: Dictionary = Dice.roll_d20(adv, c.tags.has("halfling_lucky"))
+	_reliable(c, "medicine", r)
+	var b: int = skill_bonus(c, "medicine")
+	var tot: int = int(r.roll) + b
+	var ok: bool = tot >= 10
+	dice_event(c.id, "Medicine (stabilize)", d20_faces(r), b, tot, "SUCCESS" if ok else "FAIL", t.id)
+	if ok:
+		make_stable(t)
+		log_line("%s gives %s first aid (Medicine %d vs DC 10): [color=#9fe39f]%s is stable.[/color]" % [nm(c), nm(t), tot, nm(t)])
+		float_text(t.id, "Stable", "#9fe39f")
+	else:
+		log_line("%s tries to stabilize %s (Medicine %d vs DC 10) but fails." % [nm(c), nm(t), tot])
+	return ok
+
 func _death_save(c: Dictionary) -> void:
 	if c.death.stable:
 		log_line("%s is unconscious but stable." % nm(c))
@@ -551,7 +588,7 @@ func _death_save(c: Dictionary) -> void:
 	if c.death.f >= 3:
 		_kill(c, "failed death saves")
 	elif c.death.s >= 3:
-		c.death.stable = true
+		make_stable(c)
 		log_line("%s is now stable." % nm(c))
 	# Defy Death (Undying 6th): a successful death save restores 1d8 + CON hit points (once per long rest).
 	if r >= 10 and not c.death.dead and res_left(c, "defy_death") > 0:
@@ -1818,6 +1855,12 @@ func get_actions(c: Dictionary) -> Array:
 	out.append(_act("dodge", "Dodge", "basic", "action", "self", 0, "Attacks against you have disadvantage and you have advantage on DEX saves until your next turn.", {"cat": "basic"}))
 	out.append(_act("help", "Help", "basic", "action", "enemy", 5, "Distract an adjacent enemy: the next ally attack against it has advantage.", {"cat": "basic"}))
 	out.append(_act("hide", "Hide", "basic", lim, "self", 0, "Make a Stealth check against enemies' passive Perception to become hidden.", {"cat": "basic"}))
+	# Stabilize (PHB p.197): an action and a DC 10 Wisdom (Medicine) check on a dying creature within reach.
+	# Listed only while someone is dying, so the bar isn't cluttered the rest of the time.
+	if all_combatants().any(func(o): return dying(o) and o.id != c.id):
+		out.append(_act("stabilize", "Stabilize", "basic", "action", "ally", 5,
+			"First aid on a dying creature within 5 ft: a DC 10 Wisdom (Medicine) check (%s). On a success it is stable and stops making death saves. No healing spell or kit needed." % Rules.fmt_mod(skill_bonus(c, "medicine")),
+			{"cat": "basic"}))
 	if has_cond(c, "prone"):
 		var st = _act("stand", "Stand Up", "basic", "free", "self", 0, "Spend half your speed (%d ft) to stand up from prone." % stand_cost(c), {"cat": "basic"})
 		if s.in_combat and not can_stand(c):
@@ -2881,6 +2924,9 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array) -> void:
 		if why != "":
 			log_line("[color=#888]%s can't %s: %s[/color]" % [nm(c), base, why])
 			return
+	if base == "stabilize" and (targets.is_empty() or not dying(targets[0]) or dist(c, targets[0]) > 5):
+		stabilize_check(c, targets[0] if not targets.is_empty() else {})
+		return
 	pay(c, a.cost)
 	match base:
 		"grapple", "shove":
@@ -2958,6 +3004,8 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array) -> void:
 		"dodge":
 			add_effect(c, {"name": "Dodging", "tag": "dodge", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
 			log_line("%s takes the Dodge action." % nm(c))
+		"stabilize":
+			stabilize_check(c, targets[0] if not targets.is_empty() else {})
 		"help":
 			if not targets.is_empty():
 				add_effect(targets[0], {"name": "Distracted", "tag": "helped", "src": "*", "for_team": c.team, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
@@ -5407,7 +5455,7 @@ func _sp_revivify(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array
 func _sp_spare_the_dying(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
 	for t in targets:
 		if t.hp <= 0 and not t.death.dead:
-			t.death.stable = true
+			make_stable(t)
 			log_line("  %s is stabilized." % nm(t))
 	return true
 
