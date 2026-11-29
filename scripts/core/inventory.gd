@@ -485,7 +485,11 @@ static func encumbrance_of(s: Dictionary, c: Dictionary) -> Dictionary:
 	if c.get("kind", "") != "pc" or not c.has("load_lb"):
 		return {"level": 0, "speed": 0, "dis": false}
 	var st: int = int(c.get("scores", {}).get("str", 10))
-	var enc := encumbrance(float(c.load_lb), st, size_mult(str(c.get("size", "medium")), c.get("tags", {})), str(s.get("encumbrance", "")) == "variant")
+	var mult: float = size_mult(str(c.get("size", "medium")), c.get("tags", {}))
+	# Peerless Athlete (Oath of Glory): carrying capacity and the weight it can push, drag or lift are doubled.
+	if c.get("effects", []).any(func(e): return str(e.get("tag", "")) == "peerless_athlete"):
+		mult *= 2.0
+	var enc := encumbrance(float(c.load_lb), st, mult, str(s.get("encumbrance", "")) == "variant")
 	# Boots of Striding and Springing: speed isn't reduced by encumbrance.
 	if c.get("tags", {}).has("striding"):
 		enc.speed = 0

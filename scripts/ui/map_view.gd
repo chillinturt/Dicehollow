@@ -41,6 +41,8 @@ var show_labels := true
 var fog: Dictionary = {}
 var fog_dm := false
 var light := PackedByteArray()   # light level per cell (Lighting); empty when the whole map is brightly lit
+## The DM's screen: with the background image on top, terrain is outlined faintly so it can be lined up.
+var terrain_hint := false
 
 func _ready() -> void:
 	Session.bg_arrived.connect(func(_k): queue_redraw())
@@ -51,6 +53,20 @@ func set_state(st: Dictionary) -> void:
 
 func cell_rect(p: Vector2i) -> Rect2:
 	return Rect2(Vector2(p) * CELL, Vector2(CELL, CELL))
+
+## Hidden terrain under a background image drawn on top: a light tint and outline per terrain cell (DM only).
+const HINT_COLORS := {EngineBase.WALL: Color(1.0, 0.35, 0.3), EngineBase.DIFFICULT: Color(0.95, 0.8, 0.3),
+	EngineBase.WATER: Color(0.35, 0.7, 1.0), EngineBase.PIT: Color(0.75, 0.45, 1.0)}
+
+func _draw_terrain_hint(cells: PackedByteArray, w: int, h: int) -> void:
+	for y in h:
+		for x in w:
+			var col: Variant = HINT_COLORS.get(int(cells[y * w + x]))
+			if col == null:
+				continue
+			var r := cell_rect(Vector2i(x, y))
+			draw_rect(r, Color(col, 0.14))
+			draw_rect(r.grow(-2), Color(col, 0.45), false, 1.5)
 
 func _draw() -> void:
 	if state.is_empty():
@@ -70,7 +86,16 @@ func _draw() -> void:
 	var props: Array = state.get("props", []) + MapObjects.as_props(state.get("objects", []))
 	var cov: Dictionary = MapDecor.covered(props) if not props.is_empty() else {}
 	var fa := 0.55 if bg_tex else 1.0
-	for y in h:
+	# Image on top: the background already shows the walls, water and so on, so the terrain still sets the
+	# rules but isn't painted (nor are the generator's ground and decor). Placed objects stay visible. The DM
+	# gets a faint outline of the terrain to line it up with the picture.
+	var img_top: bool = bg_tex != null and bool(state.get("bg_top", false))
+	if img_top:
+		props = MapObjects.as_props(state.get("objects", []))
+		cov = MapDecor.covered(props) if not props.is_empty() else {}
+		if terrain_hint:
+			_draw_terrain_hint(cells, w, h)
+	for y in (0 if img_top else h):
 		for x in w:
 			var v = cells[y * w + x]
 			var r = cell_rect(Vector2i(x, y))
@@ -155,6 +180,20 @@ func _draw() -> void:
 		draw_circle(cen2, 9.0, Color(0.75, 0.6, 1.0, 0.25))
 		draw_circle(cen2, 5.0, Color("#8c7fa8"))
 		draw_circle(cen2 + Vector2(-1.5, -1.5), 2.2, Color("#e6dcff"))
+	# Invoke Duplicity: the cleric's illusory duplicates, drawn as faint copies of its token.
+	for cc in state.get("combatants", {}).values():
+		for e in cc.get("effects", []):
+			if str(e.get("tag", "")) != "duplicity":
+				continue
+			for q in e.get("dups", []):
+				if not q is Vector2i or not _shown(q):
+					continue
+				var dr := cell_rect(q)
+				var dcol := Color(str(cc.get("color", "#7a5cff")))
+				dcol.a = 0.35
+				draw_circle(dr.get_center(), CELL * 0.38, dcol)
+				draw_arc(dr.get_center(), CELL * 0.38, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.8), 2)
+				draw_string(ThemeDB.fallback_font, dr.position + Vector2(3, CELL - 5), "Duplicate", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
 	# Rope Tricks: a rope hanging from the shimmer of the entrance overhead.
 	for rp in state.get("ropes", []):
 		if not _shown(rp.pos):

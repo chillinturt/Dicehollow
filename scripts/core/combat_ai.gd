@@ -192,7 +192,7 @@ func _pre_buffs(c: Dictionary) -> void:
 		if not a.enabled or a.cost != "bonus":
 			continue
 		match a.id:
-			"rage", "bladesong", "fighting_spirit", "radiant_soul":
+			"rage", "bladesong", "fighting_spirit", "radiant_soul", "living_legend", "giants_might", "zealous_presence", "astral_arms":
 				if close:
 					eng.execute(c.id, a.id, {})
 					return
@@ -577,7 +577,7 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 			var t = _nearest_enemy(c)
 			if not t.is_empty() and eng.dist(c, t) <= 5 and eng.res_left(c, "ki") >= 2:
 				return {"aid": a.id, "value": 7.0, "targets": [t.id]}
-		"turn_undead", "turn_the_unholy", "turn_the_faithless", "radiance_of_the_dawn", "conquering_presence", "fey_presence":
+		"turn_undead", "turn_the_unholy", "turn_the_faithless", "radiance_of_the_dawn", "conquering_presence", "fey_presence", "orders_demand":
 			var kinds: Dictionary = {"turn_undead": ["undead"], "turn_the_unholy": ["fiend", "undead"], "turn_the_faithless": ["fey", "fiend"]}
 			var n = 0
 			for o in eng.enemies_of(c):
@@ -587,8 +587,10 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 				return {"aid": a.id, "value": 6.0 * n}
 		"preserve_life", "balm_of_peace":
 			var hurt = 0
-			for o in eng.allies_of(c):
-				if eng.dist(c, o) <= int(a.range) and o.hp < o.max_hp / 2:
+			# Balm of Peace heals those the cleric passes within 5 ft of (the AI stays put).
+			var heal_r: int = 5 if a.id == "balm_of_peace" else int(a.range)
+			for o in eng.allies_of(c, a.id != "balm_of_peace"):
+				if eng.dist(c, o) <= heal_r and o.hp < o.max_hp / 2:
 					hurt += 1
 			if hurt >= 2:
 				return {"aid": a.id, "value": 7.0 * hurt}
@@ -609,4 +611,42 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 		"defensive_field":
 			if c.temp_hp == 0 and c.hp < c.max_hp:
 				return {"aid": a.id, "value": 4.0}
+		# Subclass actions from the 2026-11 audit.
+		"wholeness_of_body", "unearthly_recovery", "indestructible_life", "empty_body":
+			if c.hp < c.max_hp * 0.4:
+				return {"aid": a.id, "value": 9.0}
+		"whirlwind_attack", "storm_aura":
+			var adj = 0
+			for o in eng.enemies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= (5 if a.id == "whirlwind_attack" else 10):
+					adj += 1
+			if adj >= 2 or (adj >= 1 and a.id == "storm_aura"):
+				var nt2 = _nearest_enemy(c)
+				return {"aid": a.id, "value": 5.0 * adj, "targets": [nt2.id] if not nt2.is_empty() else []}
+		"intimidating_presence", "hypnotic_gaze":
+			var nt3 = _nearest_enemy(c)
+			if not nt3.is_empty() and eng.dist(c, nt3) <= int(a.range) and not eng.has_cond(nt3, "frightened") and not eng.has_cond(nt3, "charmed") and nt3.hp >= 15:
+				return {"aid": a.id, "value": 5.0, "targets": [nt3.id]}
+		"quivering_palm_end":
+			return {"aid": a.id, "value": 12.0}
+		# Paladin capstones and Sacred Weapon: once a fight is close.
+		"holy_nimbus", "elder_champion", "avenging_angel", "invincible_conqueror", "sacred_weapon":
+			var nt = _nearest_enemy(c)
+			if not nt.is_empty() and eng.dist(c, nt) <= 30 and not eng.has_tag(c, a.id):
+				return {"aid": a.id, "value": 11.0 if a.id != "sacred_weapon" else 5.0}
+		"abjure_enemy", "natures_wrath":
+			# The toughest enemy in range that isn't held already.
+			var best = {}
+			for o in eng.enemies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= int(a.range) and eng.can_see(c, o) and not eng.has_cond(o, "frightened") and not eng.has_cond(o, "restrained") \
+						and (best.is_empty() or o.hp > best.hp):
+					best = o
+			if not best.is_empty() and best.hp >= 20:
+				return {"aid": a.id, "value": 6.0, "targets": [best.id]}
+		"cleansing_touch":
+			for o in eng.allies_of(c):
+				if eng.dist(c, o) <= 5 and o.hp > 0:
+					var bad: Array = eng._cleansable(c, o)
+					if not bad.is_empty() and str(bad[0].get("cond", "")) in ["paralyzed", "stunned", "petrified", "incapacitated", "charmed", "frightened", "restrained", "blinded"]:
+						return {"aid": a.id, "value": 10.0, "targets": [o.id]}
 	return {}

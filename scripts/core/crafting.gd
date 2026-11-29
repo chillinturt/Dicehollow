@@ -201,6 +201,9 @@ static func grants(ch: Dictionary) -> Array:
 		var table: Dictionary = CLASS_TOOLS if i == 0 else MC_CLASS_TOOLS
 		push.call(str(Data.cls(cid).get("name", Data.pretty(cid))), "class:" + cid, table.get(cid, []))
 		i += 1
+		# Forge Domain bonus proficiency (Xanathar's): smith's tools.
+		if cid == "cleric" and str(c.get("subclass", "")) == "forge":
+			push.call("Forge Domain", "sub:forge", ["smiths_tools"])
 	var bg := str(ch.get("background", ""))
 	if bg == "custom":
 		# A custom background's two picks that are tools (the others are languages).
@@ -582,6 +585,43 @@ static func fab_problem(c: Dictionary, profs: Array, id: String, knows: bool, sl
 ## hands over the item. Returns the items' name.
 static func fabricate(c: Dictionary, id: String, free: bool) -> String:
 	if not Inventory.pay(c, fab_cost(id, free)):
+		return ""
+	var d := Data.item(id)
+	var pieces := maxi(1, Inventory.bundle_of(d))
+	Inventory.add(c, id, pieces)
+	return ("%d× %s" % [pieces, d.name]) if pieces > 1 else str(d.name)
+
+# ================================================================ artisan's blessing
+
+## Artisan's Blessing (Forge Domain 2nd, Xanathar's): a 1-hour ritual using Channel Divinity makes a simple item
+## that includes metal (a weapon, armor, iron goods: what smith's tools make) worth no more than 100 gp. The
+## cleric lays out metal (coins will do) worth as much, which becomes the item.
+const ARTISAN_MAX_CP := 10000
+
+static func artisan_item(id: String) -> bool:
+	return tool_for(id) == "smiths_tools" and int(Data.item(id).get("price", 0)) <= ARTISAN_MAX_CP
+
+## The metal (coins) the ritual consumes: the item's full price.
+static func artisan_cost(id: String) -> int:
+	return int(Data.item(id).get("price", 0))
+
+## Why combatant `c` can't use Artisan's Blessing on `id` ("" if it can).
+static func artisan_problem(c: Dictionary, id: String, in_combat: bool) -> String:
+	if not c.get("features", {}).has("artisans_blessing"):
+		return "Only a Forge cleric has Artisan's Blessing."
+	if in_combat:
+		return "The ritual takes an hour: not in the middle of a fight."
+	if not artisan_item(id):
+		return "Artisan's Blessing makes simple metal items worth 100 gp or less."
+	if int(c.get("resources", {}).get("channel_divinity", {}).get("cur", 0)) <= 0:
+		return "No Channel Divinity left (it returns after a short rest)."
+	if Inventory.wealth_cp(c.get("coins", {})) < artisan_cost(id):
+		return "You need %s of metal (coins) to lay out." % Inventory.fmt_cp(artisan_cost(id))
+	return ""
+
+## Make `id` for `c` (problems already checked; the caller spends Channel Divinity). Returns the items' name.
+static func artisan_make(c: Dictionary, id: String) -> String:
+	if not Inventory.pay(c, artisan_cost(id)):
 		return ""
 	var d := Data.item(id)
 	var pieces := maxi(1, Inventory.bundle_of(d))

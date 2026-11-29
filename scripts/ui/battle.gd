@@ -64,6 +64,7 @@ var brush := 1
 var place_obj := "chest"       # DM: object kind placed in "place_object" mode (MapObjects.PLACEABLE)
 var place_obj_locked := false
 var stream_chk: CheckBox
+var bg_top_chk: CheckBox
 var place_mid := ""
 var place_ally := false
 var hot_cat := "all"
@@ -803,6 +804,9 @@ func _build_dm() -> void:
 	bgr.add_child(UIKit.expand(UIKit.btn("Remove", func(): Session.request({"type": "dm_background", "key": ""}))))
 	mpv.add_child(bgr)
 	mpv.add_child(UIKit.check("Fit grid height to the image", bg_fit, func(p): bg_fit = p))
+	bg_top_chk = UIKit.check("Image on top: hide the terrain", bool(Session.vstate.get("bg_top", false)), func(p): Session.request({"type": "dm_bg_layer", "on": p}))
+	bg_top_chk.tooltip_text = "For an image that already shows walls, water and the like: the picture is drawn instead of the\nterrain, which still blocks, slows and so on exactly as painted. You see it outlined faintly; players don't."
+	mpv.add_child(bg_top_chk)
 	stream_chk = UIKit.check("Endless map: new ground as the party nears an edge", MapStream.enabled(Session.vstate), func(p): Session.request({"type": "dm_stream", "on": p}))
 	stream_chk.tooltip_text = "Only for maps generated with \"Endless\" (forest and other outdoor terrain, caves, town streets)."
 	mpv.add_child(stream_chk)
@@ -1421,10 +1425,12 @@ func _update_fog() -> void:
 		fog_view = party if fog_preview else {}
 		map_view.fog = party
 		map_view.fog_dm = not fog_preview
+		map_view.terrain_hint = not fog_preview
 	else:
 		fog_view = Fog.view_for(eng, Session.my_peer())
 		map_view.fog = fog_view
 		map_view.fog_dm = false
+		map_view.terrain_hint = false
 	map_view.queue_redraw()
 	# Players lose sight of (and their selection of) a creature that slips into the fog.
 	if not fog_view.is_empty() and selected_cid != "" and not _seen(_find(selected_cid)):
@@ -1809,6 +1815,8 @@ func _refresh_ui() -> void:
 		if stream_chk:
 			stream_chk.set_pressed_no_signal(MapStream.enabled(st))
 			stream_chk.disabled = st.get("stream", {}).is_empty()
+		if bg_top_chk:
+			bg_top_chk.set_pressed_no_signal(bool(st.get("bg_top", false)))
 	title_lbl.text = str(st.get("name", "Dicehollow"))
 	round_lbl.text = ("Round %d — %s's turn" % [st.round, cur.get("name", "")]) if st.in_combat else ("Exploration (no combat)" + ("  •  You are the DM" if Session.is_dm() else ""))
 	_reset_hurt()
@@ -2965,7 +2973,7 @@ func _on_action_pressed(a: Dictionary) -> void:
 				if n < pool:
 					amounts.append([n, "Heal %d HP%s" % [n, "  (get a fallen ally back up)" if n == 1 else ""]])
 			if pool >= 5:
-				amounts.append([-5, "Neutralize poison (5 points)"])
+				amounts.append([-5, "Neutralize a poison or cure a disease (5 points)"])
 			UIKit.popup_choice(ui, "Lay on Hands (%d points left)" % pool, amounts, func(n): _resume_action(a, {"loh": n}))
 			return
 		if int(pending.loh) < 0:
@@ -2984,6 +2992,12 @@ func _on_action_pressed(a: Dictionary) -> void:
 	if a.id == "eldritch_cannon":
 		UIKit.popup_choice(ui, "Cannon type", [["flamethrower", "Flamethrower (15 ft cone, DEX save)"], ["force_ballista", "Force Ballista (ranged attack, push)"], ["protector", "Protector (temp HP to allies)"]], func(k): _send_action(a, {"opts": {"cannon": k}}))
 		return
+	# Features that ask for one pick first (Knowledge of the Ages: which skill): a.choices [[key, label]...].
+	if a.get("choices", []).size() > 0 and str(a.get("choice_key", "")) != "":
+		if not pending.has("choice"):
+			UIKit.popup_choice(ui, str(a.get("choice_title", a.name)), a.choices, func(k): _resume_action(a, {"choice": k}))
+			return
+		opts[str(a.choice_key)] = pending.choice
 	var area: Dictionary = a.get("area", {})
 	if a.target == "self" and (area.is_empty() or area.get("shape", "") == "emanation"):
 		_send_action(a, {"slot": slot, "opts": opts, "targets": [c.id]})

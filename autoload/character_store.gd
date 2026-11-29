@@ -341,7 +341,7 @@ func premades() -> Array:
 		"classes": [{"id": "paladin", "level": 5, "subclass": "vengeance"}],
 		"asi": [{"class": "paladin", "level": 4, "type": "asi", "a": "str", "b": "cha"}],
 		"skills": ["athletics", "intimidation"], "fighting_styles": ["defense"],
-		"spells": {"paladin": ["bless", "cure_wounds", "shield_of_faith", "divine_favor", "find_steed", "aid"]},
+		"spells": {"paladin": ["bless", "cure_wounds", "shield_of_faith", "divine_favor", "aid"]},
 		"equipment": {"armor": "chain_mail", "shield": true, "weapons": ["longsword", "javelin"], "weapon_bonus": 0, "armor_bonus": 0},
 		"color": "#c9a14a"}, true)
 	out.append(paladin)

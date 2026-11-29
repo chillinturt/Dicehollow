@@ -928,6 +928,9 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm:
 				_set_background(str(req.get("key", "")), req.get("fit", false))
 				_settle_creatures()
+		"dm_bg_layer":
+			# true: the background image is drawn instead of the terrain (which still sets the rules).
+			if dm: state.bg_top = bool(req.get("on", false))
 	_check_victory()
 	_broadcast(engine.events)
 	_maybe_run_ai()
@@ -1131,7 +1134,7 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 		else:
 			var b2: int = engine.ability_mod(t, ab)
 			if skill != "":
-				b2 = int(t.get("skills", {}).get(skill, Data.monster(str(t.get("monster_id", ""))).get("skills", {}).get(skill, b2)))
+				b2 = engine.skill_bonus(t, skill)   # Knowledge of the Ages adds proficiency
 			var note := ""
 			if tool != "" and t.get("kind", "") == "pc":
 				b2 = Crafting.check_bonus(t, tool, ab)
@@ -1144,8 +1147,12 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 					note += " [color=#e8b84a](no %s in the pack)[/color]" % Crafting.tool_name(tool).to_lower()
 			# Disadvantage on ability checks: exhaustion, poisoned, frightened (5e 2014).
 			var dis: bool = engine.exhaustion(t) >= 1 or engine.has_cond(t, "poisoned") or engine.has_cond(t, "frightened")
-			var r2 = Dice.roll_d20(-1 if dis else 0, t.tags.has("halfling_lucky"))
+			# Blessing of the Trickster: advantage on Stealth checks.
+			var adv2: int = (1 if engine.skill_adv(t, skill) or (skill == "" and tool == "" and engine.check_adv(t, ab)) else 0) - (1 if dis else 0)
+			var r2 = Dice.roll_d20(adv2, t.tags.has("halfling_lucky"))
 			var tot: int = int(r2.roll) + b2
+			# Emboldening Bond's d4 on a check that falls short.
+			tot += engine.check_helpers(t, tot, dc, what.replace(" check", ""))
 			ok = dc <= 0 or tot >= dc
 			engine.dice_event(t.id, what.replace(" check", "") + ((" · DC %d" % dc) if dc > 0 else ""), EngineBase.d20_faces(r2), b2, tot, ("SUCCESS" if ok else "FAIL") if dc > 0 else "")
 			engine.log_line("  %s: %d%s %s = [b]%d[/b]%s%s" % [engine.nm(t), r2.roll, " (dis)" if dis else "", Rules.fmt_mod(b2), tot, note,
@@ -1319,7 +1326,7 @@ func map_snapshot() -> Dictionary:
 	for m in mons:
 		if Data.custom_monsters.has(m.mid):
 			custom[m.mid] = Data.custom_monsters[m.mid]
-	var snap := {"name": state.name, "w": state.w, "h": state.h, "cells": Array(state.cells), "monsters": mons, "spawns": spawns, "theme": state.get("theme", "stone"), "bg": state.get("bg", ""), "custom_monsters": custom, "fog": Fog.settings(state), "light": Lighting.ambient_name(state)}
+	var snap := {"name": state.name, "w": state.w, "h": state.h, "cells": Array(state.cells), "monsters": mons, "spawns": spawns, "theme": state.get("theme", "stone"), "bg": state.get("bg", ""), "bg_top": bool(state.get("bg_top", false)), "custom_monsters": custom, "fog": Fog.settings(state), "light": Lighting.ambient_name(state)}
 	var ground: PackedByteArray = state.get("ground", PackedByteArray())
 	if ground.size() == state.w * state.h or not state.get("props", []).is_empty() or not state.get("labels", []).is_empty():
 		snap.ground = Array(ground) if ground.size() == state.w * state.h else []
@@ -1383,6 +1390,7 @@ func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 		if not Data.monsters.has(mid):
 			CharacterStore.save_custom_monster(m.custom_monsters[mid])
 	state.bg = str(m.get("bg", ""))
+	state.bg_top = bool(m.get("bg_top", false))
 	if state.bg != "" and CharacterStore.bg_texture(state.bg) == null:
 		state.bg = ""
 	_send_bg(state.bg)
@@ -1833,7 +1841,7 @@ func _clear_scenes() -> void:
 const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remove", "dm_hidden", "dm_reveal_all", "dm_move_hidden", "dm_cells",
 	"dm_spawn", "dm_hp", "dm_set_hp", "dm_condition", "dm_exhaustion", "dm_team", "dm_rename", "dm_clear_dead", "dm_resize", "dm_load_map",
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
-	"dm_background"]
+	"dm_background", "dm_bg_layer"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
 	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "dm_place_character", "dm_owner", "dm_init"]
 
@@ -2423,6 +2431,20 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			var nm := Crafting.describe(p).get_slice(":", 0)
 			var back := Crafting.abandon(sh, c, str(p.pid))
 			engine.log_line("[color=#a59cb5]%s gives up crafting %s%s.[/color]" % [c.name, nm, (" and sells back the unused materials for %s" % Inventory.fmt_cp(back)) if back > 0 else ""])
+			_commit_gear(c)
+		"artisans_blessing":
+			var aid := str(req.get("id", ""))
+			var awhy := Crafting.artisan_problem(c, aid, bool(state.get("in_combat", false)))
+			if awhy != "":
+				_tell(peer, awhy)
+				return
+			var acost := Crafting.artisan_cost(aid)
+			var amade := Crafting.artisan_make(c, aid)
+			if amade == "":
+				return
+			engine.spend_res(c, "channel_divinity")
+			engine.log_line("[color=#7fdc7f]⚒ %s performs the Artisan's Blessing: %s of metal flows into %s.[/color]" % [c.name, Inventory.fmt_cp(acost), amade])
+			engine.sfx("pickup", c.id)
 			_commit_gear(c)
 		"fabricate":
 			var id := str(req.get("id", ""))

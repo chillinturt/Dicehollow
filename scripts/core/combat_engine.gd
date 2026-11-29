@@ -5,6 +5,8 @@ extends EngineBase
 const CANNON_TYPES := ["flamethrower", "force_ballista", "protector"]
 ## Effects that end when the target takes damage (charms end when the caster's side harms the target).
 const END_ON_DAMAGE_SPELLS := ["sleep", "hypnotic_pattern", "charm_person", "charm_monster", "animal_friendship", "suggestion"]
+## Spells whose effects are a disease (Divine Health makes a paladin immune; Lay on Hands can cure them).
+const DISEASE_SPELLS := ["contagion"]
 ## Healing spells that "have no effect on undead or constructs".
 const NO_UNDEAD_HEALING := ["cure_wounds", "healing_word", "mass_cure_wounds", "mass_healing_word", "prayer_of_healing", "mass_heal"]
 ## The words a Command spell can give.
@@ -51,6 +53,10 @@ func start_combat() -> void:
 		# Arrows from the last fight that nobody went back for are left behind.
 		c.erase("ammo_recover")
 		c.erase("ammo_spent")
+		# Avenging Angel: each creature faces the aura of menace once per battle.
+		for e in c.effects:
+			if e.get("tag", "") == "avenging_angel":
+				e.menaced = {}
 	# Battle Smith defenders join automatically.
 	for c in all_combatants():
 		if alive(c) and c.features.has("steel_defender") and not _has_summon(c, "Steel Defender"):
@@ -67,6 +73,10 @@ func start_combat() -> void:
 		if c.kind == "summon":
 			continue
 		var adv = 1 if c.get("init_adv", false) else 0
+		# Vigilant Blessing (Twilight Domain): advantage on the next initiative roll, then it's spent.
+		if has_tag(c, "vigilant_blessing"):
+			adv = 1
+			remove_effects_where(c, func(e): return e.get("tag", "") == "vigilant_blessing")
 		var r = Dice.roll_d20(adv, c.tags.has("halfling_lucky"))
 		var bonus: int = int(c.init_bonus) + int(mod_sum(c, "initiative"))
 		for e in c.effects:
@@ -96,6 +106,18 @@ func start_combat() -> void:
 		if c.get("feats", []).has("inspiring_leader"):
 			for o in allies_of(c):
 				grant_temp_hp(o, c.level + maxi(0, int(c.mods.cha)), "Inspiring Leader")
+	# Rolling initiative with nothing left: Superior Inspiration (bard 20th) 1 Bardic Inspiration, Perfect Self
+	# (monk 20th) 4 ki, Relentless (Battle Master 15th) 1 superiority die, Tireless Spirit (Samurai 10th) 1 Fighting
+	# Spirit. A diviner who hasn't foreseen the day yet rolls its Portent dice.
+	for c in all_combatants():
+		if not alive(c):
+			continue
+		for row in [["superior_inspiration", "bardic_inspiration", 1], ["perfect_self", "ki", 4], ["relentless", "superiority", 1], ["tireless_spirit", "fighting_spirit", 1]]:
+			if c.features.has(row[0]) and c.resources.has(row[1]) and res_left(c, row[1]) == 0:
+				c.resources[row[1]].cur = mini(int(row[2]), int(c.resources[row[1]].max))
+				log_line("%s regains %d %s (%s)." % [nm(c), int(c.resources[row[1]].cur), c.resources[row[1]].name, Data.feature(row[0]).get("name", row[0])])
+		if c.features.has("portent") and not c.has("portent"):
+			roll_portent(c)
 	if not s.order.is_empty():
 		begin_turn(current())
 
@@ -158,9 +180,31 @@ func begin_turn(c: Dictionary) -> void:
 	_tick_damage(c, "start")
 	if not alive(c):
 		return
+	# Elder Champion (Oath of the Ancients 20th): 10 HP at the start of each of the paladin's turns.
+	if has_tag(c, "elder_champion") and c.hp < eff_max_hp(c) and not c.get("death", {}).get("dead", false):
+		heal_creature(c, 10, c, "Elder Champion")
+	_beyond_death_lapse(c)
+	# Searing Vengeance (Celestial 14th): instead of a death save, spring up with half HP in a burst of radiance.
+	if c.kind == "pc" and c.hp <= 0 and not c.death.dead and res_left(c, "searing_vengeance") > 0:
+		spend_res(c, "searing_vengeance")
+		c.hp = eff_max_hp(c) / 2
+		c.death = {"s": 0, "f": 0, "stable": false, "dead": false}
+		remove_effects_where(c, func(e): return e.get("cond", "") == "prone")
+		log_line("[color=#ffd166]%s rises in searing radiance (Searing Vengeance)![/color]" % nm(c))
+		fx("burst", c.pos, c.pos, "#fff2a8", [], "holy")
+		for o in enemies_of(c):
+			if alive(o) and dist(o, c) <= 30:
+				apply_damage(o, [{"amount": Dice.roll("2d8").total + maxi(0, int(c.mods.cha)), "type": "radiant"}], c, {"magic": true})
+				if alive(o):
+					add_effect(o, {"name": "Searing Vengeance", "cond": "blinded", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "end"})
 	if c.kind == "pc" and c.hp <= 0 and not c.death.dead:
 		_death_save(c)
-		return
+		# Rage Beyond Death: the zealot keeps acting at 0 hit points.
+		if not beyond_death(c):
+			return
+	# Survivor (Champion 18th): at no more than half HP (but above 0), regain 5 + CON at the start of the turn.
+	if c.features.has("survivor") and c.hp > 0 and c.hp <= eff_max_hp(c) / 2:
+		heal_creature(c, 5 + int(c.mods.con), c, "Survivor")
 	if c.tags.has("regeneration") and c.hp > 0 and c.hp < c.max_hp:
 		var amt = int(c.tags.regeneration) if c.tags.regeneration is int else 10
 		heal_creature(c, amt, c, "Regeneration")
@@ -178,12 +222,21 @@ func begin_turn(c: Dictionary) -> void:
 	# Zones and auras that hurt creatures starting their turn there.
 	_zone_triggers(c)
 	_aura_triggers(c, "start_turn")
+	_paladin_turn_start(c)
 	_halo_of_spores(c)
 	if not alive(c) or c.hp <= 0:
 		return
 	if c.features.has("dread_ambusher") and s.round == 1:
 		c.turn.speed_bonus = 10
 		c.turn.ambush = true
+	# Aura of Alacrity (Oath of Glory 7th): an ally starting its turn within 5 ft (10 ft at 18th level) of the
+	# paladin gets +10 ft walking speed until the end of the turn.
+	for p in allies_of(c, false):
+		if p.get("features", {}).has("aura_of_alacrity") and alive(p) and not is_incapacitated(p) \
+				and dist(p, c) <= (10 if int(p.class_levels.get("paladin", 0)) >= 18 else 5):
+			c.turn.speed_bonus = int(c.turn.get("speed_bonus", 0)) + 10
+			log_line("  %s is quickened by %s's Aura of Alacrity (+10 ft)." % [nm(c), nm(p)])
+			break
 	if has_tag(c, "haste"):
 		c.turn.haste_action = 1
 	release_broken_grapples()
@@ -500,6 +553,71 @@ func _death_save(c: Dictionary) -> void:
 	elif c.death.s >= 3:
 		c.death.stable = true
 		log_line("%s is now stable." % nm(c))
+	# Defy Death (Undying 6th): a successful death save restores 1d8 + CON hit points (once per long rest).
+	if r >= 10 and not c.death.dead and res_left(c, "defy_death") > 0:
+		spend_res(c, "defy_death")
+		c.death = {"s": 0, "f": 0, "stable": false, "dead": false}
+		c.hp = 0
+		heal_creature(c, maxi(1, Dice.d(8) + int(c.mods.con)), c, "Defy Death")
+		sync_move(c)
+
+## Celestial Resilience (Celestial 10th): after a short or long rest the warlock gains warlock level + CHA temp HP,
+## and up to five allies it can see gain half its warlock level + CHA.
+func _rest_temp_hp(c: Dictionary) -> void:
+	if not c.features.has("celestial_resilience"):
+		return
+	var wl: int = int(c.class_levels.get("warlock", 10))
+	var cha: int = maxi(0, int(c.mods.cha))
+	grant_temp_hp(c, wl + cha, "Celestial Resilience")
+	var n := 0
+	for o in allies_of(c, false):
+		if n >= 5 or not alive(o) or o.hp <= 0 or o.kind == "summon":
+			continue
+		grant_temp_hp(o, wl / 2 + cha, "Celestial Resilience")
+		n += 1
+
+## Rage Beyond Death: once the rage is over, a zealot still at 0 HP dies if it has three failed death saves,
+## and otherwise falls unconscious as usual.
+func _beyond_death_lapse(c: Dictionary) -> void:
+	if not c.get("beyond", false) or has_tag(c, "rage"):
+		return
+	c.erase("beyond")
+	if c.hp > 0 or c.death.dead:
+		return
+	if int(c.death.f) >= 3:
+		_kill(c, "failed death saves")
+		return
+	log_line("  [color=#ff5050]%s's rage ends and %s falls unconscious![/color]" % [nm(c), nm(c)])
+	add_effect(c, {"name": "Prone", "cond": "prone", "src": c.id, "rounds": 9999, "tick_cid": "none"})
+	end_concentration(c, true)
+
+## Retaliation (Berserker 14th): a melee weapon attack against `src`.
+func _retaliate(c: Dictionary, src: Dictionary) -> void:
+	var atk := best_melee(c)
+	if atk.is_empty() or dist(c, src) > int(atk.get("reach", 5)):
+		return
+	log_line("%s retaliates against %s!" % [nm(c), nm(src)])
+	_attack_with(c, src, atk, {"opportunity": true})
+
+## Teleport `c` up to `ft` feet to the open cell farthest from its enemies (Misty Escape, Swarming Dispersal).
+func _escape_to_safety(c: Dictionary, ft: int) -> void:
+	var best: Vector2i = c.pos
+	var best_v := -1
+	var r: int = ft / 5
+	for dx in range(-r, r + 1):
+		for dy in range(-r, r + 1):
+			var p: Vector2i = c.pos + Vector2i(dx, dy)
+			if not in_bounds(p) or blocks_move(p) or (p != c.pos and not creature_at(p, c.id).is_empty()):
+				continue
+			var near := 9999
+			for o in enemies_of(c):
+				if alive(o) and o.has("pos"):
+					near = mini(near, cheb(o.pos, p))
+			if near > best_v:
+				best_v = near
+				best = p
+	if best != c.pos:
+		teleport(c, best)
 
 func end_turn() -> void:
 	settle_pending_hit()
@@ -512,9 +630,16 @@ func end_turn() -> void:
 		var se = e.get("save_ends", null)
 		if se is Dictionary and not se.is_empty() and alive(c):
 			log_line("%s tries to shake off %s." % [nm(c), e.get("name", "an effect")])
-			if saving_throw(c, se.ability, int(se.dc), C(e.get("src", "")), {"spell": true, "cond": e.get("cond", "")}):
+			# "either": the creature picks which ability to save with each time (Nature's Wrath: STR or DEX).
+			var sab: String = best_save(c, se.either) if se.get("either", null) is Array else str(se.ability)
+			if saving_throw(c, sab, int(se.dc), C(e.get("src", "")), {"spell": not e.get("cd", false), "cd": e.get("cd", false), "magic": true, "cond": e.get("cond", "")}):
 				c.effects.erase(e)
 				log_line("  %s is no longer affected by %s." % [nm(c), e.get("name", "")])
+				sync_move(c)
+	# Protective Spirit (Oath of Redemption 15th): below half HP and not incapacitated, regain 1d6 + half the
+	# paladin level at the end of the turn.
+	if c.features.has("protective_spirit") and alive(c) and c.hp > 0 and c.hp < eff_max_hp(c) / 2.0 and not is_incapacitated(c):
+		heal_creature(c, Dice.roll("1d6").total + int(c.class_levels.get("paladin", 15)) / 2, c, "Protective Spirit")
 	_save_countdowns(c)
 	_end_turn_spells(c)
 	_aura_triggers(c, "end_turn")
@@ -522,10 +647,12 @@ func end_turn() -> void:
 	tick_effects(c.id, "end")
 	# Rage ends early when the barbarian's turn ends and it hasn't attacked a hostile creature or
 	# taken damage since its last turn.
-	if has_tag(c, "rage") and not c.get("rage_kept", true):
+	# Persistent Rage (barbarian 15th): the rage only ends when the barbarian chooses or falls unconscious.
+	if has_tag(c, "rage") and not c.get("rage_kept", true) and not c.features.has("persistent_rage"):
 		remove_effects_where(c, func(e): return e.get("tag", "") == "rage")
 		log_line("%s's rage fades: no attack made and no damage taken this round." % nm(c))
 	c.rage_kept = false
+	_beyond_death_lapse(c)
 	_frenzy_check(c)
 	if c.has("toggles"):
 		c.toggles.erase("reckless")
@@ -741,6 +868,11 @@ func _zone_enter(c: Dictionary, from: Vector2i, to: Vector2i) -> void:
 			log_line("%s moves into %s's %s." % [nm(c), o.name, e.get("name", "aura")])
 			_resolve_area_effect(o, c, a, int(e.get("dc", best_spell_dc(o))), e.get("spell", ""), int(e.get("upl", 0)))
 			break
+	# Avenging Angel: entering the aura of menace for the first time in the battle.
+	for o in all_combatants():
+		if o.id != c.id and alive(o) and alive(c) and has_tag(o, "avenging_angel") and same_space(o, c) \
+				and _dist_from(c, to, o) * 5 <= 30 and _dist_from(c, from, o) * 5 > 30:
+			_angel_menace(o, c)
 
 func _aura_triggers(c: Dictionary, trigger: String) -> void:
 	for a in _auras_affecting(c):
@@ -748,6 +880,19 @@ func _aura_triggers(c: Dictionary, trigger: String) -> void:
 		if aura.get("trigger", "start_turn") != trigger:
 			continue
 		var src: Dictionary = a.src
+		# Twilight Sanctuary ends early if the cleric is incapacitated.
+		if a.effect.get("tag", "") == "twilight_sanctuary" and is_incapacitated(src):
+			remove_effect(src, a.effect.eid)
+			log_line("%s's Twilight Sanctuary fades." % nm(src))
+			continue
+		if aura.get("twilight", false):
+			# The cleric picks one: end a charm or fear on the creature, or grant temporary HP.
+			var hold: Array = c.effects.filter(func(e): return e.get("cond", "") in ["charmed", "frightened"])
+			if not hold.is_empty():
+				var he: Dictionary = hold[0]
+				remove_effect(c, he.eid)
+				log_line("  The twilight soothes %s: %s ends (Twilight Sanctuary)." % [nm(c), he.get("name", he.cond)])
+				continue
 		if aura.has("temp_hp"):
 			var amt: int = Dice.roll(aura.temp_hp).total
 			grant_temp_hp(c, amt, a.effect.get("name", "aura"))
@@ -770,7 +915,11 @@ func _resolve_area_effect(src: Dictionary, t: Dictionary, data: Dictionary, dc: 
 		var hcb = Data.spell(spell_id).get("combat", null)
 		if upl > 0 and hcb is Dictionary and str(hcb.get("upcast_heal", "")) != "":
 			hd = Dice.add(hd, Dice.times(hcb.upcast_heal, upl))
-		heal_creature(t, Dice.roll(hd, {"max": mod_any(t, "max_heal")}).total, src, Data.spell(spell_id).get("name", ""))
+		# The caster's healing boosts apply each time the spell heals (Disciple of Life, Supreme Healing...).
+		var hsp: Dictionary = Data.spell(spell_id)
+		var hslot: int = int(hsp.get("level", 0)) + upl if int(hsp.get("level", 0)) > 0 else 0
+		var hamt: int = spell_heal_amount(src, t, hd, hslot) if not src.is_empty() else Dice.roll(hd, {"max": mod_any(t, "max_heal")}).total
+		heal_creature(t, hamt, src, hsp.get("name", ""))
 		_use_zone_charge(zone)
 		return
 	# Gas that only works on creatures that breathe (Stinking Cloud).
@@ -874,8 +1023,23 @@ func _filter_spell_victims(c: Dictionary, cbd: Dictionary, victims: Array) -> Ar
 
 ## Riders on the caster that also add to spell attacks (Spirit Shroud: any attack against a creature
 ## within 10 ft, and the target can't regain hit points until the caster's next turn).
+## Order's Wrath: an ally of the cursing cleric hits the cursed creature with an attack: 2d8 psychic, curse ends.
+func orders_wrath_bonus(c: Dictionary, t: Dictionary, crit: bool) -> int:
+	for e in t.effects:
+		if e.get("tag", "") != "orders_wrath" or str(e.get("src", "")) == c.id:
+			continue
+		var cleric := C(str(e.get("src", "")))
+		if cleric.is_empty() or hostile(cleric, c):
+			continue
+		remove_effect(t, e.eid)
+		return Dice.roll("2d8", {"crit": crit}).total
+	return 0
+
 func _spell_attack_riders(c: Dictionary, t: Dictionary, crit: bool) -> Array:
 	var out: Array = []
+	var ow: int = orders_wrath_bonus(c, t, crit)
+	if ow > 0:
+		out.append({"amount": ow, "type": "psychic"})
 	for e in c.effects:
 		var ex = e.get("mods", {}).get("extra_damage", null)
 		if not ex is Dictionary or not e.get("any_attack", false):
@@ -1085,7 +1249,7 @@ func reachable(c: Dictionary, budget: int) -> Dictionary:
 	var frontier: Array = [[0, start]]
 	var dirs = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
 	# The Fly spell grants flight through its effect (mods.fly).
-	var flying: bool = (int(c.get("fly", 0)) > 0 and c.form.is_empty()) or mod_sum(c, "fly") > 0
+	var flying: bool = (int(c.get("fly", 0)) > 0 and c.form.is_empty()) or mod_sum(c, "fly") > 0 or stormborn_flies(c)
 	# Earthbind: no flying.
 	if mod_any(c, "no_fly"):
 		flying = false
@@ -1367,12 +1531,45 @@ func _opportunity_attacks(mover: Dictionary, from: Vector2i, to: Vector2i) -> vo
 		use_reaction(o)
 		log_line("%s makes an [b]opportunity attack[/b] against %s!" % [nm(o), nm(mover)])
 		# Boots of Speed: opportunity attacks against the wearer have disadvantage.
-		var r = _attack_with(o, mover, atk, {"opportunity": true, "adv": -1 if has_tag(mover, "boots_of_speed") else 0})
+		# Escape the Horde (Hunter 7th): opportunity attacks against the ranger have disadvantage too.
+		var horde: bool = mover.get("features", {}).has("defensive_tactics") and str(mover.get("choices", {}).get("defensive_tactics", "")) == "escape_the_horde"
+		var r = _attack_with(o, mover, atk, {"opportunity": true, "adv": -1 if has_tag(mover, "boots_of_speed") or horde else 0})
 		if r.get("hit", false) and sentinel and mover.get("turn", {}) is Dictionary and not mover.turn.is_empty():
 			mover.turn.speed_zero = true
 			log_line("  %s's Sentinel stops %s in place (speed 0 this turn)." % [nm(o), nm(mover)])
 		if not alive(mover) or mover.hp <= 0:
 			return
+		if r.get("hit", false) and o.get("features", {}).has("relentless_avenger"):
+			_relentless_avenger(o, mover, to)
+
+## Relentless Avenger (Oath of Vengeance 7th): after hitting with an opportunity attack, the paladin moves up to
+## half its speed as part of the same reaction, without provoking opportunity attacks: towards the space the
+## fleeing creature is stepping into, ending as close to it as it can.
+func _relentless_avenger(p: Dictionary, mover: Dictionary, to: Vector2i) -> void:
+	if not alive(p) or p.hp <= 0 or is_incapacitated(p):
+		return
+	var half: int = eff_speed(p) / 2
+	if half < 5:
+		return
+	var reach: Dictionary = reachable(p, half)
+	var best: Vector2i = p.pos
+	var best_d: int = cheb(p.pos, to)
+	var best_cost: int = 0
+	for q in reach:
+		if reach[q].get("occupied", false) or q == to:
+			continue
+		var d: int = cheb(q, to)
+		var cost: int = int(reach[q].get("cost", 0))
+		if d < best_d or (d == best_d and cost < best_cost):
+			best = q
+			best_d = d
+			best_cost = cost
+	if best == p.pos:
+		return
+	if not fix_use(p, "relentless_avenger", true, "Your opportunity attack hit %s. Follow it with Relentless Avenger (up to %d ft, no opportunity attacks)?" % [mover.name, half]):
+		return
+	log_line("  %s pursues %s relentlessly." % [nm(p), nm(mover)])
+	move(p, best, true)
 
 func best_melee(c: Dictionary) -> Dictionary:
 	var best = {}
@@ -1426,6 +1623,10 @@ func teleport(c: Dictionary, dest: Vector2i) -> bool:
 
 func attacks_of(c: Dictionary) -> Array:
 	if not c.form.is_empty():
+		# Primal Strike (Moon 6th): attacks in beast form count as magical.
+		if c.features.has("primal_strike"):
+			for fa in c.form.attacks:
+				fa.magic = true
 		return c.form.attacks
 	var out: Array = c.attacks.duplicate()
 	# Shillelagh swaps club/quarterstaff to the spellcasting stat and a d8.
@@ -1444,6 +1645,43 @@ func attacks_of(c: Dictionary) -> Array:
 			else:
 				outs.append(a)
 		out = outs
+	# Arms of the Astral Self (Astral Self 3rd): unarmed strikes use WIS if higher, reach 5 ft further and deal force
+	# damage. Body of the Astral Self (17th): once a turn the arms deal an extra martial arts die (Empowered Arms).
+	if has_tag(c, "astral_arms"):
+		var outs2: Array = []
+		for a in out:
+			if a.get("unarmed", false):
+				var b: Dictionary = a.duplicate(true)
+				var ab: String = "wis" if int(c.mods.wis) > int(c.mods[str(a.ability)]) else str(a.ability)
+				var m: int = int(c.mods[ab])
+				b.ability = ab
+				b.to_hit = m + int(c.prof)
+				b.damage = [{"dice": Dice.add(str(a.die), str(m)), "type": "force"}]
+				b.reach = int(a.reach) + 5
+				b.magic = true
+				b.name = "Astral Arms"
+				b.astral = true
+				outs2.append(b)
+			else:
+				outs2.append(a)
+		out = outs2
+	out.append_array(_extra_attacks(c))
+	return out
+
+## Attacks that come with an effect. Form of the Beast (Beast barbarian 3rd), while raging: a bite (1d8; once a
+## turn a hit heals PB while below half HP), claws (1d6; once a turn an extra claw attack) or a tail (1d8, reach
+## 10 ft). Bestial Soul (6th) makes them magical.
+func _extra_attacks(c: Dictionary) -> Array:
+	var out: Array = []
+	for e in c.effects:
+		if e.get("tag", "") != "beast_form" or not has_tag(c, "rage"):
+			continue
+		var m: int = int(c.mods.str)
+		var kinds := {"bite": ["Bite", "1d8", "piercing", 5], "claws": ["Claws", "1d6", "slashing", 5], "tail": ["Tail", "1d8", "piercing", 10]}
+		var k: Array = kinds.get(str(e.get("kind", "bite")), kinds.bite)
+		out.append({"id": "beast_" + str(e.get("kind", "bite")), "name": k[0], "weapon": "", "melee": true, "ability": "str",
+			"to_hit": m + int(c.prof), "damage": [{"dice": Dice.add(str(k[1]), str(m)), "type": k[2]}], "die": k[1],
+			"reach": int(k[3]), "range": 0, "long_range": 0, "props": [], "magic": c.features.has("bestial_soul"), "beast": str(e.get("kind", "bite"))})
 	return out
 
 func can_pay(c: Dictionary, cost: String) -> bool:
@@ -1511,6 +1749,9 @@ func pay(c: Dictionary, cost: String, sustaining := false) -> void:
 				if t.get("ambush", false):
 					n += 1
 					t.ambush_extra = true
+				# Invincible Conqueror: one additional attack as part of the Attack action.
+				if has_tag(c, "invincible_conqueror"):
+					n += 1
 				t.attacks = n - 1
 			else:
 				t.haste_action = 0
@@ -1680,7 +1921,7 @@ func _escape_abilities(e: Dictionary) -> Array:
 
 ## Check bonus and label for an escape with ability `ab`: Athletics / Acrobatics for STR / DEX, a plain check otherwise.
 func _escape_bonus(c: Dictionary, ab: String) -> int:
-	return int(c.skills.get(ESCAPE_SKILL[ab], ability_mod(c, ab))) if ESCAPE_SKILL.has(ab) else ability_mod(c, ab)
+	return skill_bonus(c, ESCAPE_SKILL[ab]) if ESCAPE_SKILL.has(ab) else ability_mod(c, ab)
 
 func _escape_label(ab: String) -> String:
 	return ESCAPE_SKILL[ab].capitalize() if ESCAPE_SKILL.has(ab) else ab.to_upper()
@@ -1699,34 +1940,58 @@ func grappled_by(c: Dictionary) -> Array:
 ## on Strength checks; exhaustion, poison and fear give disadvantage. Returns {"total", "text"}.
 func skill_check(c: Dictionary, ab: String) -> Dictionary:
 	var adv: int = 1 if ab == "str" and has_tag(c, "rage") else 0
+	# Peerless Athlete: advantage on Athletics and Acrobatics (grapples, shoves, escapes).
+	if ESCAPE_SKILL.has(ab) and skill_adv(c, str(ESCAPE_SKILL[ab])):
+		adv = 1
 	# Heavily encumbered (variant rule): disadvantage on STR, DEX and CON checks.
 	if ab in ["str", "dex", "con"] and Inventory.encumbrance_of(s, c).get("dis", false):
 		adv -= 1
 	if exhaustion(c) >= 1 or has_cond(c, "poisoned") or has_cond(c, "frightened"):
 		adv -= 1
 	var r: Dictionary = Dice.roll_d20(adv, c.tags.has("halfling_lucky"))
+	if ESCAPE_SKILL.has(ab):
+		_reliable(c, str(ESCAPE_SKILL[ab]), r)
 	var b: int = _escape_bonus(c, ab)
-	dice_event(c.id, _escape_label(ab), d20_faces(r), b, int(r.roll) + b)
-	return {"total": int(r.roll) + b, "text": "%s %d" % [_escape_label(ab), int(r.roll) + b]}
+	var tot: int = int(r.roll) + b
+	# Indomitable Might (barbarian 18th): a Strength check totals at least the Strength score.
+	if ab == "str" and c.features.has("indomitable_might"):
+		tot = maxi(tot, int(c.scores.get("str", 10)))
+	dice_event(c.id, _escape_label(ab), d20_faces(r), b, tot)
+	return {"total": tot, "text": "%s %d" % [_escape_label(ab), tot]}
+
+## Reliable Talent (rogue 11th): a check with a proficient skill treats a d20 roll of 9 or lower as a 10.
+## Proficiency shows as a skill bonus above the plain ability modifier.
+func _reliable(c: Dictionary, skill: String, r: Dictionary) -> void:
+	if not c.get("features", {}).has("reliable_talent") or int(r.roll) >= 10:
+		return
+	if skill_bonus(c, skill) > ability_mod(c, str(Data.SKILLS.get(skill, "dex"))):
+		r.roll = 10
+		r.rolls = [10]
 
 ## A Dexterity (Stealth) check to hide. Armor with a Stealth penalty (padded, scale, half plate, heavy armor;
 ## not mithral) gives disadvantage; Boots or a Cloak of Elvenkind give advantage (they cancel out, PHB p.173).
 ## Poison, fear, exhaustion and a heavy load (variant encumbrance) give disadvantage too. Returns {"total", "note"}.
 func stealth_roll(c: Dictionary) -> Dictionary:
-	var adv := 0
+	# Any advantage and any disadvantage cancel out, however many of each (PHB p.173).
+	var has_adv := false
+	var has_dis := false
 	var why: PackedStringArray = []
 	if c.get("tags", {}).has("stealth_adv"):
-		adv += 1
+		has_adv = true
 		why.append("elvenkind: adv")
+	if skill_adv(c, "stealth"):
+		has_adv = true
+		why.append("Blessing of the Trickster: adv")
 	if c.get("stealth_dis", false):
-		adv -= 1
+		has_dis = true
 		why.append("armor: dis")
 	if exhaustion(c) >= 1 or has_cond(c, "poisoned") or has_cond(c, "frightened") or Inventory.encumbrance_of(s, c).get("dis", false):
-		adv -= 1
+		has_dis = true
 		why.append("dis")
-	adv = clampi(adv, -1, 1)
+	var adv: int = (1 if has_adv else 0) - (1 if has_dis else 0)
 	var r: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
-	var b: int = int(c.get("skills", {}).get("stealth", c.mods.get("dex", 0)))
+	_reliable(c, "stealth", r)
+	var b: int = skill_bonus(c, "stealth")
 	var total: int = int(r.roll) + b
 	dice_event(c.id, "Stealth", d20_faces(r), b, total)
 	return {"total": total, "adv": adv, "note": (" (%s)" % ", ".join(why)) if not why.is_empty() else ""}
@@ -1874,6 +2139,20 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 			if slots_free(c, L) > 0:
 				slots.append(L)
 	var cost = "action" if ct == "action" else ("bonus" if ct == "bonus" else ("reaction" if ct == "reaction" else "long"))
+	# Circle of Mortality (Grave Domain): Spare the Dying is a bonus action with a 30 ft range.
+	if sid == "spare_the_dying" and c.features.has("circle_of_mortality"):
+		cost = "bonus"
+		rng = 30
+	# Embodiment of the Law (Order Domain 6th), when armed: an enchantment spell of 1st level or higher with a
+	# casting time of an action is cast as a bonus action.
+	var embody: bool = cost == "action" and lv >= 1 and str(sp.get("school", "")) == "enchantment" and c.features.has("embodiment_of_the_law") \
+		and res_left(c, "embodiment_of_the_law") > 0 and bool(c.get("toggles", {}).get("embodiment", false))
+	if embody:
+		cost = "bonus"
+	# Elder Champion (Oath of the Ancients 20th): paladin spells with a casting time of an action take a bonus action.
+	var elder: bool = cost == "action" and str(e.get("class", "")) == "paladin" and has_tag(c, "elder_champion")
+	if elder:
+		cost = "bonus"
 	var desc: String = sp.get("summary", "")
 	if not cb is Dictionary:
 		desc += " [Not automated in combat]"
@@ -1885,7 +2164,7 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String) -> Dictionary:
 		{"spell": sid, "level": lv, "slots": slots, "class": e["class"], "area": cbd.get("area", {}), "innate": innate,
 		 "concentration": sp.get("concentration", false), "max_targets": int(cbd.get("max_targets", 1)), "targets_per_slot": int(cbd.get("targets_per_slot", 0)),
 		 "dc": int(e.dc), "spell_attack": int(e.attack), "cat": "spell", "school": sp.get("school", ""),
-		 "quickened": quick, "base_cost": "action" if quick else (cost if cost != "long" else "action")})
+		 "quickened": quick, "base_cost": "action" if quick or embody or elder else (cost if cost != "long" else "action"), "embodiment": embody})
 	if slots.is_empty():
 		a.enabled = false
 		a.reason = "No spell slots"
@@ -1940,7 +2219,11 @@ func _feature_actions(c: Dictionary) -> Array:
 		if has_tag(c, "rage"):
 			add.call("end_rage", "End Rage", "bonus", "self", 0, "Stop raging.")
 		else:
-			add.call("rage", "Rage", "bonus", "self", 0, "Enter a rage: +%d melee damage, resist B/P/S, advantage on STR." % int(c.vals.get("rage_damage", 2)), "rage")
+			var rage_extra := {}
+			if f.has("form_of_the_beast"):
+				rage_extra = {"choices": [["bite", "Bite (1d8; heal PB once a turn below half HP)"], ["claws", "Claws (1d6; one extra claw attack a turn)"], ["tail", "Tail (1d8, reach 10 ft)"]],
+					"choice_key": "beast", "choice_title": "Form of the Beast: which natural weapon?"}
+			add.call("rage", "Rage", "bonus", "self", 0, "Enter a rage: +%d melee damage, resist B/P/S, advantage on STR." % int(c.vals.get("rage_damage", 2)), "rage", 1, rage_extra)
 	if f.has("frenzy") and has_tag(c, "rage"):
 		var fa = best_melee(c)
 		if not fa.is_empty():
@@ -1979,21 +2262,87 @@ func _feature_actions(c: Dictionary) -> Array:
 		if f.has("preserve_life"): add.call("preserve_life", "Preserve Life", "action", "self", 30, "Heal allies within 30 ft (pool %d). " % (5 * c.class_levels.get("cleric", 0)) + cd_desc, "channel_divinity")
 		if f.has("radiance_of_the_dawn"): add.call("radiance_of_the_dawn", "Radiance of the Dawn", "action", "self", 30, "Enemies within 30 ft: CON save, 2d10+%d radiant. " % c.class_levels.get("cleric", 0) + cd_desc, "channel_divinity")
 		if f.has("twilight_sanctuary"): add.call("twilight_sanctuary", "Twilight Sanctuary", "action", "self", 30, "30 ft aura: allies ending their turn in it gain 1d6+%d temp HP. " % c.class_levels.get("cleric", 0) + cd_desc, "channel_divinity")
-		if f.has("balm_of_peace"): add.call("balm_of_peace", "Balm of Peace", "action", "self", 15, "Heal allies within 15 ft 2d6+WIS. " + cd_desc, "channel_divinity")
-		if f.has("path_to_the_grave"): add.call("path_to_the_grave", "Path to the Grave", "action", "enemy", 30, "The next attack against the target deals double damage. " + cd_desc, "channel_divinity")
+		if f.has("balm_of_peace"): add.call("balm_of_peace", "Balm of Peace", "action", "point", maxi(5, int(c.speed)), "Move up to your speed without provoking opportunity attacks; each other creature you pass within 5 ft of regains 2d6+%d HP. Pick where to go (your own space to stay put). " % maxi(1, int(c.mods.wis)) + cd_desc, "channel_divinity")
+		if f.has("path_to_the_grave"): add.call("path_to_the_grave", "Path to the Grave", "action", "enemy", 30, "Curse a creature you can see: the next hit on it from you or an ally deals damage it is vulnerable to. " + cd_desc, "channel_divinity")
+		if f.has("knowledge_of_the_ages"):
+			var sk: Array = []
+			for k in Data.SKILLS:
+				sk.append([k, Data.pretty(k)])
+			add.call("knowledge_of_the_ages", "Knowledge of the Ages", "action", "self", 0, "Proficiency in a skill of your choice for 10 minutes. " + cd_desc, "channel_divinity", 1,
+				{"choices": sk, "choice_key": "skill", "choice_title": "Knowledge of the Ages: which skill?"})
+		if f.has("read_thoughts"): add.call("read_thoughts", "Read Thoughts", "action", "creature", 60, "WIS save or you read its thoughts for 1 minute and can cast Suggestion on it for free (it fails the save). " + cd_desc, "channel_divinity")
+		if f.has("invoke_duplicity"): add.call("invoke_duplicity", "Invoke Duplicity", "action", "point", 30, "Create %s within 30 ft for 1 minute (concentration): advantage on attacks against creatures next to you and it; cast spells from its space. " % ("up to four illusory duplicates" if f.has("improved_duplicity") else "an illusory duplicate") + cd_desc, "channel_divinity")
+		if f.has("cloak_of_shadows"): add.call("cloak_of_shadows", "Cloak of Shadows", "action", "self", 0, "Become invisible until the end of your next turn, or until you attack or cast a spell. " + cd_desc, "channel_divinity")
+		if f.has("orders_demand"): add.call("orders_demand", "Order's Demand", "action", "self", 30, "Enemies within 30 ft: WIS save or charmed until the end of your next turn (or until they take damage). " + cd_desc, "channel_divinity")
 		if f.has("turn_the_unholy"): add.call("turn_the_unholy", "Turn the Unholy", "action", "self", 30, "Fiends and undead within 30 ft: WIS save or turned for 1 minute. " + cd_desc, "channel_divinity")
 		if f.has("turn_the_faithless"): add.call("turn_the_faithless", "Turn the Faithless", "action", "self", 30, "Fey and fiends within 30 ft: WIS save or turned for 1 minute. " + cd_desc, "channel_divinity")
-		if f.has("abjure_enemy"): add.call("abjure_enemy", "Abjure Enemy", "action", "enemy", 60, "WIS save (fiends and undead at disadvantage) or frightened with speed 0 for 1 minute; on a success its speed is halved. " + cd_desc, "channel_divinity")
-		if f.has("sacred_weapon"): add.call("sacred_weapon", "Sacred Weapon", "action", "self", 0, "+CHA to weapon attack rolls for 1 minute. " + cd_desc, "channel_divinity")
+		if f.has("abjure_enemy"): add.call("abjure_enemy", "Abjure Enemy", "action", "enemy", 60, "A creature you can see makes a WIS save (fiends and undead at disadvantage) or is frightened with speed 0 for 1 minute; on a success its speed is halved. Either ends if it takes damage; no effect on a creature immune to fear. " + cd_desc, "channel_divinity")
+		if f.has("sacred_weapon"): add.call("sacred_weapon", "Sacred Weapon", "action", "self", 0, "1 minute: +CHA to attack rolls with your weapon, which counts as magical and sheds light (bright 20 ft, dim 20 ft more). " + cd_desc, "channel_divinity")
 		if f.has("vow_of_enmity"): add.call("vow_of_enmity", "Vow of Enmity", "bonus", "enemy", 10, "Advantage on attacks against the target for 1 minute. " + cd_desc, "channel_divinity")
-		if f.has("natures_wrath"): add.call("natures_wrath", "Nature's Wrath", "action", "enemy", 10, "STR save or restrained. " + cd_desc, "channel_divinity")
-		if f.has("conquering_presence"): add.call("conquering_presence", "Conquering Presence", "action", "self", 30, "Enemies within 30 ft: WIS save or frightened. " + cd_desc, "channel_divinity")
+		if f.has("natures_wrath"): add.call("natures_wrath", "Nature's Wrath", "action", "enemy", 10, "STR or DEX save (its choice) or restrained; it repeats the save at the end of each of its turns. " + cd_desc, "channel_divinity")
+		if f.has("conquering_presence"): add.call("conquering_presence", "Conquering Presence", "action", "self", 30, "Enemies within 30 ft: WIS save or frightened of you for 1 minute (repeating the save at the end of each of their turns). " + cd_desc, "channel_divinity")
+		if f.has("peerless_athlete") and not has_tag(c, "peerless_athlete"): add.call("peerless_athlete", "Peerless Athlete", "bonus", "self", 0, "10 minutes: advantage on Athletics and Acrobatics, twice the carrying capacity, jumps 10 ft further. " + cd_desc, "channel_divinity")
+		if f.has("emissary_of_peace") and not has_tag(c, "emissary_of_peace"): add.call("emissary_of_peace", "Emissary of Peace", "bonus", "self", 0, "+5 to Persuasion checks for 10 minutes. " + cd_desc, "channel_divinity")
+	# Paladin features with their own uses.
+	if f.has("divine_sense"):
+		add.call("divine_sense", "Divine Sense", "action", "self", 60, "Until the end of your next turn, know where every celestial, fiend and undead within 60 ft is (not behind total cover).", "divine_sense")
+	if f.has("cleansing_touch"):
+		add.call("cleansing_touch", "Cleansing Touch", "action", "ally", 5, "End one spell on yourself or a willing creature you touch (one an enemy cast, if there is one).", "cleansing_touch")
+	for capstone in [["holy_nimbus", "Holy Nimbus", "1 minute: bright light 30 ft; enemies starting their turn in it take 10 radiant; advantage on saves against spells of fiends and undead."],
+			["elder_champion", "Elder Champion", "1 minute: regain 10 HP at the start of each turn, paladin spells take a bonus action, nearby enemies save at disadvantage against your spells and Channel Divinity."],
+			["avenging_angel", "Avenging Angel", "1 hour: fly 60 ft and an aura of menace (30 ft) that frightens enemies who fail a WIS save; attacks against them have advantage."],
+			["invincible_conqueror", "Invincible Conqueror", "1 minute: resist all damage, one extra attack with the Attack action, melee weapon crits on 19-20."]]:
+		if f.has(capstone[0]) and not has_tag(c, capstone[0]):
+			add.call(capstone[0], capstone[1], "action", "self", 0, capstone[2], capstone[0])
+	if f.has("living_legend") and not has_tag(c, "living_legend"):
+		var ll_free: bool = res_left(c, "living_legend") > 0
+		add.call("living_legend", "Living Legend", "bonus", "self", 0, "1 minute: advantage on Charisma checks, once a turn turn a missed weapon attack into a hit, reroll a failed save with your reaction (%s)." % ("once per long rest" if ll_free else "spends a 5th-level slot"))
+		if not ll_free and lowest_slot(c, 5) <= 0:
+			out[-1].enabled = false
+			out[-1].reason = "No uses or 5th-level slots"
 	if f.has("emboldening_bond"):
-		add.call("emboldening_bond", "Emboldening Bond", "action", "self", 30, "Bond up to %d allies within 30 ft (including you)." % int(c.prof), "emboldening_bond")
+		add.call("emboldening_bond", "Emboldening Bond", "action", "self", 30, "Bond up to %d allies within 30 ft (including you) for 10 minutes." % int(c.prof), "emboldening_bond")
+	if f.has("divine_intervention"):
+		var cl_lv: int = c.class_levels.get("cleric", 10)
+		add.call("divine_intervention", "Divine Intervention", "action", "self", 0, "Call on your deity: it intervenes on a d100 roll of %d or lower%s. The DM decides what it does." % [cl_lv, " (automatic at 20th level)" if cl_lv < 20 else " (always, at 20th level)"], "divine_intervention")
+		if int(c.get("di_wait", 0)) > 0:
+			out[-1].enabled = false
+			out[-1].reason = "Your deity answered recently (%d more long rest%s)" % [int(c.di_wait), "" if int(c.di_wait) == 1 else "s"]
+	if f.has("corona_of_light") and not has_tag(c, "corona_of_light"):
+		add.call("corona_of_light", "Corona of Light", "action", "self", 60, "1 minute: bright light 60 ft, dim 30 ft more; enemies in the bright light have disadvantage on saves against fire or radiant spells.", "corona_of_light")
+	if f.has("eyes_of_night"):
+		var eon_free: bool = res_left(c, "eyes_of_night") > 0
+		add.call("eyes_of_night", "Share Eyes of Night", "action", "self", 10, "Give up to %d willing creatures within 10 ft darkvision 300 ft for 1 hour (%s)." % [maxi(1, int(c.mods.wis)), "free once per long rest" if eon_free else "spends a spell slot"])
+		if not eon_free and lowest_slot(c, 1) <= 0:
+			out[-1].enabled = false
+			out[-1].reason = "No uses or slots"
+	if f.has("vigilant_blessing"):
+		add.call("vigilant_blessing", "Vigilant Blessing", "action", "ally", 5, "Touch a creature (you included): advantage on its next initiative roll.")
+	if f.has("steps_of_night") and not has_tag(c, "steps_of_night"):
+		add.call("steps_of_night", "Steps of Night", "bonus", "self", 0, "In dim light or darkness: fly at your walking speed for 1 minute.", "steps_of_night")
+		if out[-1].enabled and Lighting.level_at(self, c.pos) == Lighting.BRIGHT:
+			out[-1].enabled = false
+			out[-1].reason = "You must be in dim light or darkness"
+	if f.has("blessing_of_the_trickster"):
+		add.call("blessing_of_the_trickster", "Blessing of the Trickster", "action", "ally_other", 5, "A willing creature has advantage on Stealth checks for 1 hour.")
+	if f.has("eyes_of_the_grave"):
+		add.call("eyes_of_the_grave", "Eyes of the Grave", "action", "self", 60, "Learn where every undead within 60 ft is until the end of your next turn.", "eyes_of_the_grave")
+	for e in c.effects:
+		if e.get("tag", "") == "duplicity" and e.get("src", "") == c.id:
+			add.call("move_duplicity", "Move Duplicate%s" % ("s" if e.get("dups", []).size() > 1 else ""), "bonus", "point", 150, "Move %s up to 30 ft to the point you pick (within 120 ft of you)." % ("your duplicates" if e.get("dups", []).size() > 1 else "your duplicate"), "", 1, {"eid": e.eid})
+	for o in all_combatants():
+		for e in o.effects:
+			if e.get("tag", "") == "read_thoughts" and str(e.get("src", "")) == c.id and alive(o) and not e.get("suggested", false):
+				add.call("read_thoughts_suggestion", "Suggestion on %s (Read Thoughts)" % o.name, "action", "creature", 5000, "Cast Suggestion on %s without a slot; it fails the save automatically." % o.name, "", 1, {"rt_target": o.id})
 	if f.has("war_priest"):
 		var wa = best_melee(c)
+		# A real weapon: a ranged one rather than an unarmed strike.
+		if wa.is_empty() or wa.get("unarmed", false):
+			var wr = _best_ranged_weapon(c)
+			if not wr.is_empty():
+				wa = wr
 		if not wa.is_empty():
-			add.call("war_priest", "War Priest Strike", "bonus", "enemy", int(wa.reach), "Bonus action weapon attack.", "war_priest", 1, {"atk": wa})
+			add.call("war_priest", "War Priest Strike", "bonus", "enemy", int(wa.get("reach", 5)) if wa.get("melee", true) else int(wa.get("long_range", wa.get("range", 80))), "Bonus action weapon attack.", "war_priest", 1, {"atk": wa})
 			if not t.get("attacked", false) and s.in_combat:
 				out[-1].enabled = false
 				out[-1].reason = "Take the Attack action first"
@@ -2023,11 +2372,12 @@ func _feature_actions(c: Dictionary) -> Array:
 			if f.has("starry_form"):
 				add.call("starry_archer", "Starry Form: Archer", "bonus", "self", 0, "Spend Wild Shape: luminous arrows as a bonus action.", "wild_shape")
 				add.call("starry_chalice", "Starry Form: Chalice", "bonus", "self", 0, "Spend Wild Shape: healing spells heal another creature 1d8+WIS.", "wild_shape")
+				add.call("starry_dragon", "Starry Form: Dragon", "bonus", "self", 0, "Spend Wild Shape: a roll of 9 or lower counts as 10 on INT and WIS checks and on saves to keep concentration.", "wild_shape")
 		else:
 			add.call("revert_form", "Revert Form", "bonus", "self", 0, "Return to your normal form.")
 	if has_tag(c, "starry_archer"):
 		var e = caster_entry(c, "druid")
-		var arrow = {"id": "arrow", "name": "Luminous Arrow", "melee": false, "to_hit": int(e.get("attack", 4)), "damage": [{"dice": "1d8+%d" % int(c.mods.wis), "type": "radiant"}], "range": 60, "long_range": 60, "reach": 5, "magic": true, "spell_attack": true}
+		var arrow = {"id": "arrow", "name": "Luminous Arrow", "melee": false, "to_hit": int(e.get("attack", 4)), "damage": [{"dice": "%s+%d" % [_star_die(c), int(c.mods.wis)], "type": "radiant"}], "range": 60, "long_range": 60, "reach": 5, "magic": true, "spell_attack": true}
 		add.call("luminous_arrow", "Luminous Arrow", "bonus", "enemy", 60, "Ranged spell attack, 1d8+WIS radiant.", "", 1, {"atk": arrow})
 	# Arcane Recovery, after a short rest: regain expended slots one at a time, up to the level budget.
 	if f.has("arcane_recovery") and not s.in_combat and int(c.get("arcane_budget", 0)) > 0:
@@ -2130,10 +2480,135 @@ func _feature_actions(c: Dictionary) -> Array:
 			if s.in_combat and int(su.get("cast_serial", -1)) == int(c.get("turn", {}).get("serial", -2)):
 				out[-1].enabled = false
 				out[-1].reason = "Starts on your next turn"
+	out.append_array(_subclass_actions(c, add))
 	out.append_array(_repeat_actions(c))
 	return out
 
-## The creature's best ranged weapon attack (no spell attacks), or {}.
+## Subclass actions added in the 2026-11 audit (see _subclass_feature for what they do).
+func _subclass_actions(c: Dictionary, _add: Callable) -> Array:
+	var out: Array = []
+	var f: Dictionary = c.features
+	var t: Dictionary = c.get("turn", {})
+	var raging: bool = has_tag(c, "rage")
+	var gate = func(ok: bool, why: String) -> void:
+		if not ok and not out.is_empty():
+			out[-1].enabled = false
+			out[-1].reason = why
+	var mk = func(id: String, name: String, cost: String, target: String, rng: int, desc: String, res: String = "", res_n: int = 1, extra := {}) -> void:
+		var a = _act(id, name, "feature", cost, target, rng, desc, extra)
+		a.cat = "feature"
+		if res != "":
+			a.res = res
+			a.res_n = res_n
+			if res_left(c, res) < res_n:
+				a.enabled = false
+				a.reason = "No uses left"
+		out.append(a)
+	# --- Barbarian
+	if f.has("intimidating_presence"):
+		mk.call("intimidating_presence", "Intimidating Presence", "action", "enemy", 30, "A creature you can see within 30 ft: WIS save (DC %d) or frightened of you until the end of your next turn." % int(c.vals.get("cha_dc", 10)))
+	if f.has("zealous_presence"):
+		mk.call("zealous_presence", "Zealous Presence", "bonus", "self", 60, "Up to ten allies within 60 ft (you included) have advantage on attack rolls and saves until the start of your next turn.", "zealous_presence")
+	if f.has("storm_aura") and raging:
+		var env: String = str(c.choices.get("storm_aura", "desert"))
+		var sd := {"desert": "Each other creature within 10 ft takes %d fire damage." % int(c.vals.storm_aura), "sea": "One creature within 10 ft: DEX save or %dd6 lightning damage (half on a success)." % int(c.vals.storm_aura_dice), "tundra": "Up to %s creatures within 10 ft gain %d temporary HP." % ["all", int(c.vals.storm_aura)]}
+		mk.call("storm_aura", "Storm Aura (%s)" % env.capitalize(), "bonus", "enemy" if env == "sea" else "self", 10, sd.get(env, ""))
+	for e in c.effects:
+		if e.get("tag", "") == "wild_surge" and raging:
+			match int(e.get("roll", 0)):
+				2: mk.call("surge_teleport", "Wild Surge: Teleport", "bonus", "point", 30, "Teleport up to 30 ft to an unoccupied space you can see.")
+				3: mk.call("surge_spirit", "Wild Surge: Spirit", "bonus", "enemy", 30, "An intangible spirit bursts next to a creature within 30 ft: it and creatures within 5 ft of it make a DEX save or take 1d6 force damage.")
+				8: mk.call("surge_bolt", "Wild Surge: Bolt of Light", "bonus", "enemy", 30, "A creature within 30 ft: CON save or 1d6 radiant damage and blinded until the start of your next turn.")
+	# --- Monk
+	if f.has("stillness_of_mind"):
+		mk.call("stillness_of_mind", "Stillness of Mind", "action", "self", 0, "End one effect on yourself that is charming or frightening you.")
+		gate.call(has_cond(c, "charmed") or has_cond(c, "frightened"), "You aren't charmed or frightened")
+	if f.has("empty_body") and not has_tag(c, "empty_body"):
+		mk.call("empty_body", "Empty Body", "action", "self", 0, "4 ki: invisible for 1 minute, and resistance to all damage but force.", "ki", 4)
+	if f.has("wholeness_of_body"):
+		mk.call("wholeness_of_body", "Wholeness of Body", "action", "self", 0, "Regain %d hit points." % (3 * int(c.class_levels.get("monk", 6))), "wholeness_of_body")
+	if f.has("quivering_palm"):
+		for o in all_combatants():
+			if str(o.get("qp_by", "")) == c.id and alive(o):
+				mk.call("quivering_palm_end", "Quivering Palm: %s" % o.name, "action", "self", 5000, "End the vibrations in %s: CON save (DC %d) or drop to 0 HP; on a success, 10d10 necrotic damage." % [o.name, int(c.vals.ki_dc)], "", 1, {"qp_target": o.id})
+	if f.has("shadow_step"):
+		mk.call("shadow_step", "Shadow Step", "bonus", "point", 60, "From dim light or darkness, teleport up to 60 ft to dim light or darkness; advantage on your next melee attack this turn.")
+		gate.call(Lighting.level_at(self, c.pos) != Lighting.BRIGHT, "You must be in dim light or darkness")
+	if f.has("arms_of_the_astral_self") and not has_tag(c, "astral_arms"):
+		mk.call("astral_arms", "Arms of the Astral Self", "bonus", "self", 10, "1 ki, 10 minutes: unarmed strikes use WIS, reach 10 ft and deal force damage. Creatures within 10 ft: DEX save or 2 martial arts dice of force damage.", "ki", 1)
+	if f.has("path_of_the_kensei") and not has_tag(c, "kensei_shot"):
+		mk.call("kensei_shot", "Kensei's Shot", "bonus", "self", 0, "This turn, your ranged weapon attacks deal 1d4 extra damage.")
+	if f.has("searing_sunburst"):
+		mk.call("searing_sunburst", "Searing Sunburst", "action", "point", 150, "A 20-ft-radius burst of light: CON save (DC %d) or 2d6 radiant damage." % int(c.vals.ki_dc), "", 1, {"area": {"shape": "sphere", "size": 20}})
+	# --- Rogue
+	if f.has("psychic_veil") and not has_cond(c, "invisible"):
+		mk.call("psychic_veil", "Psychic Veil", "action", "self", 0, "Become invisible for 1 hour, until you damage a creature or force a save (once per long rest, or spend a Psionic Energy die).")
+	# --- Ranger
+	if f.has("multiattack_volley"):
+		var wm := best_melee(c)
+		if str(c.choices.get("multiattack_volley", "whirlwind")) == "whirlwind":
+			if not wm.is_empty():
+				mk.call("whirlwind_attack", "Whirlwind Attack", "action", "self", 5, "A melee attack against every enemy within 5 ft.", "", 1, {"multi_atk": wm})
+		else:
+			var wr := _best_ranged_weapon(c)
+			if not wr.is_empty():
+				mk.call("volley", "Volley", "action", "point", int(wr.get("range", 80)), "A ranged attack against every enemy within 10 ft of a point you can see.", "", 1, {"multi_atk": wr, "area": {"shape": "sphere", "size": 10}})
+	if f.has("writhing_tide") and not has_tag(c, "writhing_tide"):
+		mk.call("writhing_tide", "Writhing Tide", "bonus", "self", 0, "Your swarm lifts you: fly 10 ft for 1 minute.", "writhing_tide")
+	if f.has("misty_wanderer"):
+		mk.call("misty_wanderer", "Misty Step (Misty Wanderer)", "bonus", "point", 30, "Teleport up to 30 ft without a spell slot.", "misty_wanderer")
+	# --- Fighter
+	if f.has("giants_might") and not has_tag(c, "giants_might"):
+		mk.call("giants_might", "Giant's Might", "bonus", "self", 0, "1 minute: become Large, advantage on STR checks and saves, and once a turn your weapon hits deal extra damage.", "giants_might")
+	# --- Sorcerer
+	if f.has("dragon_wings") and not has_tag(c, "wings"):
+		mk.call("dragon_wings", "Dragon Wings", "bonus", "self", 0, "Sprout dragon wings: a flying speed equal to your speed.")
+	if f.has("otherworldly_wings") and not has_tag(c, "wings"):
+		mk.call("otherworldly_wings", "Otherworldly Wings", "bonus", "self", 0, "Spectral wings: fly 30 ft.")
+	if has_tag(c, "wings"):
+		mk.call("fold_wings", "Fold Wings", "bonus", "self", 0, "Dismiss your wings.")
+	if f.has("unearthly_recovery"):
+		mk.call("unearthly_recovery", "Unearthly Recovery", "bonus", "self", 0, "Below half HP: regain half your hit point maximum.", "unearthly_recovery")
+		gate.call(c.hp < eff_max_hp(c) / 2, "Only below half your hit points")
+	if f.has("warping_implosion"):
+		mk.call("warping_implosion", "Warping Implosion", "action", "point", 120, "Teleport up to 120 ft; each creature within 30 ft of where you were: STR save or 3d10 force damage and pulled toward that space.", "warping_implosion")
+	if f.has("shadow_walk"):
+		mk.call("shadow_walk", "Shadow Walk", "bonus", "point", 120, "From dim light or darkness, teleport up to 120 ft to dim light or darkness.")
+		gate.call(Lighting.level_at(self, c.pos) != Lighting.BRIGHT, "You must be in dim light or darkness")
+	if f.has("tides_of_chaos"):
+		mk.call("tides_of_chaos", "Tides of Chaos", "free", "self", 0, "Advantage on your next attack roll or saving throw.", "tides_of_chaos")
+	if f.has("tempestuous_magic"):
+		mk.call("tempestuous_magic", "Tempestuous Magic", "bonus", "point", 10, "Right after casting a spell of 1st level or higher: fly up to 10 ft without provoking opportunity attacks.")
+		gate.call(t.get("cast_leveled_action", false) or t.get("cast_bonus", false), "Cast a spell of 1st level or higher first")
+	# --- Warlock
+	if f.has("indestructible_life"):
+		mk.call("indestructible_life", "Indestructible Life", "bonus", "self", 0, "Regain 1d8 + %d hit points." % int(c.class_levels.get("warlock", 14)), "indestructible_life")
+	if f.has("elemental_gift") and not has_tag(c, "elemental_flight"):
+		mk.call("elemental_gift", "Elemental Gift: Fly", "bonus", "self", 0, "Fly 30 ft for 10 minutes.", "elemental_gift")
+	# --- Wizard
+	if f.has("benign_transposition"):
+		mk.call("benign_transposition", "Benign Transposition", "action", "point", 30, "Teleport up to 30 ft; pick an ally's space to swap places with it.", "benign_transposition")
+	if f.has("hypnotic_gaze"):
+		mk.call("hypnotic_gaze", "Hypnotic Gaze", "action", "enemy", 5, "A creature within 5 ft that can see you: WIS save (DC %d) or charmed, incapacitated and speed 0 until the end of your next turn." % best_spell_dc(c))
+	# --- Bard
+	if f.has("countercharm"):
+		mk.call("countercharm", "Countercharm", "action", "self", 30, "Until the end of your next turn, you and allies within 30 ft have advantage on saves against being frightened or charmed.")
+	if f.has("mantle_of_inspiration"):
+		mk.call("mantle_of_inspiration", "Mantle of Inspiration", "bonus", "self", 60, "Spend a Bardic Inspiration: up to %d allies within 60 ft gain %d temporary HP." % [maxi(1, int(c.mods.cha)), _mantle_thp(c)], "bardic_inspiration")
+	if f.has("unsettling_words"):
+		mk.call("unsettling_words", "Unsettling Words", "bonus", "enemy", 60, "Spend a Bardic Inspiration: the creature subtracts the die from its next saving throw.", "bardic_inspiration")
+	# --- Druid
+	if f.has("spirit_totem"):
+		mk.call("spirit_totem", "Spirit Totem (Bear)", "bonus", "point", 60, "A 30-ft bear spirit aura for 1 minute: allies in it gain %d temporary HP and advantage on STR checks and saves." % (5 + int(c.class_levels.get("druid", 2))), "spirit_totem", 1, {"area": {"shape": "sphere", "size": 30}})
+		mk.call("spirit_totem_unicorn", "Spirit Totem (Unicorn)", "bonus", "point", 60, "A 30-ft unicorn spirit aura for 1 minute: when you heal with a spell, allies in it also regain %d HP." % int(c.class_levels.get("druid", 2)), "spirit_totem", 1, {"area": {"shape": "sphere", "size": 30}})
+	return out
+
+## Mantle of Inspiration: 5 temp HP, 8 at 5th level, 11 at 10th, 14 at 15th.
+func _mantle_thp(c: Dictionary) -> int:
+	var bl: int = int(c.class_levels.get("bard", 3))
+	return 5 if bl < 5 else (8 if bl < 10 else (11 if bl < 15 else 14))
+
+## The best ranged weapon attack (no spell attacks), or {}.
 func _best_ranged_weapon(c: Dictionary) -> Dictionary:
 	var best = {}
 	var best_v = -1.0
@@ -2170,9 +2645,22 @@ func _toggle_actions(c: Dictionary) -> Array:
 		if not opts.is_empty():
 			var cur: String = str(tg.get("maneuver", ""))
 			out.append(mk.call("maneuver", "Maneuver", "Apply a maneuver to your next hit (click to cycle): " + ", ".join(opts), cur.capitalize() if cur != "" else "off"))
+	if f.has("embodiment_of_the_law"):
+		out.append(mk.call("embodiment", "Embodiment of the Law", "Cast your next enchantment spell of 1st level or higher as a bonus action (%d use%s left)." % [res_left(c, "embodiment_of_the_law"), "" if res_left(c, "embodiment_of_the_law") == 1 else "s"], ""))
 	if f.has("metamagic") and not c.metamagic.is_empty():
 		var cur2: String = str(tg.get("metamagic", ""))
 		out.append(mk.call("metamagic", "Metamagic", "Apply metamagic to your next spell (click to cycle): " + ", ".join(c.metamagic), cur2.capitalize() if cur2 != "" else "off"))
+	if f.has("overchannel"):
+		out.append(mk.call("overchannel", "Overchannel", "Your next damaging wizard spell of 1st-5th level deals maximum damage (free once per long rest, then 2d12 necrotic per spell level to you).", ""))
+	if f.has("psychic_blades"):
+		out.append(mk.call("psychic_blades", "Psychic Blades", "Spend a Bardic Inspiration on your next weapon hit (once a turn) for extra psychic damage.", ""))
+	if f.has("blade_flourish"):
+		var cf: String = str(tg.get("flourish", ""))
+		out.append(mk.call("flourish", "Blade Flourish", "On your next weapon hit this turn, spend a Bardic Inspiration%s: add the die to the damage and Defensive (+AC), Slashing (hit another creature next to you) or Mobile (push the target). Click to cycle." % (" (a free d6 with none left: Master's Flourish)" if f.has("masters_flourish") else ""), cf.capitalize() if cf != "" else "off"))
+	if f.has("quivering_palm"):
+		out.append(mk.call("quivering", "Quivering Palm", "Spend 3 ki on your next unarmed hit to set lethal vibrations in the target; end them later with an action.", ""))
+	if f.has("hurl_through_hell") and res_left(c, "hurl_through_hell") > 0:
+		out.append(mk.call("hurl", "Hurl Through Hell", "Your next hit sends the target through the lower planes until the end of your next turn: 10d10 psychic when it returns (not fiends). Once per long rest.", ""))
 	return out
 
 func _unarmed(c: Dictionary) -> Dictionary:
@@ -2282,10 +2770,12 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 			if in_rope(c) != in_rope(t) or (in_rope(c) and not same_space(c, t)):
 				log_line("[color=#888]Attacks and spells can't cross a Rope Trick entrance%s.[/color]" % (": %s has to drop down first" % c.name if in_rope(c) else ""))
 				return false
-			if dist(c, t) > int(a.range) and int(a.range) > 0:
+			# Invoke Duplicity: a spell can be cast as though the cleric stood in a duplicate's space.
+			var via_dup: bool = a.kind == "spell" and t.id != c.id and _cast_from_duplicate(c, t.pos, int(a.range), t)
+			if dist(c, t) > int(a.range) and int(a.range) > 0 and not via_dup:
 				log_line("[color=#888]%s is out of range (%d ft > %d ft).[/color]" % [t.name, dist(c, t), int(a.range)])
 				return false
-			if t.id != c.id and not los(c, t):
+			if t.id != c.id and not los(c, t) and not via_dup:
 				log_line("[color=#888]No line of sight to %s.[/color]" % t.name)
 				return false
 			if t.id != c.id and sight_needed(a) and not can_see(c, t):
@@ -2295,10 +2785,11 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 	if rope_space(c) != "" and (a.target == "point" or (not a.get("area", {}).is_empty() and a.area.get("shape", "") != "emanation")):
 		log_line("[color=#888]%s can't reach the world outside the Rope Trick space.[/color]" % c.name)
 		return false
-	if a.target == "point" and int(a.range) > 0 and dist_to_cell(c, cellp) > int(a.range):
+	var from_dup: bool = a.kind == "spell" and a.target == "point" and _cast_from_duplicate(c, cellp, int(a.range), {})
+	if a.target == "point" and int(a.range) > 0 and dist_to_cell(c, cellp) > int(a.range) and not from_dup:
 		log_line("[color=#888]That point is out of range.[/color]")
 		return false
-	if a.target == "point" and not los_cells(c.pos, cellp):
+	if a.target == "point" and not los_cells(c.pos, cellp) and not from_dup:
 		log_line("[color=#888]No line of sight to that point.[/color]")
 		return false
 	match a.kind:
@@ -2340,6 +2831,20 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 			_basic(c, a, targets)
 	return true
 
+## Whether `c` can aim a spell at cell `p` (creature `t`, or {}) from one of its Invoke Duplicity duplicates:
+## in range and in line of sight of a duplicate's space (and able to see `t`, if the spell needs that).
+func _cast_from_duplicate(c: Dictionary, p: Vector2i, rng: int, t: Dictionary) -> bool:
+	for e in c.effects:
+		if e.get("tag", "") != "duplicity":
+			continue
+		for q in e.get("dups", []):
+			if not q is Vector2i:
+				continue
+			var d: int = cheb(q, p) * 5 if t.is_empty() else dist_to_cell(t, q)
+			if (rng <= 0 or d <= rng) and los_cells(q, p):
+				return true
+	return false
+
 func _toggle(c: Dictionary, a: Dictionary) -> void:
 	var tg: Dictionary = c.toggles
 	match a.key:
@@ -2361,6 +2866,9 @@ func _toggle(c: Dictionary, a: Dictionary) -> void:
 			mm.push_front("")
 			var j = mm.find(str(tg.get("metamagic", "")))
 			tg.metamagic = mm[(j + 1) % mm.size()]
+		"flourish":
+			var fo: Array = ["", "defensive", "slashing", "mobile"]
+			tg.flourish = fo[(fo.find(str(tg.get("flourish", ""))) + 1) % fo.size()]
 		_:
 			tg[a.key] = not tg.get(a.key, false)
 			if a.key == "reckless" and tg.reckless:
@@ -2506,6 +3014,7 @@ func _attack_with(c: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> 
 					var parts = weapon_damage(t, c, ra, rr, {})
 					parts.append({"amount": Dice.d(int(t.vals.get("superiority_die", 8))), "type": parts[0].type if parts.size() > 0 else "slashing"})
 					apply_damage(c, parts, t, {"attack": true, "melee": true, "magic": ra.get("magic", false), "crit": rr.crit})
+		_after_attack(c, t, res)
 		return res
 	# A player making their own attack decides on Divine Smite, Stunning Strike and maneuvers
 	# once they know it hit (and whether it was a crit). The damage waits for that answer.
@@ -2516,9 +3025,54 @@ func _attack_with(c: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> 
 			held.erase("target")
 			s.pending_hit = {"id": new_id("hit"), "cid": c.id, "tid": t.id, "atk": atk.duplicate(true), "res": held,
 				"power": power, "opts": opts.duplicate(true), "choices": choices}
+			redemption_broken(c, t)
 			return res
 	_attack_hit(c, t, atk, res, power, opts)
+	_after_attack(c, t, res)
 	return res
+
+## Reactions and bookkeeping once `c`'s attack on `t` has played out (hit or miss):
+##   Emissary of Redemption: attacking a creature ends the paladin's protection against it.
+##   Glorious Defense: the paladin whose reaction made the attack miss strikes back (res.counter).
+##   Soul of Vengeance: a creature under a Vow of Enmity that attacks draws the paladin's melee attack.
+func _after_attack(c: Dictionary, t: Dictionary, res: Dictionary) -> void:
+	redemption_broken(c, t)
+	var cid := str(res.get("counter", ""))
+	if cid != "":
+		var p := C(cid)
+		if not p.is_empty() and alive(p) and p.hp > 0 and alive(c) and c.hp > 0:
+			var w: Dictionary = best_melee(p)
+			# One weapon attack against the attacker if it is in range: a melee weapon if it can reach, else a ranged one.
+			if w.is_empty() or w.get("unarmed", false) or dist(p, c) > int(w.get("reach", 5)):
+				w = {}
+				var wr: Dictionary = _best_ranged_weapon(p)
+				if not wr.is_empty() and dist(p, c) <= int(wr.get("long_range", wr.get("range", 0))):
+					w = wr
+			if not w.is_empty():
+				log_line("%s strikes back (Glorious Defense)!" % nm(p))
+				_attack_with(p, c, w, {"opportunity": true})
+	_soul_of_vengeance(c)
+
+## Soul of Vengeance (Oath of Vengeance 15th): when a creature under the paladin's Vow of Enmity makes an attack,
+## the paladin can use its reaction to make a melee weapon attack against it if it is within reach.
+func _soul_of_vengeance(attacker: Dictionary) -> void:
+	if not alive(attacker) or attacker.hp <= 0:
+		return
+	for e in attacker.effects.duplicate():
+		if e.get("tag", "") != "vow_of_enmity":
+			continue
+		var p := C(str(e.get("src", "")))
+		if p.is_empty() or not p.get("features", {}).has("soul_of_vengeance") or not alive(p) or p.hp <= 0 or not can_react(p):
+			continue
+		var w: Dictionary = best_melee(p)
+		if w.is_empty() or w.get("unarmed", false) or dist(p, attacker) > int(w.get("reach", 5)):
+			continue
+		if not fix_use(p, "soul_of_vengeance", true, "%s, under your Vow of Enmity, attacked. Strike it with your reaction (Soul of Vengeance)?" % attacker.name):
+			continue
+		use_reaction(p)
+		log_line("%s answers with vengeance (Soul of Vengeance)!" % nm(p))
+		_attack_with(p, attacker, w, {"opportunity": true})
+		return
 
 ## What `c` could still add to a weapon hit it has just landed: smite slot levels, Stunning Strike,
 ## maneuvers. Options already armed with a toggle aren't offered again.
@@ -2585,7 +3139,13 @@ func _attack_hit(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary,
 	var parts2 = weapon_damage(c, t, atk, res, wctx)
 	# A slayer weapon against its foe, a Vicious Weapon on a 20 (Inventory).
 	parts2.append_array(Inventory.hit_extra(c, t, atk, res))
-	var dealt = apply_damage(t, parts2, c, {"attack": true, "melee": melee, "ranged_weapon": not melee and not atk.get("spell_attack", false), "magic": atk.get("magic", false) or atk.get("spell_attack", false), "crit": res.crit, "radiant": _has_type(parts2, "radiant"), "silver": atk.get("silver", false)})
+	# Sacred Weapon makes the paladin's weapon magical.
+	var sacred: bool = has_tag(c, "sacred_weapon") and is_weapon_attack(atk)
+	var dealt = apply_damage(t, parts2, c, {"attack": true, "melee": melee, "ranged_weapon": not melee and not atk.get("spell_attack", false), "magic": atk.get("magic", false) or atk.get("spell_attack", false) or sacred, "crit": res.crit, "radiant": _has_type(parts2, "radiant"), "silver": atk.get("silver", false)})
+	# Inspiring Smite (Oath of Glory): right after Divine Smite damage, a bonus action and Channel Divinity share
+	# out temporary hit points.
+	if wctx.get("divine_smite", false):
+		_inspiring_smite(c)
 	if res.crit and is_turn_of(c):
 		c.turn.gwm_bonus = true
 	if is_turn_of(c) and c.turn.get("killed", false):
@@ -2593,10 +3153,109 @@ func _attack_hit(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary,
 	if atk.get("drain", false) and dealt > 0:
 		heal_creature(c, dealt / 2, c, "Vampiric Touch")
 	_on_hit_riders(c, t, atk, res, opts)
+	_subclass_after_hit(c, t, atk, res, wctx, dealt)
 	# Magic weapon and poison riders (Inventory: Giant Slayer, Mace of Disruption, Dagger of Venom, basic poison).
 	Inventory.on_weapon_hit(self, c, t, atk, res)
 	for se in wctx.get("smite_hits", []):
 		_smite_rider(c, t, se)
+
+## Subclass effects once a hit has landed (after its damage).
+func _subclass_after_hit(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary, wctx: Dictionary, dealt: int) -> void:
+	var f: Dictionary = c.features
+	var tg: Dictionary = c.get("toggles", {})
+	var melee: bool = atk.get("melee", true)
+	var my_turn: bool = is_turn_of(c)
+	var once: Dictionary = c.get("turn", {}).get("once", {}) if c.get("turn", {}) is Dictionary else {}
+	if c.get("turn", {}) is Dictionary and not c.get("turn", {}).is_empty() and not c.turn.has("once"):
+		c.turn.once = once
+	# Wails from the Grave (Phantom 3rd): after Sneak Attack, another creature within 30 ft of the target takes
+	# half the Sneak Attack dice as necrotic damage (PB times per long rest).
+	if wctx.get("sneak", false) and res_left(c, "wails_from_the_grave") > 0:
+		for o in enemies_of(c):
+			if o.id != t.id and alive(o) and o.hp > 0 and dist(o, t) <= 30 and dist(c, o) <= 30:
+				spend_res(c, "wails_from_the_grave")
+				log_line("  A wail from the grave strikes %s." % nm(o))
+				apply_damage(o, [{"amount": Dice.roll("%dd6" % maxi(1, ceili(int(c.vals.sneak_dice) / 2.0))).total, "type": "necrotic"}], c, {"magic": true})
+				break
+	# Rend Mind (Soulknife 17th): Sneak Attack with a psychic blade: WIS save or stunned for 1 minute (once per long rest).
+	if wctx.get("sneak", false) and atk.get("psychic_blade", false) and res_left(c, "rend_mind") > 0 and alive(t):
+		spend_res(c, "rend_mind")
+		var dc: int = 8 + int(c.prof) + int(c.mods.dex)
+		if not saving_throw(t, "wis", dc, c, {}):
+			add_effect(t, {"name": "Rend Mind", "cond": "stunned", "src": c.id, "rounds": 10, "tick_cid": c.id, "save_ends": {"ability": "wis", "dc": dc}})
+	# Form of the Beast: a bite heals PB once a turn while below half HP.
+	if str(atk.get("beast", "")) == "bite" and my_turn and not once.get("beast_bite", false) and c.hp < eff_max_hp(c) / 2:
+		once.beast_bite = true
+		heal_creature(c, int(c.prof), c, "Bite")
+	# Blade Flourish effects (the die was added to the damage in _subclass_riders).
+	var fl: Dictionary = c.get("turn", {}).get("flourish", {}) if c.get("turn", {}) is Dictionary else {}
+	if not fl.is_empty() and str(fl.get("tid", "")) == t.id:
+		c.turn.erase("flourish")
+		var fv: int = int(fl.value)
+		match str(fl.kind):
+			"defensive":
+				add_effect(c, {"name": "Defensive Flourish", "src": c.id, "mods": {"ac": fv}, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+			"slashing":
+				for o in enemies_of(c):
+					if o.id != t.id and alive(o) and dist(c, o) <= 5:
+						apply_damage(o, [{"amount": fv, "type": str(atk.damage[0].type)}], c, {"magic": atk.get("magic", false)})
+						break
+			"mobile":
+				if alive(t) and size_rank(t) <= 3:
+					push_creature(t, center_of(c), 5 + fv - fv % 5)
+	# Unwavering Mark (Cavalier 3rd): a melee hit marks the target until the end of the cavalier's next turn.
+	if f.has("unwavering_mark") and melee and alive(t) and hostile(c, t):
+		add_effect(t, {"name": "Unwavering Mark", "tag": "unwavering_mark", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+	# Agile Parry (Kensei 3rd): an unarmed strike on its turn gives +2 AC until the start of its next turn.
+	if f.has("path_of_the_kensei") and atk.get("unarmed", false) and my_turn:
+		add_effect(c, {"name": "Agile Parry", "src": c.id, "mods": {"ac": 2}, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+	# Quivering Palm (Open Hand 17th), armed: 3 ki set lethal vibrations in the target.
+	if tg.get("quivering", false) and atk.get("unarmed", false) and f.has("quivering_palm") and res_left(c, "ki") >= 3 and alive(t):
+		spend_res(c, "ki", 3)
+		tg.quivering = false
+		for o in all_combatants():
+			o.erase("qp_by")
+		t.qp_by = c.id
+		log_line("  %s sets deadly vibrations in %s's body (Quivering Palm)." % [nm(c), nm(t)])
+	# Physician's Touch (Mercy 6th): Hand of Harm also poisons until the end of the monk's next turn.
+	if c.get("turn", {}).get("harm_hit", false) and f.has("physicians_touch") and alive(t):
+		c.turn.harm_hit = false
+		add_effect(t, {"name": "Hand of Harm", "cond": "poisoned", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+	# Hurl Through Hell (Fiend 14th), armed: the target vanishes into the lower planes until the end of the warlock's
+	# next turn, then returns and takes 10d10 psychic damage unless it is a fiend.
+	if tg.get("hurl", false) and res_left(c, "hurl_through_hell") > 0 and alive(t) and hostile(c, t):
+		spend_res(c, "hurl_through_hell")
+		tg.hurl = false
+		log_line("  %s hurls %s through the lower planes!" % [nm(c), nm(t)])
+		add_effect(t, {"name": "Hurled Through Hell", "cond": "banished", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end",
+			"on_end_damage": {"dice": "10d10", "type": "psychic", "not_type": "fiend"}, "home": t.pos})
+	# Form of the Beast claws: once a turn, attacking with the claws gives one more claw attack.
+	if str(atk.get("beast", "")) == "claws" and my_turn and not once.get("beast_claws", false) and alive(t) and t.hp > 0:
+		once.beast_claws = true
+		log_line("%s rakes again with its claws." % nm(c))
+		_attack_with(c, t, atk, {"bonus_attack": true})
+
+## Inspiring Smite (Oath of Glory 3rd, Channel Divinity): immediately after dealing Divine Smite damage, the paladin
+## uses a bonus action to share 2d8 + paladin level temporary HP among creatures of its choice within 30 ft (itself
+## included). The game spreads it over the most hurt allies, as evenly as it can (temporary HP don't stack).
+func _inspiring_smite(c: Dictionary) -> void:
+	if not c.features.has("inspiring_smite") or res_left(c, "channel_divinity") <= 0 or not is_turn_of(c) or not can_pay(c, "bonus"):
+		return
+	var pool := allies_of(c).filter(func(o): return alive(o) and o.hp > 0 and dist(c, o) <= 30)
+	if pool.is_empty():
+		return
+	if not fix_use(c, "inspiring_smite", true, "You smote with divine power. Use a bonus action and Channel Divinity for Inspiring Smite (2d8 + %d temporary HP shared within 30 ft)?" % int(c.class_levels.get("paladin", 3))):
+		return
+	spend_res(c, "channel_divinity")
+	pay(c, "bonus")
+	var total: int = Dice.roll("2d8").total + int(c.class_levels.get("paladin", 3))
+	pool.sort_custom(func(x, y): return float(x.hp) / maxf(1.0, float(eff_max_hp(x))) < float(y.hp) / maxf(1.0, float(eff_max_hp(y))))
+	# Up to four creatures, each getting at least 5.
+	var n: int = clampi(total / 5, 1, mini(4, pool.size()))
+	log_line("%s's smite inspires the party (%d temporary HP)." % [nm(c), total])
+	for i in n:
+		var share: int = total / n + (1 if i < total % n else 0)
+		grant_temp_hp(pool[i], share, "Inspiring Smite")
 
 ## Riders that are spent even when the weapon attack misses:
 ##   spent_on_miss: Zephyr Strike's one charged attack.
@@ -2726,7 +3385,9 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 	var crit_mult = 2 if crit else 1
 	var wpn: bool = not atk.get("spell_attack", false)  # weapon-only riders skip Spiritual Weapon and other spell attacks
 	var dmg_dice = func(expr: String, typ: String, label: String) -> void:
-		var rr: Dictionary = Dice.roll(expr, {"crit": crit})
+		# Destructive Wrath can max lightning or thunder dice (Divine Strike of a Tempest cleric).
+		var maxit: bool = typ in ["lightning", "thunder"] and destructive_wrath_ok(c, expr, crit)
+		var rr: Dictionary = Dice.roll(expr, {"crit": crit, "max": maxit})
 		var amt: int = rr.total
 		faces.append_array(rr.dice)
 		parts.append({"amount": amt, "type": typ})
@@ -2754,6 +3415,7 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 		if ok:
 			_use_once_per_turn(c, "sneak")
 			dmg_dice.call("%dd6" % int(c.vals.sneak_dice), weapon_type, "Sneak Attack")
+			ctx.sneak = true
 	# Divine Smite (toggle, consumed on use).
 	var smite_lv = int(c.get("toggles", {}).get("smite", 0))
 	if smite_lv > 0 and melee and not atk.get("spell_attack", false):
@@ -2761,6 +3423,7 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 		if lv > 0 and spend_slot(c, lv):
 			var n = mini(5, 1 + lv) + (1 if t.get("type", "") in ["undead", "fiend"] else 0)
 			dmg_dice.call("%dd8" % n, "radiant", "Divine Smite")
+			ctx.divine_smite = true
 			fx("burst", t.pos, t.pos, "#fff2a8")
 		c.toggles.smite = 0
 	if c.features.has("improved_divine_smite") and melee and wpn:
@@ -2772,6 +3435,10 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 			once.divine_strike = true
 			var typ: String = weapon_type if f == "divine_strike_weapon" else f.replace("divine_strike_", "")
 			dmg_dice.call("%dd8" % int(c.vals.get("divine_strike_dice", 1)), typ, "Divine Strike")
+			# Order's Wrath (Order Domain 17th): the struck creature is cursed until the start of the cleric's
+			# next turn; the next ally to hit it deals 2d8 psychic more.
+			if c.features.has("orders_wrath") and alive(t):
+				add_effect(t, {"name": "Order's Wrath", "tag": "orders_wrath", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
 	if c.features.has("divine_fury") and has_tag(c, "rage") and wpn and my_turn and not once.get("divine_fury", false):
 		once.divine_fury = true
 		dmg_dice.call("1d6+%d" % (c.class_levels.get("barbarian", 3) / 2), "radiant", "Divine Fury")
@@ -2787,9 +3454,17 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 	if c.get("turn", {}).get("ambush_extra", false) and not once.get("ambush", false) and int(c.turn.attacks) == 0:
 		once.ambush = true
 		dmg_dice.call("1d8", weapon_type, "Dread Ambusher")
+	for rp in _subclass_riders(c, t, atk, res, crit, weapon_type, once, my_turn, wpn, melee):
+		faces.append_array(rp.get("faces", []))
+		parts.append({"amount": int(rp.amount), "type": str(rp.type)})
+		notes.append("%s %d" % [rp.label, int(rp.amount)])
 	for rp in _caster_riders(c, t, "spell_attack" if atk.get("spell_attack", false) else "weapon", crit, weapon_type):
 		parts.append(rp)
 		notes.append("%s %d" % [rp.label, rp.amount])
+	var ow: int = orders_wrath_bonus(c, t, crit)
+	if ow > 0:
+		parts.append({"amount": ow, "type": "psychic"})
+		notes.append("Order's Wrath %d" % ow)
 	for e in t.effects:
 		var tag: String = e.get("tag", "")
 		if e.get("src", "") != c.id:
@@ -2857,6 +3532,7 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 	# Hand of Harm (once per turn, monk unarmed).
 	if c.features.has("hand_of_harm") and atk.get("unarmed", false) and not once.get("harm", false) and res_left(c, "ki") >= 2:
 		once.harm = true
+		c.turn.harm_hit = true
 		spend_res(c, "ki")
 		dmg_dice.call("1d%d+%d" % [int(c.vals.martial_die), int(c.mods.wis)], "necrotic", "Hand of Harm")
 	# Monster on-hit extra damage (no save).
@@ -2868,6 +3544,14 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 	if wpn and not parts.is_empty():
 		for pen in mod_list(c, "weapon_damage_penalty"):
 			parts[0].amount = maxi(1, int(parts[0].amount) - Dice.roll(str(pen)).total)
+	# Death Strike (Assassin 17th): a creature that hasn't acted yet in the first round makes a CON save
+	# (DC 8 + DEX + PB) or takes double damage.
+	if c.features.has("death_strike") and wpn and s.round <= 1 and not t.get("acted", false) and not once.get("death_strike", false):
+		once.death_strike = true
+		if not saving_throw(t, "con", 8 + int(c.prof) + int(c.mods.dex), c, {}):
+			for p in parts:
+				p.amount = int(p.amount) * 2
+			notes.append("Death Strike: double damage")
 	# Ray of Enfeeblement: half damage with Strength-based weapon attacks.
 	if wpn and mod_any(c, "half_str_damage") and str(atk.get("ability", "str" if melee else "dex")) == "str":
 		for p in parts:
@@ -2877,6 +3561,74 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 	if not notes.is_empty():
 		log_line("    (%s)" % ", ".join(notes))
 	return parts
+
+## Subclass extra damage on a hit (weapon_damage). Each entry: {amount, type, label, faces}.
+func _subclass_riders(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary, crit: bool, wtype: String, once: Dictionary, my_turn: bool, wpn: bool, melee: bool) -> Array:
+	var out: Array = []
+	var f: Dictionary = c.features
+	var tg: Dictionary = c.get("toggles", {})
+	var roll = func(expr: String, typ: String, label: String) -> void:
+		var rr: Dictionary = Dice.roll(expr, {"crit": crit})
+		out.append({"amount": int(rr.total), "type": typ, "label": label, "faces": rr.dice})
+	var flat = func(n: int, typ: String, label: String) -> void:
+		if n > 0:
+			out.append({"amount": n, "type": typ, "label": label, "faces": []})
+	# Song of Victory (Bladesinging 14th): + INT to melee weapon damage while the Bladesong lasts.
+	if f.has("song_of_victory") and has_tag(c, "bladesong") and melee and wpn:
+		flat.call(maxi(1, int(c.mods.int)), wtype, "Song of Victory")
+	# Genie's Wrath (Genie 1st): once on each of its turns, + PB damage of the patron's type.
+	if f.has("genies_wrath") and my_turn and not once.get("genie", false):
+		once.genie = true
+		flat.call(int(c.prof), str(Rules.GENIE_TYPES.get(str(c.choices.get("genie_kind", "efreeti")), "fire")), "Genie's Wrath")
+	if not wpn:
+		return out
+	# Foe Slayer (ranger 20th): once on each of its turns, + WIS to the damage.
+	if f.has("foe_slayer") and my_turn and not once.get("foe_slayer", false) and hostile(c, t):
+		once.foe_slayer = true
+		flat.call(maxi(0, int(c.mods.wis)), wtype, "Foe Slayer")
+	# Giant's Might (Rune Knight 3rd): once on each turn, +1d6 (1d8 at 10th, 1d10 at 18th).
+	if has_tag(c, "giants_might") and not once.get("giants_might", false):
+		once.giants_might = true
+		var fl: int = int(c.class_levels.get("fighter", 3))
+		roll.call("1d6" if fl < 10 else ("1d8" if fl < 18 else "1d10"), wtype, "Giant's Might")
+	# Psionic Strike (Psi Warrior 3rd): once on each turn, a Psionic Energy die + INT force to a target within 30 ft.
+	# Spent automatically while at least one die stays back for Protective Field.
+	if f.has("psionic_power") and not once.get("psionic_strike", false) and res_left(c, "psi_dice") >= 2 and dist(c, t) <= 30:
+		once.psionic_strike = true
+		spend_res(c, "psi_dice")
+		roll.call("1d%d+%d" % [int(c.vals.get("psi_die", 6)), maxi(1, int(c.mods.int))], "force", "Psionic Strike")
+	# Empowered Arms (Body of the Astral Self 17th): once on each turn, + a martial arts die with the astral arms.
+	if atk.get("astral", false) and f.has("body_of_the_astral_self") and not once.get("empowered_arms", false):
+		once.empowered_arms = true
+		roll.call("1d%d" % int(c.vals.get("martial_die", 10)), "force", "Empowered Arms")
+	# Psychic Blades (College of Whispers 3rd): spend a Bardic Inspiration once a turn for psychic damage.
+	if tg.get("psychic_blades", false) and f.has("psychic_blades") and res_left(c, "bardic_inspiration") > 0 and not once.get("whisper_blades", false):
+		once.whisper_blades = true
+		spend_res(c, "bardic_inspiration")
+		tg.psychic_blades = false
+		var bl: int = int(c.class_levels.get("bard", 3))
+		roll.call("%dd6" % (2 if bl < 5 else (3 if bl < 10 else (5 if bl < 15 else 8))), "psychic", "Psychic Blades")
+	# Blade Flourish (College of Swords 3rd): a Bardic Inspiration die (a d6 with Master's Flourish, free) to the damage.
+	var fl_kind: String = str(tg.get("flourish", ""))
+	if fl_kind != "" and f.has("blade_flourish") and my_turn and not once.get("flourish", false):
+		var free: bool = f.has("masters_flourish") and res_left(c, "bardic_inspiration") == 0
+		if res_left(c, "bardic_inspiration") > 0 or free:
+			once.flourish = true
+			if not free:
+				spend_res(c, "bardic_inspiration")
+			tg.flourish = ""
+			var die: int = 6 if free else int(c.vals.get("bardic_die", 6))
+			var fv: int = Dice.d(die) * (2 if crit else 1)
+			out.append({"amount": fv, "type": wtype, "label": "%s Flourish" % fl_kind.capitalize(), "faces": []})
+			c.turn.flourish = {"kind": fl_kind, "value": fv, "tid": t.id}
+	# Violent Attraction (Graviturgy 10th): a graviturgist's reaction adds 1d10 to an ally's weapon hit (60 ft).
+	for p in allies_of(c):
+		if res_left(p, "violent_attraction") > 0 and can_react(p) and dist(p, t) <= 60 and p.id != t.id and (crit or int(t.hp) <= 12):
+			spend_res(p, "violent_attraction")
+			use_reaction(p)
+			roll.call("1d10", wtype, "%s's Violent Attraction" % p.name)
+			break
+	return out
 
 ## Extra damage `c` deals to `t` because of a mark or curse it placed (mods.vulnerable_to_caster).
 ## kind: "weapon" (weapon attack), "spell_attack" (spell attack roll), "spell" (any other damaging spell).
@@ -3152,6 +3904,9 @@ func _make_effect(src: Dictionary, sp: Dictionary, e: Dictionary, dc: int, save_
 		out.end_on_damage = true
 	if sp.get("id", "") in ["hunters_mark", "hex"]:
 		out.tag = sp.id
+	# Contagion and the illness it brings are a disease (Divine Health, Lay on Hands, Lesser Restoration).
+	if sp.get("id", "") in DISEASE_SPELLS:
+		out.disease = true
 	if str(e.get("tag", "")) != "":
 		out.tag = e.tag
 	out.dc = dc
@@ -3219,6 +3974,10 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		targets = targets.slice(0, max_t)
 	# Pay.
 	pay(c, cost)
+	if a.get("embodiment", false) and cost == "bonus" and res_left(c, "embodiment_of_the_law") > 0:
+		spend_res(c, "embodiment_of_the_law")
+		c.toggles.embodiment = false
+		log_line("%s speaks with the Embodiment of the Law." % nm(c))
 	if str(a.get("item_uid", "")) != "":
 		# A wand's charges or a scroll (Inventory). A failed check to read a scroll spends the action.
 		if not Inventory.spend_for_cast(self, c, a, slot):
@@ -3268,6 +4027,12 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 				end_concentration(c, true)
 			return true
 		targets = kept
+	# Emissary of Redemption: casting a spell on a creature ends the paladin's protection against it.
+	for t in targets:
+		if t is Dictionary and t.get("id", "") != c.id:
+			redemption_broken(c, t)
+	# Which class cast it (Elder Champion: disadvantage on saves against the paladin's own spells).
+	c.casting_class = str(a.get("class", ""))
 	if cbd.is_empty():
 		log_line("  [color=#999](%s has no combat automation — the DM resolves its effects.)[/color]" % sp.name)
 		return true
@@ -3278,16 +4043,64 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		var handled: bool = call("_sp_" + special, c, sp, cbd, targets, ctx)
 		if handled:
 			_after_cast(c, sp, ctx)
+			_voice_of_authority(c, slot, targets, opts)
 			return true
 	_generic_spell(c, sp, cbd, targets, ctx)
 	_after_cast(c, sp, ctx)
+	_voice_of_authority(c, slot, targets, opts)
 	return true
+
+## Voice of Authority (Order Domain): after a spell of 1st level or higher that targets an ally, that ally (the
+## first one, if several) can use its reaction to make one weapon attack against a creature the cleric can see:
+## opts.voice_target if given, else the nearest foe in the ally's reach.
+func _voice_of_authority(c: Dictionary, slot: int, targets: Array, opts: Dictionary) -> void:
+	if not c.features.has("voice_of_authority") or slot < 1:
+		return
+	for ally in targets:
+		if ally.id == c.id or hostile(c, ally) or not alive(ally) or ally.hp <= 0 or not can_react(ally) or is_incapacitated(ally):
+			continue
+		var pick: Dictionary = {}
+		var atk: Dictionary = {}
+		var want: Dictionary = C(str(opts.get("voice_target", "")))
+		var foes: Array = [want] if not want.is_empty() else enemies_of(c)
+		foes = foes.filter(func(o): return alive(o) and o.hp > 0 and hostile(c, o) and can_see(c, o))
+		foes.sort_custom(func(x, y): return dist(ally, x) < dist(ally, y))
+		for o in foes:
+			for w in attacks_of(ally):
+				if w.get("spell_attack", false) or w.get("cost", "attack") != "attack":
+					continue
+				var reach: int = int(w.get("reach", 5)) if w.get("melee", true) else int(w.get("range", 0))
+				if dist(ally, o) <= reach and los(ally, o):
+					atk = w
+					break
+			if not atk.is_empty():
+				pick = o
+				break
+		if pick.is_empty():
+			return
+		use_reaction(ally)
+		log_line("%s's Voice of Authority spurs %s to strike at %s!" % [nm(c), nm(ally), nm(pick)])
+		_attack_with(ally, pick, atk, {"opportunity": true})
+		return
 
 func _after_cast(c: Dictionary, sp: Dictionary, ctx: Dictionary) -> void:
 	var cb = sp.get("combat", null)
 	if cb is Dictionary and cb.get("repeat", null) is Dictionary:
 		_start_repeat(c, sp, cb, ctx)
 	_after_cast_wards(c, sp, ctx)
+	# Heart of the Storm (Storm Sorcery 6th): a 1st+ level spell dealing lightning or thunder damage makes the storm
+	# lash out: enemies within 10 ft take half the sorcerer level in lightning or thunder damage.
+	if c.features.has("heart_of_the_storm") and int(sp.get("level", 0)) >= 1 and cb is Dictionary:
+		var typ := ""
+		for d in cb.get("damage", []):
+			if str(d.get("type", "")) in ["lightning", "thunder"]:
+				typ = str(d.type)
+				break
+		if typ != "":
+			var amt: int = maxi(1, int(c.class_levels.get("sorcerer", 6)) / 2)
+			for o in enemies_of(c):
+				if alive(o) and o.hp > 0 and dist(o, c) <= 10:
+					apply_damage(o, [{"amount": amt, "type": typ}], c, {"magic": true})
 
 # ---------------------------------------------------------------- repeatable spells
 # combat.repeat: what the caster can do again on later turns while the spell lasts (Call Lightning's
@@ -3489,12 +4302,35 @@ func _spell_damage(c: Dictionary, sp: Dictionary, cbd: Dictionary, ctx: Dictiona
 			if c.features.has("empowered_evocation") and sp.get("school", "") == "evocation" and ctx.entry.get("class", "") == "wizard": flat += int(c.mods.int)
 			if c.features.has("elemental_affinity") and typ == str(c.choices.get("dragon_ancestor", "fire")): flat += int(c.mods.cha)
 			if c.features.has("alchemical_savant") and ctx.entry.get("class", "") == "artificer" and typ in ["acid", "fire", "necrotic", "poison"]: flat += maxi(1, int(c.mods.int))
+			# Radiant Soul (Celestial 6th): + CHA to one fire or radiant damage roll of a warlock spell.
+			if c.features.has("radiant_soul_warlock") and ctx.entry.get("class", "") == "warlock" and typ in ["fire", "radiant"]: flat += maxi(1, int(c.mods.cha))
 			if flat != 0:
 				dice = Dice.add(dice, str(flat))
 			if c.features.has("arcane_firearm") and ctx.entry.get("class", "") == "artificer":
 				dice = Dice.add(dice, "1d8")
 		first = false
 		parts.append({"dice": dice, "type": typ})
+	# Power Surge (War Magic 6th): once a turn, a damaging wizard spell spends a surge for half the wizard level in
+	# force damage.
+	if not parts.is_empty() and c.features.has("power_surge") and ctx.entry.get("class", "") == "wizard" and res_left(c, "power_surge") > 0 \
+			and not c.get("turn", {}).get("once", {}).get("power_surge", false) and s.in_combat:
+		spend_res(c, "power_surge")
+		if c.get("turn", {}) is Dictionary and not c.turn.is_empty():
+			if not c.turn.has("once"):
+				c.turn.once = {}
+			c.turn.once.power_surge = true
+		parts.append({"dice": str(maxi(1, int(c.class_levels.get("wizard", 6)) / 2)), "type": "force"})
+		log_line("  %s releases a Power Surge." % nm(c))
+	# Overchannel: armed with the toggle, a 1st-5th level wizard spell deals maximum damage. The first use after a
+	# long rest is free; each later one costs 2d12 necrotic damage per spell level.
+	if not parts.is_empty() and c.get("toggles", {}).get("overchannel", false) and ctx.entry.get("class", "") == "wizard" \
+			and int(sp.get("level", 0)) >= 1 and int(ctx.get("slot", sp.get("level", 1))) <= 5:
+		c.toggles.overchannel = false
+		ctx.overchannel = true
+		log_line("  %s overchannels the spell!" % nm(c))
+		if c.get("overchannel_used", false):
+			apply_damage(c, [{"amount": Dice.roll("%dd12" % (2 * int(ctx.get("slot", sp.get("level", 1))))).total, "type": "necrotic"}], {}, {"ignore_resist": "necrotic"})
+		c.overchannel_used = true
 	return parts
 
 ## The dice tray's damage roll: the dice shown, with whatever else was added (modifiers, rage...) as the bonus.
@@ -3517,6 +4353,14 @@ func _roll_parts(c: Dictionary, parts: Array, crit: bool, ctx: Dictionary) -> Ar
 		var o = {"crit": crit}
 		if adept == p.type:
 			o.min_die = 2
+		# Destructive Wrath (Tempest Domain): maximum lightning or thunder damage for Channel Divinity.
+		# (Not on the roll made only for objects caught in an area.)
+		if p.type in ["lightning", "thunder"] and not ctx.get("objects_only", false) and destructive_wrath_ok(c, str(p.dice), crit):
+			o.max = true
+			log_line("  %s calls on Destructive Wrath!" % nm(c))
+		# Overchannel (Evocation 14th): maximum damage from a wizard spell of 1st-5th level.
+		if ctx.get("overchannel", false) and not ctx.get("objects_only", false):
+			o.max = true
 		var r = Dice.roll(p.dice, o)
 		var amt: int = r.total
 		faces.append_array(r.dice)
@@ -3582,7 +4426,9 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 	var dmg_parts = _spell_damage(c, sp, cbd, ctx)
 	# Damaging areas break objects caught in them too (walls, crates, chests: MapObjects).
 	if ctx.get("cells", null) is Array and not dmg_parts.is_empty() and cbd.get("attack", null) == null and not MapObjects.list(s).is_empty():
-		MapObjects.area_damage(self, ctx.cells, _roll_parts(c, dmg_parts, false, ctx), c)
+		var octx: Dictionary = ctx.duplicate()
+		octx.objects_only = true
+		MapObjects.area_damage(self, ctx.cells, _roll_parts(c, dmg_parts, false, octx), c)
 	var spell_lv = int(sp.level)
 	var kill_opts = {"spell": true, "spell_level": ctx.slot, "school": sp.get("school", "")}
 	# A buff on the caster that comes with the spell (Draconic Transformation's flight).
@@ -3633,6 +4479,8 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 			# Ice Knife: the shard bursts around the target whether it hit or not.
 			if cbd.get("burst", null) is Dictionary:
 				_burst(c, sp.id, t.pos, cbd.burst, dc, upl)
+			# Glorious Defense's counter and Soul of Vengeance answer spell attacks too.
+			_after_attack(c, t, r)
 		_start_sustain(c, sp, cbd, ctx, ctx.get("hit_target", ""))
 		return
 	# --- magic missile style darts
@@ -3711,6 +4559,7 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 		if cbd.get("add_mod", false):
 			heal_dice = Dice.add(heal_dice, str(_spell_mod(c, ctx)))
 		var area_heal: bool = not cbd.get("area", {}).is_empty()
+		var healed_other := false
 		for t in victims:
 			if not alive(t):
 				continue
@@ -3721,20 +4570,24 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 			if sp.id in NO_UNDEAD_HEALING and str(t.get("type", "")) in ["undead", "construct"]:
 				log_line("  %s has no effect on %s." % [sp.name, nm(t)])
 				continue
-			# Beacon of Hope: healing is maximized.
-			var maxed: bool = (c.features.has("circle_of_mortality") and t.hp <= 0) or mod_any(t, "max_heal")
-			var amt: int = Dice.roll(heal_dice, {"max": maxed}).total
-			if c.features.has("disciple_of_life") and spell_lv > 0:
-				amt += 2 + int(ctx.slot)
-			if c.features.has("alchemical_savant") and ctx.entry.get("class", "") == "artificer":
-				amt += maxi(1, int(c.mods.int))
+			var amt: int
 			if sp.id == "aid":
-				# Aid raises max HP while it lasts; a new casting replaces the old bonus rather than stacking.
+				# Aid raises the hit point maximum (and current HP) rather than restoring hit points, so healing
+				# boosts (Disciple of Life, Supreme Healing, Blessed Healer) don't apply to it.
+				amt = Dice.roll(heal_dice).total
+				# A new casting replaces the old bonus rather than stacking.
 				t.max_hp = int(t.max_hp) - int(t.get("aid_bonus", 0)) + amt
 				t.aid_bonus = amt
 				t.hp = mini(int(t.hp), int(t.max_hp))
-			heal_creature(t, amt, c, sp.name)
+			else:
+				amt = spell_heal_amount(c, t, heal_dice, int(ctx.slot) if spell_lv > 0 else 0)
+				if c.features.has("alchemical_savant") and ctx.entry.get("class", "") == "artificer":
+					amt += maxi(1, int(c.mods.int))
+			if heal_creature(t, amt, c, sp.name) > 0 and t.id != c.id and sp.id != "aid":
+				healed_other = true
 			fx("burst", t.pos, t.pos, "#7fdc7f")
+		if healed_other and spell_lv > 0:
+			blessed_healer(c, int(ctx.slot))
 		_starry_chalice(c, victims)
 	# --- temp hp
 	if cbd.has("temp_hp"):
@@ -3758,6 +4611,28 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 			"rounds": maxi(1, int(sp.get("duration_rounds", 10))), "tick_cid": c.id, "tick_on": "start"})
 		log_line("  An aura surrounds %s." % nm(c))
 	_spell_zone(c, sp, cbd, ctx)
+
+## HP a healing spell's `dice` restore to `t` when cast by `c` at slot level `slot` (0 for a cantrip):
+## maximized by Supreme Healing (Life 17th), Circle of Mortality on a creature at 0 HP (Grave), or Beacon of Hope
+## on the target; plus Disciple of Life's 2 + spell level for a spell of 1st level or higher.
+func spell_heal_amount(c: Dictionary, t: Dictionary, dice: String, slot: int) -> int:
+	var maxed: bool = c.get("features", {}).has("supreme_healing") or (c.get("features", {}).has("circle_of_mortality") and int(t.hp) <= 0) or mod_any(t, "max_heal")
+	var amt: int = Dice.roll(dice, {"max": maxed}).total
+	if c.get("features", {}).has("disciple_of_life") and slot > 0:
+		amt += 2 + slot
+	return amt
+
+## Blessed Healer (Life 6th): a spell of 1st level or higher that healed someone else heals the cleric 2 + its level.
+func blessed_healer(c: Dictionary, slot: int) -> void:
+	if c.get("features", {}).has("blessed_healer") and slot > 0 and alive(c) and int(c.hp) < eff_max_hp(c):
+		heal_creature(c, 2 + slot, c, "Blessed Healer")
+	# Spirit Totem, unicorn (Shepherd 2nd): a healing spell also heals each ally in the aura by the druid level.
+	if slot > 0:
+		for e in c.get("effects", []):
+			if e.get("tag", "") == "spirit_totem" and e.get("kind", "") == "unicorn" and e.get("at", null) is Vector2i:
+				for o in allies_of(c):
+					if alive(o) and o.hp > 0 and o.hp < eff_max_hp(o) and cheb(o.pos, e.at) * 5 <= 30:
+						heal_creature(o, int(c.class_levels.get("druid", 2)), c, "Unicorn Spirit")
 
 func _spell_zone(c: Dictionary, sp: Dictionary, cbd: Dictionary, ctx: Dictionary) -> void:
 	if cbd.get("zone", {}).is_empty():
@@ -3892,6 +4767,10 @@ func _apply_spell_effect(c: Dictionary, sp: Dictionary, cbd: Dictionary, t: Dict
 		e.breath.type = dt if dt in ["acid", "cold", "fire", "lightning", "poison"] else str(e.breath.get("type", "fire"))
 	add_effect(t, e)
 
+
+## Starry Form dice: 1d8, 2d8 with Twinkling Constellations (Stars 10th).
+func _star_die(c: Dictionary) -> String:
+	return "2d8" if c.get("features", {}).has("twinkling_constellations") else "1d8"
 func _starry_chalice(c: Dictionary, healed: Array) -> void:
 	if not has_tag(c, "starry_chalice"):
 		return
@@ -3900,7 +4779,7 @@ func _starry_chalice(c: Dictionary, healed: Array) -> void:
 		if dist(o, c) <= 30 and not o in healed and (best.is_empty() or float(o.hp) / o.max_hp < float(best.hp) / best.max_hp):
 			best = o
 	if not best.is_empty():
-		heal_creature(best, Dice.roll("1d8+%d" % int(c.mods.wis)).total, c, "Starry Chalice")
+		heal_creature(best, Dice.roll("%s+%d" % [_star_die(c), int(c.mods.wis)]).total, c, "Starry Chalice")
 
 # ---------------------------------------------------------------- special spell handlers (return true if fully handled)
 
@@ -4014,18 +4893,22 @@ func _sp_thunder_step(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: A
 		return true
 	fx("area", origin, origin, "#7aa8ff", area_cells({"pos": origin, "size": 1, "form": {}}, {"shape": "emanation", "size": 10}, origin, true))
 	var dice = Dice.add("3d10", Dice.times("1d10", ctx.upl))
+	# One roll for every creature caught (Destructive Wrath can max it).
+	var roll3: int = roll_storm(c, dice, "thunder", false)
 	for t in victims:
 		var ok = saving_throw(t, "con", ctx.dc, c, {"spell": true})
-		var amt: int = Dice.roll(dice).total
+		var amt: int = roll3
 		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": "thunder"}], c, {"spell": true})
 	return true
 
 func _sp_thunderwave(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
 	var victims = _spell_targets_area(c, sp, cbd, ctx)
 	var dice = Dice.add("2d8", Dice.times("1d8", ctx.upl))
+	# One roll for every creature caught (Destructive Wrath can max it).
+	var roll2: int = roll_storm(c, dice, "thunder", false)
 	for t in victims:
 		var ok = saving_throw(t, "con", ctx.dc, c, {"spell": true})
-		var amt: int = Dice.roll(dice).total
+		var amt: int = roll2
 		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": "thunder"}], c, {"spell": true})
 		if not ok and alive(t):  # 2014 Thunderwave pushes creatures of any size
 			push_creature(t, center_of(c), 10)
@@ -4341,7 +5224,7 @@ func _sp_rope_trick(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 
 ## Feet of movement it costs `c` to go up the rope.
 func rope_climb_cost(c: Dictionary) -> int:
-	var easy: bool = ((int(c.get("climb", 0)) > 0 or int(c.get("fly", 0)) > 0) and c.form.is_empty()) or mod_sum(c, "fly") > 0
+	var easy: bool = ((int(c.get("climb", 0)) > 0 or int(c.get("fly", 0)) > 0) and c.form.is_empty()) or mod_sum(c, "fly") > 0 or stormborn_flies(c)
 	return (5 if easy and not mod_any(c, "no_fly") else 10) + (5 if _crawling(c) else 0)
 
 ## The nearest open Rope Trick that would let `c` in (one cast by its own side), or {}.
@@ -4629,6 +5512,13 @@ func _spell_still_active(src_id: String, sid: String) -> bool:
 ## Lesser Restoration: end one disease or the blinded, deafened, paralyzed or poisoned condition.
 func _sp_lesser_restoration(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
 	for t in targets:
+		# A disease (Contagion) goes first: all of it.
+		var sick: Array = t.effects.filter(func(e): return e.get("disease", false))
+		if not sick.is_empty():
+			var d0: Dictionary = sick[0]
+			remove_effects_where(t, func(e): return e.get("disease", false) and str(e.get("spell", "")) == str(d0.get("spell", "")) and str(e.get("src", "")) == str(d0.get("src", "")))
+			log_line("  %s is cured of the disease." % nm(t))
+			continue
 		for cond in ["paralyzed", "blinded", "poisoned", "deafened"]:
 			var hit: Array = t.effects.filter(func(e): return e.get("cond", "") == cond)
 			if not hit.is_empty():
@@ -4879,6 +5769,7 @@ func _sp_prismatic_spray(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets
 ## blindness and deafness.
 func _sp_mass_heal(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
 	var pool: int = 700
+	var healed_other := false
 	var order: Array = targets.filter(func(o): return alive(o) and not hostile(c, o))
 	order.sort_custom(func(a, b): return float(maxi(0, a.hp)) / a.max_hp < float(maxi(0, b.hp)) / b.max_hp)
 	for t in order:
@@ -4888,7 +5779,10 @@ func _sp_mass_heal(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arra
 			continue
 		var amt: int = mini(need, pool)
 		pool -= amt
-		heal_creature(t, amt, c, sp.name)
+		if heal_creature(t, amt, c, sp.name) > 0 and t.id != c.id:
+			healed_other = true
+	if healed_other:
+		blessed_healer(c, int(ctx.slot))
 	return true
 
 ## Eyebite: one creature within 60 ft makes a WIS save or suffers the caster's choice (opts.eyebite):
@@ -5014,7 +5908,7 @@ func _turn_creatures(c: Dictionary, types: Array, dc: int, destroy_cr: float) ->
 		if not str(o.get("type", "")) in types or dist(c, o) > 30 or o.hp <= 0 or has_cond(o, "deafened") and has_cond(o, "blinded"):
 			continue
 		any = true
-		if saving_throw(o, "wis", dc, c, {"magic": true, "cond": "turned"}):
+		if saving_throw(o, "wis", dc, c, {"magic": true, "cd": true, "cond": "turned"}):
 			continue
 		if o.type == "undead" and destroy_cr >= 0.0 and float(o.cr) <= destroy_cr and o.kind != "pc":
 			log_line("  [color=#fff2a8]%s is destroyed by the holy power![/color]" % nm(o))
@@ -5028,10 +5922,177 @@ func _turn_creatures(c: Dictionary, types: Array, dc: int, destroy_cr: float) ->
 	if not any:
 		log_line("  No creature it can affect is close enough.")
 
+## Paladin auras that act on an enemy starting its turn: Holy Nimbus (10 radiant in its bright light, 30 ft),
+## Aura of Conquest (psychic damage equal to half the paladin level to a creature frightened of the paladin) and
+## Avenging Angel's aura of menace (a WIS save once per battle).
+func _paladin_turn_start(c: Dictionary) -> void:
+	for p in all_combatants():
+		if p.id == c.id or not alive(p) or not alive(c) or c.hp <= 0 or not hostile(p, c) or not same_space(p, c):
+			continue
+		if has_tag(p, "holy_nimbus") and dist(p, c) <= 30 and los(p, c):
+			log_line("%s is seared by %s's Holy Nimbus." % [nm(c), nm(p)])
+			apply_damage(c, [{"amount": 10, "type": "radiant"}], p, {"magic": true})
+		if alive(c) and c.hp > 0 and p.get("features", {}).has("aura_of_conquest") and not is_incapacitated(p) \
+				and dist(p, c) <= paladin_aura(p) and frightened_of(c, p):
+			log_line("%s writhes in %s's Aura of Conquest." % [nm(c), nm(p)])
+			apply_damage(c, [{"amount": int(p.class_levels.get("paladin", 7)) / 2, "type": "psychic"}], p, {"magic": true})
+		_angel_menace(p, c)
+
+## Is `c` frightened of `p` right now (an unsuppressed fear effect that `p` caused)?
+func frightened_of(c: Dictionary, p: Dictionary) -> bool:
+	return c.effects.any(func(e): return e.get("cond", "") == "frightened" and str(e.get("src", "")) == p.id) and has_cond(c, "frightened")
+
+## Avenging Angel (Oath of Vengeance 20th): the first time in a battle an enemy enters the 30 ft aura of menace or
+## starts its turn there, it makes a WIS save against the paladin's spell save DC or is frightened of the
+## paladin for 1 minute or until it takes damage (attacks against it have advantage: see attack_advantage).
+func _angel_menace(p: Dictionary, c: Dictionary) -> void:
+	if not s.in_combat or not alive(c) or c.hp <= 0 or not hostile(p, c) or dist(p, c) > 30:
+		return
+	for e in p.effects:
+		if e.get("tag", "") != "avenging_angel":
+			continue
+		if not e.get("menaced", null) is Dictionary:
+			e.menaced = {}
+		if e.menaced.has(c.id):
+			return
+		e.menaced[c.id] = true
+		log_line("%s faces %s's aura of menace." % [nm(c), nm(p)])
+		if not saving_throw(c, "wis", int(p.vals.get("cd_dc_cha", 10)), p, {"magic": true, "cond": "frightened"}):
+			add_effect(c, {"name": "Frightened (Avenging Angel)", "tag": "angel_fear", "cond": "frightened", "src": p.id, "end_on_damage": true, "rounds": 10, "tick_cid": p.id})
+			sync_move(c)
+		return
+
+## Balm of Peace (Peace Domain): the cleric moves up to its speed to `dest` without provoking opportunity attacks
+## (this doesn't use its movement); every other friendly creature it comes within 5 ft of on the way (start
+## included) regains 2d6 + WIS HP (at least 1), once each.
+func _balm_of_peace(c: Dictionary, dest: Vector2i) -> void:
+	log_line("%s moves in a [b]Balm of Peace[/b]." % nm(c))
+	var healed: Dictionary = {}
+	var mend := func() -> void:
+		for o in all_combatants():
+			if o.id == c.id or healed.has(o.id) or not alive(o) or o.death.get("dead", false) or hostile(c, o) or dist(c, o) > 5:
+				continue
+			if int(o.hp) >= eff_max_hp(o):
+				continue
+			healed[o.id] = true
+			heal_creature(o, maxi(1, Dice.roll("2d6").total + int(c.mods.wis)), c, "Balm of Peace")
+	mend.call()
+	if dest == c.pos:
+		return
+	var reach: Dictionary = reachable(c, maxi(5, int(c.speed)))
+	var path: Array = path_to(c, dest, reach)
+	var walked: Array = [c.pos]
+	var prev: Vector2i = c.pos
+	for step in path:
+		c.pos = step
+		walked.append(step)
+		_zone_enter(c, prev, step)
+		prev = step
+		if not alive(c) or c.hp <= 0:
+			break
+		mend.call()
+	if walked.size() > 1:
+		c.facing = [signi(walked[-1].x - walked[-2].x), signi(walked[-1].y - walked[-2].y)]
+		events.append({"t": "move", "cid": c.id, "path": walked})
+		release_broken_grapples()
+
+## Divine Domain features: checks made before anything is spent (false: refused, with the reason logged).
+func _cleric_feature_ok(c: Dictionary, a: Dictionary, t: Dictionary, cellp: Vector2i, opts: Dictionary) -> bool:
+	var no := func(why: String) -> bool:
+		log_line("[color=#888]%s[/color]" % why)
+		return false
+	match a.id:
+		"balm_of_peace":
+			if cellp != c.pos:
+				var reach: Dictionary = reachable(c, maxi(5, int(c.speed)))
+				if not reach.has(cellp) or reach[cellp].get("occupied", false):
+					return no.call("%s can't get there with Balm of Peace (up to %d ft of movement)." % [c.name, int(c.speed)])
+		"steps_of_night":
+			if Lighting.level_at(self, c.pos) == Lighting.BRIGHT:
+				return no.call("Steps of Night needs dim light or darkness.")
+		"read_thoughts":
+			if t.is_empty() or t.id == c.id:
+				return false
+			if t.id in c.get("rt_immune", []):
+				return no.call("%s resisted Read Thoughts already: not again until a long rest." % t.name)
+			if not can_see(c, t):
+				return no.call("%s can't see %s%s." % [c.name, t.name, sight_reason(c, t)])
+		"read_thoughts_suggestion":
+			var rt := C(str(a.get("rt_target", "")))
+			if rt.is_empty() or not alive(rt) or not effects_named(rt, "read_thoughts").any(func(e): return str(e.get("src", "")) == c.id):
+				return no.call("You aren't reading that creature's thoughts any more.")
+			if dist(c, rt) > 30:
+				return no.call("Suggestion reaches 30 ft.")
+		"invoke_duplicity":
+			if not in_bounds(cellp) or blocks_move(cellp) or not creature_at(cellp, c.id).is_empty():
+				return no.call("The duplicate needs an unoccupied space.")
+		"move_duplicity":
+			var de: Dictionary = {}
+			for e in c.effects:
+				if e.get("eid", "") == a.get("eid", ""):
+					de = e
+			if de.is_empty() or not in_bounds(cellp) or blocks_move(cellp):
+				return no.call("The duplicate can't go there.")
+			if dist_to_cell(c, cellp) > 120:
+				return no.call("A duplicate must stay within 120 ft of you.")
+			for q in de.get("dups", []):
+				if cheb(q, cellp) * 5 > 30:
+					return no.call("A duplicate moves up to 30 ft.")
+		"vigilant_blessing", "blessing_of_the_trickster":
+			if t.is_empty() or not alive(t) or hostile(c, t):
+				return false
+		"knowledge_of_the_ages":
+			if not Data.SKILLS.has(str(opts.get("skill", ""))):
+				return no.call("Pick a skill for Knowledge of the Ages.")
+		"eyes_of_night":
+			if res_left(c, "eyes_of_night") <= 0 and lowest_slot(c, 1) <= 0:
+				return no.call("No uses of Eyes of Night or spell slots left.")
+		"divine_intervention":
+			if int(c.get("di_wait", 0)) > 0:
+				return no.call("Your deity answered recently; you must wait.")
+		"cleansing_touch":
+			if t.is_empty() or not alive(t) or (t.id != c.id and hostile(c, t)):
+				return no.call("Cleansing Touch works on yourself or a willing creature.")
+			if _cleansable(c, t).is_empty():
+				return no.call("No spell on %s to end." % t.name)
+		"living_legend":
+			if res_left(c, "living_legend") <= 0 and lowest_slot(c, 5) <= 0:
+				return no.call("Living Legend needs a long rest or a 5th-level spell slot.")
+		"abjure_enemy", "vow_of_enmity", "natures_wrath":
+			if t.is_empty() or t.id == c.id:
+				return false
+			if not can_see(c, t):
+				return no.call("%s can't see %s%s." % [c.name, t.name, sight_reason(c, t)])
+	return true
+
+## Cleansing Touch: the effects of the one spell it would end on `t` (all of that spell from that caster), or [].
+## A spell cast by an enemy comes first (a crippling one before the rest); otherwise any spell on `t`.
+func _cleansable(c: Dictionary, t: Dictionary) -> Array:
+	var best: Dictionary = {}
+	var best_v := -1
+	for e in t.effects:
+		var sid := str(e.get("spell", ""))
+		if sid == "" or Data.spell(sid).is_empty():
+			continue
+		var esrc := C(str(e.get("src", "")))
+		var v := 0
+		if not esrc.is_empty() and hostile(esrc, t):
+			v = 10
+			if str(e.get("cond", "")) in ["paralyzed", "stunned", "petrified", "incapacitated", "unconscious", "charmed", "frightened", "restrained", "blinded"]:
+				v = 20
+		if v > best_v:
+			best_v = v
+			best = e
+	if best.is_empty():
+		return []
+	return t.effects.filter(func(e): return str(e.get("spell", "")) == str(best.spell) and str(e.get("src", "")) == str(best.get("src", "")))
+
 func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params: Dictionary) -> bool:
 	var opts: Dictionary = params.get("opts", {})
 	var t: Dictionary = targets[0] if targets.size() > 0 else {}
 	# Checks that must pass before anything is spent.
+	if not _cleric_feature_ok(c, a, t, cellp, opts):
+		return false
 	match a.id:
 		"magic_stone_drop":
 			if not in_bounds(cellp) or blocks_move(cellp) or _held_stone(c, a.get("eid", "")).is_empty():
@@ -5055,17 +6116,21 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 				return false
 			if opts.get("cure", false):
 				if res_left(c, "lay_on_hands") < 5:
-					log_line("[color=#888]Neutralizing poison takes 5 points from the pool.[/color]")
+					log_line("[color=#888]Curing a poison or disease takes 5 points from the pool.[/color]")
 					return false
-				if not has_cond(t, "poisoned"):
-					log_line("[color=#888]%s isn't poisoned.[/color]" % nm(t))
+				if not has_cond(t, "poisoned") and not t.effects.any(func(e): return e.get("disease", false)):
+					log_line("[color=#888]%s isn't poisoned or diseased.[/color]" % nm(t))
 					return false
 			elif t.hp >= t.max_hp:
 				log_line("[color=#888]%s is already at full health.[/color]" % nm(t))
 				return false
+	if not _subclass_feature_ok(c, a, t, cellp, opts):
+		return false
 	if a.get("res", "") != "" and not a.id.begins_with("fom_"):
-		spend_res(c, a.res)
+		spend_res(c, a.res, int(a.get("res_n", 1)))
 	pay(c, a.cost, a.id == "sustain_spell")
+	if _subclass_feature(c, a, t, targets, cellp, opts):
+		return true
 	var lv: int = c.level
 	match a.id:
 		"rage":
@@ -5076,8 +6141,10 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 			end_concentration(c)
 			# The rage lasts past this turn only if it attacks a hostile creature or takes damage.
 			c.rage_kept = false
+			_on_rage_start(c, opts)
 		"end_rage":
-			remove_effects_where(c, func(e): return e.get("tag", "") == "rage")
+			remove_effects_where(c, func(e): return e.get("tag", "") in ["rage", "beast_form", "wild_surge"])
+			_beyond_death_lapse(c)
 		"frenzy", "war_priest", "war_magic", "polearm_master", "gwm_bonus", "spiritual_weapon_attack", "luminous_arrow", "martial_arts":
 			if a.id == "frenzy":
 				c.frenzied = true
@@ -5153,7 +6220,7 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 				remove_effect(c, ge.eid)
 			log_line("%s hands a magic stone to %s." % [nm(c), nm(t)])
 		"bardic_inspiration":
-			add_effect(t, {"name": "Bardic Inspiration (d%d)" % int(c.vals.bardic_die), "tag": "bardic_inspiration", "die": "1d%d" % int(c.vals.bardic_die), "src": c.id, "rounds": 100, "tick_cid": c.id})
+			add_effect(t, {"name": "Bardic Inspiration (d%d)" % int(c.vals.bardic_die), "tag": "bardic_inspiration", "die": "1d%d" % int(c.vals.bardic_die), "src": c.id, "rounds": 100, "tick_cid": c.id, "valor": c.features.has("combat_inspiration")})
 			log_line("%s inspires %s." % [nm(c), nm(t)])
 		"second_wind":
 			heal_creature(c, Dice.roll("1d10+%d" % c.class_levels.get("fighter", 1)).total, c, "Second Wind")
@@ -5173,6 +6240,20 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 				if not alive(t) or t.hp <= 0:
 					break
 				_attack_with(c, t, ua, {"flurry": true})
+			# Intoxicated Frenzy (Drunken Master 17th): up to three more strikes, each at a different creature.
+			if c.features.has("intoxicated_frenzy"):
+				var extra := 0
+				for o in enemies_of(c):
+					if extra >= 3:
+						break
+					if o.id != t.id and alive(o) and o.hp > 0 and dist(c, o) <= int(ua.get("reach", 5)):
+						_attack_with(c, o, ua, {"flurry": true})
+						extra += 1
+			# Drunken Technique (Drunken Master 3rd): Disengage and +10 ft walking speed this turn.
+			if c.features.has("drunken_technique"):
+				c.turn.disengaged = true
+				c.turn.speed_bonus = int(c.turn.get("speed_bonus", 0)) + 10
+				sync_move(c)
 		"patient_defense":
 			add_effect(c, {"name": "Dodging", "tag": "dodge", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
 		"step_of_the_wind":
@@ -5186,9 +6267,18 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 			# The pool was charged 1 point up front; settle the real cost here.
 			var pool: int = res_left(c, "lay_on_hands") + 1
 			if opts.get("cure", false):
-				remove_effects_where(t, func(e): return e.get("cond", "") == "poisoned")
+				# 5 points: one disease (all of it) or one poison.
+				var sick: Array = t.effects.filter(func(e): return e.get("disease", false))
+				if not sick.is_empty():
+					var d0: Dictionary = sick[0]
+					remove_effects_where(t, func(e): return e.get("disease", false) and str(e.get("spell", "")) == str(d0.get("spell", "")) and str(e.get("src", "")) == str(d0.get("src", "")))
+					log_line("%s lays hands on %s and cures the disease." % [nm(c), nm(t)])
+				else:
+					var pz: Array = t.effects.filter(func(e): return e.get("cond", "") == "poisoned")
+					if not pz.is_empty():
+						remove_effect(t, pz[0].eid)
+					log_line("%s lays hands on %s and neutralizes the poison." % [nm(c), nm(t)])
 				c.resources.lay_on_hands.cur = maxi(0, pool - 5)
-				log_line("%s lays hands on %s and neutralizes the poison." % [nm(c), nm(t)])
 			else:
 				var need: int = maxi(0, t.max_hp - maxi(t.hp, 0))
 				var want: int = int(opts.get("amount", 0))
@@ -5210,13 +6300,15 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 		"abjure_enemy":
 			log_line("%s abjures %s!" % [nm(c), nm(t)])
 			var dis: bool = t.get("type", "") in ["fiend", "undead"]
-			if t.tags.has("frightened_immune") or "frightened" in t.get("cond_immune", []):
-				add_effect(t, {"name": "Abjured", "src": c.id, "mods": {"speed_mult": 0.5}, "rounds": 10, "tick_cid": c.id})
-			elif not saving_throw(t, "wis", int(c.vals.cd_dc_cha), c, {"magic": true, "cond": "frightened", "dis": dis}):
-				# Frightened with speed 0 for 1 minute, or until it takes any damage.
+			if t.tags.has("frightened_immune") or "frightened" in t.get("cond_immune", []) or _effect_cond_immune(t, "frightened"):
+				# "Must make a Wisdom saving throw, unless it is immune to being frightened": no save, no effect.
+				log_line("  %s is immune to fear and ignores the abjuration." % nm(t))
+			elif not saving_throw(t, "wis", int(c.vals.cd_dc_cha), c, {"magic": true, "cd": true, "cond": "frightened", "dis": dis}):
+				# Frightened with speed 0 (no bonus to its speed either) for 1 minute, or until it takes any damage.
 				add_effect(t, {"name": "Abjured", "cond": "frightened", "src": c.id, "mods": {"speed_mult": 0}, "end_on_damage": true, "rounds": 10, "tick_cid": c.id})
 			else:
-				add_effect(t, {"name": "Abjured (slowed)", "src": c.id, "mods": {"speed_mult": 0.5}, "rounds": 10, "tick_cid": c.id})
+				# A success still halves its speed for 1 minute, or until it takes any damage.
+				add_effect(t, {"name": "Abjured (slowed)", "src": c.id, "mods": {"speed_mult": 0.5}, "end_on_damage": true, "rounds": 10, "tick_cid": c.id})
 			sync_move(t)
 		"preserve_life":
 			var pool: int = 5 * c.class_levels.get("cleric", 2)
@@ -5229,35 +6321,226 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 					pool -= give
 		"radiance_of_the_dawn":
 			fx("area", c.pos, c.pos, "#fff2a8", area_cells(c, {"shape": "emanation", "size": 30}, c.pos, true))
+			# Any magical darkness within 30 ft is dispelled.
+			var dark_before: int = s.get("zones", []).size()
+			s.zones = s.get("zones", []).filter(func(z): return not (str(z.get("data", {}).get("obscure", "")) == "darkness" and z.get("cells", []).any(func(q): return dist_to_cell(c, q) <= 30)))
+			if s.zones.size() < dark_before:
+				log_line("  The dawn light dispels the magical darkness.")
 			var dawn: int = Dice.roll("2d10+%d" % c.class_levels.get("cleric", 2)).total
 			for o in enemies_of(c):
-				if dist(c, o) <= 30:
+				# Total cover (a wall in the way) protects.
+				if dist(c, o) <= 30 and los(c, o):
 					var ok = saving_throw(o, "con", int(c.vals.cd_dc_wis), c, {"magic": true})
 					var dmg: int = dawn
 					apply_damage(o, [{"amount": dmg / 2 if ok else dmg, "type": "radiant"}], c, {"magic": true})
 		"twilight_sanctuary":
 			add_effect(c, {"name": "Twilight Sanctuary", "tag": "twilight_sanctuary", "src": c.id, "rounds": 10, "tick_cid": c.id,
-				"aura": {"radius": 30, "allies_only": true, "include_self": true, "trigger": "end_turn", "temp_hp": "1d6+%d" % c.class_levels.get("cleric", 2)}})
+				"aura": {"radius": 30, "allies_only": true, "include_self": true, "trigger": "end_turn", "twilight": true,
+					"temp_hp": "1d6+%d" % c.class_levels.get("cleric", 2), "half_cover": c.features.has("twilight_shroud")}})
 			log_line("%s is wreathed in a sphere of twilight." % nm(c))
 		"balm_of_peace":
-			for o in allies_of(c):
-				if dist(c, o) <= 15 and o.hp < o.max_hp:
-					heal_creature(o, Dice.roll("2d6+%d" % maxi(0, int(c.mods.wis))).total, c, "Balm of Peace")
+			_balm_of_peace(c, cellp)
 		"path_to_the_grave":
 			add_effect(t, {"name": "Path to the Grave", "tag": "path_to_grave", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+			log_line("%s marks %s for the grave." % [nm(c), nm(t)])
+		"knowledge_of_the_ages":
+			var skill := str(opts.get("skill", ""))
+			add_effect(c, {"name": "Knowledge of the Ages (%s)" % Data.pretty(skill), "tag": "knowledge_of_the_ages", "skill": skill, "src": c.id, "rounds": 100, "tick_cid": c.id})
+			log_line("%s draws on divine knowledge: proficient in %s for 10 minutes." % [nm(c), Data.pretty(skill)])
+		"read_thoughts":
+			log_line("%s reaches into the mind of %s (Read Thoughts)." % [nm(c), nm(t)])
+			if saving_throw(t, "wis", int(c.vals.cd_dc_wis), c, {"magic": true}):
+				if not c.get("rt_immune", null) is Array:
+					c.rt_immune = []
+				c.rt_immune.append(t.id)
+				log_line("  %s keeps its thoughts to itself." % nm(t))
+			else:
+				add_effect(t, {"name": "Thoughts read", "tag": "read_thoughts", "src": c.id, "rounds": 10, "tick_cid": c.id})
+				log_line("  %s's surface thoughts lie open to %s." % [nm(t), nm(c)])
+		"read_thoughts_suggestion":
+			var rt := C(str(a.get("rt_target", "")))
+			var sug: Dictionary = Data.spell("suggestion")
+			var scb: Dictionary = sug.get("combat", {}) if sug.get("combat", null) is Dictionary else {}
+			for e in rt.effects:
+				if e.get("tag", "") == "read_thoughts" and str(e.get("src", "")) == c.id:
+					e.suggested = true
+			log_line("%s casts [b][color=#c8a0ff]Suggestion[/color][/b] on %s without a slot; it can't resist (Read Thoughts)." % [nm(c), nm(rt)])
+			start_concentration(c, "suggestion", str(sug.get("name", "Suggestion")))
+			_apply_spell_effect(c, sug, scb, rt, int(c.vals.cd_dc_wis), {"slot": 2, "upl": 0, "opts": {}})
+		"invoke_duplicity":
+			end_concentration(c)
+			var dups: Array = [cellp]
+			if c.features.has("improved_duplicity"):
+				# Up to four duplicates: the rest appear around the first.
+				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(-1, -1), Vector2i(1, -1), Vector2i(-1, 1)]:
+					var q: Vector2i = cellp + d
+					if dups.size() < 4 and in_bounds(q) and not blocks_move(q) and creature_at(q).is_empty() and dist_to_cell(c, q) <= 30:
+						dups.append(q)
+			start_concentration(c, "invoke_duplicity", "Invoke Duplicity")
+			add_effect(c, {"name": "Invoke Duplicity", "tag": "duplicity", "src": c.id, "dups": dups, "conc": true, "spell": "invoke_duplicity", "rounds": 10, "tick_cid": c.id})
+			for q in dups:
+				fx("burst", q, q, "#c8a0ff")
+			log_line("%s conjures %s." % [nm(c), "illusory duplicates" if dups.size() > 1 else "an illusory duplicate"])
+		"move_duplicity":
+			for e in c.effects:
+				if e.get("eid", "") == a.get("eid", ""):
+					var old: Array = e.get("dups", [])
+					var moved: Array = [cellp]
+					# Improved Duplicity: every duplicate moves; the others keep their places around the first.
+					for i in range(1, old.size()):
+						var q: Vector2i = cellp + (old[i] - old[0])
+						moved.append(q if in_bounds(q) and not blocks_move(q) else cellp)
+					e.dups = moved
+					fx("burst", cellp, cellp, "#c8a0ff")
+			log_line("%s's duplicate glides to a new spot." % nm(c))
+		"cloak_of_shadows":
+			add_effect(c, {"name": "Cloak of Shadows", "cond": "invisible", "breaks": true, "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+			log_line("%s vanishes into the shadows." % nm(c))
+		"orders_demand":
+			log_line("%s issues an [b]Order's Demand[/b]!" % nm(c))
+			for o in enemies_of(c):
+				if dist(c, o) > 30 or o.hp <= 0:
+					continue
+				# It has to see or hear the cleric.
+				if not can_see(o, c) and has_cond(o, "deafened"):
+					continue
+				if not saving_throw(o, "wis", int(c.vals.cd_dc_wis), c, {"magic": true, "cond": "charmed"}):
+					add_effect(o, {"name": "Order's Demand", "cond": "charmed", "src": c.id, "end_on_damage": true, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		"divine_intervention":
+			var cl_lv: int = c.class_levels.get("cleric", 10)
+			var r100: int = Dice.d(100)
+			var ok_di: bool = cl_lv >= 20 or r100 <= cl_lv
+			dice_event(c.id, "Divine Intervention (≤ %d)" % cl_lv, [{"s": 100, "v": r100}], 0, r100, "SUCCESS" if ok_di else "FAIL", "", "check")
+			if ok_di:
+				# Seven days before it can be tried again (counted in long rests).
+				c.di_wait = 7
+				log_line("[color=#ffd166][b]%s's deity answers the call! (d100: %d)[/b] The DM decides how it intervenes.[/color]" % [nm(c), r100])
+				fx("burst", c.pos, c.pos, "#ffd166")
+			else:
+				log_line("%s calls for Divine Intervention, but no answer comes (d100: %d, needed %d or lower)." % [nm(c), r100, cl_lv])
+		"corona_of_light":
+			add_effect(c, {"name": "Corona of Light", "tag": "corona_of_light", "spell": "corona_of_light", "light_ft": 90, "light_bright": 60, "light_level": 99,
+				"src": c.id, "rounds": 10, "tick_cid": c.id})
+			log_line("%s blazes with a corona of sunlight!" % nm(c))
+			fx("burst", c.pos, c.pos, "#fff2a8")
+		"eyes_of_night":
+			if res_left(c, "eyes_of_night") > 0:
+				spend_res(c, "eyes_of_night")
+			else:
+				var eslot: int = lowest_slot(c, 1)
+				spend_slot(c, eslot)
+				log_line("  (spending a level %d spell slot)" % eslot)
+			var who: Array = allies_of(c, false).filter(func(o): return dist(c, o) <= 10 and o.hp > 0)
+			who.sort_custom(func(x, y): return dist(c, x) < dist(c, y))
+			who = who.slice(0, maxi(1, int(c.mods.wis)))
+			for o in who:
+				add_effect(o, {"name": "Eyes of Night", "senses": "darkvision 300 ft", "src": c.id, "rounds": 600, "tick_cid": c.id})
+			log_line("%s shares the Eyes of Night with %s." % [nm(c), ", ".join(who.map(func(o): return nm(o))) if not who.is_empty() else "no one nearby"])
+		"vigilant_blessing":
+			for o in all_combatants():
+				remove_effects_where(o, func(e): return e.get("tag", "") == "vigilant_blessing" and str(e.get("src", "")) == c.id)
+			add_effect(t, {"name": "Vigilant Blessing", "tag": "vigilant_blessing", "src": c.id, "rounds": 999999, "tick_cid": "none"})
+			log_line("%s blesses %s with vigilance (advantage on the next initiative roll)." % [nm(c), nm(t)])
+		"steps_of_night":
+			add_effect(c, {"name": "Steps of Night", "tag": "steps_of_night", "src": c.id, "mods": {"fly": int(c.speed)}, "rounds": 10, "tick_cid": c.id})
+			sync_move(c)
+			log_line("%s rises on wings of shadow (flying %d ft)." % [nm(c), int(c.speed)])
+		"blessing_of_the_trickster":
+			for o in all_combatants():
+				remove_effects_where(o, func(e): return e.get("tag", "") == "trickster_blessing" and str(e.get("src", "")) == c.id)
+			add_effect(t, {"name": "Blessing of the Trickster", "tag": "trickster_blessing", "src": c.id, "rounds": 600, "tick_cid": c.id})
+			log_line("%s blesses %s with a trickster's stealth." % [nm(c), nm(t)])
+		"eyes_of_the_grave":
+			var seen: Array = []
+			for o in all_combatants():
+				if alive(o) and o.hp > 0 and str(o.get("type", "")) == "undead" and o.id != c.id and dist(c, o) <= 60 and los(c, o):
+					seen.append(o)
+					fx("burst", o.pos, o.pos, "#9fe6a0")
+					add_effect(o, {"name": "Sensed by Eyes of the Grave", "tag": "grave_sensed", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+			if seen.is_empty():
+				log_line("%s senses no undead within 60 ft." % nm(c))
+			else:
+				log_line("%s senses the undead: %s." % [nm(c), ", ".join(seen.map(func(o): return "%s (%d ft)" % [nm(o), dist(c, o)]))])
 		"sacred_weapon":
-			add_effect(c, {"name": "Sacred Weapon", "tag": "sacred_weapon", "src": c.id, "rounds": 10, "tick_cid": c.id})
+			# The weapon glows (bright light 20 ft, dim 20 ft more; it isn't a spell, so Darkness doesn't snuff it).
+			add_effect(c, {"name": "Sacred Weapon", "tag": "sacred_weapon", "src": c.id, "rounds": 10, "tick_cid": c.id,
+				"spell": "sacred_weapon", "light_ft": 40, "light_bright": 20, "light_level": 99})
+			log_line("%s's weapon blazes with holy light (+%d to hit)." % [nm(c), maxi(1, int(c.mods.cha))])
 		"vow_of_enmity":
 			add_effect(t, {"name": "Vow of Enmity", "tag": "vow_of_enmity", "src": c.id, "rounds": 10, "tick_cid": c.id})
 		"natures_wrath":
-			if not saving_throw(t, "str", int(c.vals.cd_dc_cha), c, {"magic": true}):
-				add_effect(t, {"name": "Entangled", "cond": "restrained", "src": c.id, "save_ends": {"ability": "str", "dc": int(c.vals.cd_dc_cha)}, "rounds": 10, "tick_cid": c.id})
+			# STR or DEX, the creature's choice (and again for each repeat save); the vines hold until it breaks free.
+			var nab: String = best_save(t, ["str", "dex"])
+			if not saving_throw(t, nab, int(c.vals.cd_dc_cha), c, {"magic": true, "cd": true, "cond": "restrained"}):
+				add_effect(t, {"name": "Entangled (Nature's Wrath)", "cond": "restrained", "src": c.id, "save_ends": {"ability": "str", "either": ["str", "dex"], "dc": int(c.vals.cd_dc_cha)}, "cd": true, "rounds": 9999, "tick_cid": c.id})
+				sync_move(t)
 		"conquering_presence":
+			log_line("%s exudes a [b]Conquering Presence[/b]!" % nm(c))
 			for o in enemies_of(c):
-				if dist(c, o) <= 30 and not saving_throw(o, "wis", int(c.vals.cd_dc_cha), c, {"magic": true, "cond": "frightened"}):
-					add_effect(o, {"name": "Frightened", "cond": "frightened", "src": c.id, "save_ends": {"ability": "wis", "dc": int(c.vals.cd_dc_cha)}, "rounds": 10, "tick_cid": c.id})
+				if dist(c, o) <= 30 and alive(o) and o.hp > 0 and can_see(c, o) and not saving_throw(o, "wis", int(c.vals.cd_dc_cha), c, {"magic": true, "cd": true, "cond": "frightened"}):
+					add_effect(o, {"name": "Frightened (Conquering Presence)", "cond": "frightened", "src": c.id, "save_ends": {"ability": "wis", "dc": int(c.vals.cd_dc_cha)}, "cd": true, "rounds": 10, "tick_cid": c.id})
+		"peerless_athlete":
+			add_effect(c, {"name": "Peerless Athlete", "tag": "peerless_athlete", "src": c.id, "rounds": 100, "tick_cid": c.id})
+			log_line("%s is filled with peerless athleticism." % nm(c))
+		"emissary_of_peace":
+			add_effect(c, {"name": "Emissary of Peace", "tag": "emissary_of_peace", "src": c.id, "rounds": 100, "tick_cid": c.id})
+			log_line("%s speaks with a peacemaker's grace (+5 Persuasion)." % nm(c))
+		"divine_sense":
+			var sensed: Array = []
+			for o in all_combatants():
+				if alive(o) and o.hp > 0 and o.id != c.id and str(o.get("type", "")) in ["celestial", "fiend", "undead"] and dist(c, o) <= 60 and los(c, o):
+					sensed.append(o)
+					fx("burst", o.pos, o.pos, "#fff2a8")
+					add_effect(o, {"name": "Sensed by Divine Sense", "tag": "divine_sensed", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+			if sensed.is_empty():
+				log_line("%s senses no celestial, fiend or undead within 60 ft." % nm(c))
+			else:
+				log_line("%s senses: %s." % [nm(c), ", ".join(sensed.map(func(o): return "%s (%s, %d ft)" % [nm(o), o.type, dist(c, o)]))])
+		"cleansing_touch":
+			var gone: Array = _cleansable(c, t)
+			var gsid: String = str(gone[0].spell)
+			var gsrc := C(str(gone[0].get("src", "")))
+			for e in gone:
+				remove_effect(t, e.eid)
+				if e.get("form_effect", false):
+					end_wild_shape(t)
+			log_line("%s's touch ends %s on %s (Cleansing Touch)." % [nm(c), Data.spell(gsid).get("name", gsid), nm(t)])
+			if not gsrc.is_empty() and gsrc.get("conc", {}).get("spell", "") == gsid and not _spell_still_active(gsrc.id, gsid):
+				end_concentration(gsrc, true)
+			refresh_teams()
+			sync_move(t)
+		"holy_nimbus":
+			add_effect(c, {"name": "Holy Nimbus", "tag": "holy_nimbus", "src": c.id, "rounds": 10, "tick_cid": c.id,
+				"spell": "holy_nimbus", "light_ft": 60, "light_bright": 30, "light_level": 99})
+			fx("burst", c.pos, c.pos, "#fff2a8")
+			log_line("%s blazes with a [b]Holy Nimbus[/b]!" % nm(c))
+		"elder_champion":
+			add_effect(c, {"name": "Elder Champion", "tag": "elder_champion", "src": c.id, "rounds": 10, "tick_cid": c.id})
+			fx("burst", c.pos, c.pos, "#9fe6a0")
+			log_line("%s takes the form of an [b]Elder Champion[/b]!" % nm(c))
+		"avenging_angel":
+			add_effect(c, {"name": "Avenging Angel", "tag": "avenging_angel", "src": c.id, "rounds": 600, "tick_cid": c.id, "mods": {"fly": 60}, "menaced": {}})
+			fx("burst", c.pos, c.pos, "#fff2a8")
+			log_line("%s spreads spectral wings: an [b]Avenging Angel[/b]!" % nm(c))
+			sync_move(c)
+			# Creatures already inside the aura make their save when they first start a turn there.
+		"invincible_conqueror":
+			add_effect(c, {"name": "Invincible Conqueror", "tag": "invincible_conqueror", "src": c.id, "rounds": 10, "tick_cid": c.id, "mods": {"resist": Data.DAMAGE_TYPES.duplicate()}})
+			fx("burst", c.pos, c.pos, "#ff9a5a")
+			log_line("%s becomes an [b]Invincible Conqueror[/b]!" % nm(c))
+		"living_legend":
+			if res_left(c, "living_legend") > 0:
+				spend_res(c, "living_legend")
+			else:
+				spend_slot(c, lowest_slot(c, 5))
+			add_effect(c, {"name": "Living Legend", "tag": "living_legend", "src": c.id, "rounds": 10, "tick_cid": c.id})
+			fx("burst", c.pos, c.pos, "#ffd166")
+			log_line("%s becomes a [b]Living Legend[/b]!" % nm(c))
 		"emboldening_bond":
-			var group = allies_of(c).filter(func(o): return dist(c, o) <= 30)
+			# A new bond replaces the old one.
+			for o in all_combatants():
+				remove_effects_where(o, func(e): return e.get("tag", "") == "bonded" and str(e.get("src", "")) == c.id)
+			var group = allies_of(c).filter(func(o): return dist(c, o) <= 30 and alive(o) and o.hp > 0)
 			group.sort_custom(func(x, y): return dist(c, x) < dist(c, y))
 			for o in group.slice(0, int(c.prof)):
 				add_effect(o, {"name": "Emboldening Bond", "tag": "bonded", "src": c.id, "rounds": 100, "tick_cid": c.id})
@@ -5278,9 +6561,14 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 		"symbiotic_entity":
 			grant_temp_hp(c, 4 * c.class_levels.get("druid", 2), "Symbiotic Entity")
 			add_effect(c, {"name": "Symbiotic Entity", "tag": "symbiotic", "src": c.id, "rounds": 100, "tick_cid": c.id})
-		"starry_archer", "starry_chalice":
-			remove_effects_where(c, func(e): return e.get("tag", "") in ["starry_archer", "starry_chalice"])
-			add_effect(c, {"name": "Starry Form", "tag": a.id, "src": c.id, "rounds": 100, "tick_cid": c.id})
+		"starry_archer", "starry_chalice", "starry_dragon":
+			remove_effects_where(c, func(e): return e.get("tag", "") in ["starry_archer", "starry_chalice", "starry_dragon"])
+			# Full of Stars (Stars 14th): resistance to bludgeoning, piercing and slashing damage in Starry Form.
+			# The Dragon gives flight (20 ft) from 10th level (Twinkling Constellations).
+			var sm: Dictionary = {"resist": ["bludgeoning", "piercing", "slashing"]} if c.features.has("full_of_stars") else {}
+			if a.id == "starry_dragon" and c.features.has("twinkling_constellations"):
+				sm.fly = 20
+			add_effect(c, {"name": "Starry Form", "tag": a.id, "src": c.id, "rounds": 100, "tick_cid": c.id, "mods": sm})
 			log_line("%s's body glows with starlight." % nm(c))
 		"hexblades_curse":
 			add_effect(t, {"name": "Hexblade's Curse", "tag": "hexblade_curse", "src": c.id, "rounds": 10, "tick_cid": c.id})
@@ -5372,6 +6660,296 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 			log_line("%s uses %s." % [nm(c), a.name])
 	return true
 
+# ================================================================ subclass features (2026-11 audit)
+
+## What a rage starts besides the rage itself: Form of the Beast's weapon, Storm Aura's first pulse, a Wild Surge.
+func _on_rage_start(c: Dictionary, opts: Dictionary) -> void:
+	c.ff_used = false
+	var f: Dictionary = c.features
+	if f.has("form_of_the_beast"):
+		var kind := str(opts.get("beast", "bite"))
+		if not kind in ["bite", "claws", "tail"]:
+			kind = "bite"
+		add_effect(c, {"name": "Form of the Beast (%s)" % kind.capitalize(), "tag": "beast_form", "kind": kind, "src": c.id, "rounds": 10, "tick_cid": c.id})
+		log_line("  %s's body changes: %s!" % [nm(c), {"bite": "a fanged maw", "claws": "claws", "tail": "a lashing tail"}[kind]])
+	if f.has("storm_aura"):
+		_storm_aura(c, {})
+	if f.has("wild_surge"):
+		_wild_surge(c)
+
+## Storm Aura (Storm Herald 3rd), when the rage starts and as a bonus action while it lasts.
+func _storm_aura(c: Dictionary, t: Dictionary) -> void:
+	var env: String = str(c.choices.get("storm_aura", "desert"))
+	var amt: int = int(c.vals.get("storm_aura", 2))
+	match env:
+		"desert":
+			log_line("  Desert heat blasts from %s (Storm Aura)." % nm(c))
+			for o in all_combatants():
+				if o.id != c.id and alive(o) and o.hp > 0 and dist(o, c) <= 10 and hostile(c, o):
+					apply_damage(o, [{"amount": amt, "type": "fire"}], c, {"magic": true})
+		"sea":
+			if t.is_empty():
+				for o in enemies_of(c):
+					if alive(o) and o.hp > 0 and dist(o, c) <= 10:
+						t = o
+						break
+			if not t.is_empty():
+				log_line("  Lightning leaps from %s to %s (Storm Aura)." % [nm(c), nm(t)])
+				var ok := saving_throw(t, "dex", int(c.vals.get("con_dc", 10)), c, {"magic": true})
+				var dmg: int = Dice.roll("%dd6" % int(c.vals.get("storm_aura_dice", 1))).total
+				apply_damage(t, [{"amount": dmg / 2 if ok else dmg, "type": "lightning"}], c, {"magic": true})
+		"tundra":
+			log_line("  An icy wind shields %s's allies (Storm Aura)." % nm(c))
+			for o in allies_of(c):
+				if alive(o) and o.hp > 0 and dist(o, c) <= 10:
+					grant_temp_hp(o, amt, "Storm Aura")
+
+## Wild Surge (Wild Magic barbarian 3rd): a d8 on the Wild Magic table when the rage starts.
+func _wild_surge(c: Dictionary) -> void:
+	var r: int = Dice.d(8)
+	remove_effects_where(c, func(e): return e.get("tag", "") == "wild_surge")
+	var e := {"name": "Wild Surge (%d)" % r, "tag": "wild_surge", "roll": r, "src": c.id, "rounds": 10, "tick_cid": c.id}
+	log_line("  [color=#c8a0ff]Wild magic surges from %s (%d)![/color]" % [nm(c), r])
+	match r:
+		1:
+			log_line("  Shadowy tendrils lash out.")
+			for o in enemies_of(c):
+				if alive(o) and o.hp > 0 and dist(o, c) <= 30:
+					if not saving_throw(o, "con", int(c.vals.get("con_dc", 10)), c, {"magic": true}):
+						apply_damage(o, [{"amount": Dice.d(12), "type": "necrotic"}], c, {"magic": true})
+			grant_temp_hp(c, Dice.d(12), "Wild Surge")
+		4:
+			e.name = "Wild Surge: Force Weapon"
+			e.mods = {"extra_damage": {"dice": "1d6", "type": "force"}}
+			e.melee_only = true
+		5:
+			e.name = "Wild Surge: Retribution"
+			e.retaliate = {"dice": "1d6", "type": "force"}
+		6:
+			e.name = "Wild Surge: Protective Lights"
+			e.mods = {"ac": 1}
+		7:
+			e.name = "Wild Surge: Flowers and Vines"
+			e.aura = {"radius": 15, "difficult": true, "enemies_only": true}
+	add_effect(c, e)
+	if r in [3, 8]:
+		var tgt := {}
+		for o in enemies_of(c):
+			if alive(o) and o.hp > 0 and dist(o, c) <= 30:
+				tgt = o
+				break
+		if not tgt.is_empty():
+			_surge_strike(c, tgt, r)
+
+func _surge_strike(c: Dictionary, t: Dictionary, r: int) -> void:
+	var dc: int = int(c.vals.get("con_dc", 10))
+	if r == 8:
+		if not saving_throw(t, "con", dc, c, {"magic": true}):
+			apply_damage(t, [{"amount": Dice.d(6), "type": "radiant"}], c, {"magic": true})
+			if alive(t):
+				add_effect(t, {"name": "Bolt of Light", "cond": "blinded", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+	else:
+		for o in all_combatants():
+			if alive(o) and o.hp > 0 and dist(o, t) <= 5 and o.id != c.id:
+				if not saving_throw(o, "dex", dc, c, {"magic": true}):
+					apply_damage(o, [{"amount": Dice.d(6), "type": "force"}], c, {"magic": true})
+
+## A dim or dark destination for Shadow Step / Shadow Walk.
+func _dark_spot(p: Vector2i) -> bool:
+	return in_bounds(p) and Lighting.level_at(self, p) != Lighting.BRIGHT
+
+## Checks before anything is spent. Returns false (and logs why) to refuse.
+func _subclass_feature_ok(c: Dictionary, a: Dictionary, t: Dictionary, cellp: Vector2i, opts: Dictionary) -> bool:
+	var no = func(why: String) -> bool:
+		log_line("[color=#888]%s[/color]" % why)
+		return false
+	match a.id:
+		"intimidating_presence", "hypnotic_gaze", "unsettling_words", "surge_spirit", "surge_bolt":
+			if t.is_empty() or not alive(t) or t.id == c.id:
+				return no.call("Pick a creature.")
+			if a.id == "hypnotic_gaze" and not can_see(t, c):
+				return no.call("%s must be able to see you." % t.name)
+		"shadow_step", "shadow_walk":
+			if not _dark_spot(cellp) or not creature_at(cellp, c.id).is_empty() or blocks_move(cellp):
+				return no.call("Pick an open space in dim light or darkness.")
+		"surge_teleport", "misty_wanderer", "tempestuous_magic", "warping_implosion":
+			if not in_bounds(cellp) or blocks_move(cellp) or not creature_at(cellp, c.id).is_empty():
+				return no.call("Pick an open space.")
+		"benign_transposition":
+			var who := creature_at(cellp, c.id)
+			if not in_bounds(cellp) or blocks_move(cellp) or (not who.is_empty() and (hostile(c, who) or size_rank(who) > 2)):
+				return no.call("Pick an open space or a willing Small or Medium ally.")
+		"psychic_veil":
+			if res_left(c, "psi_dice") <= 0 and c.get("veil_used", false):
+				return no.call("Psychic Veil needs a long rest or a Psionic Energy die.")
+		"quivering_palm_end":
+			var q := C(str(a.get("qp_target", "")))
+			if q.is_empty() or not alive(q) or str(q.get("qp_by", "")) != c.id:
+				return no.call("The vibrations have faded.")
+	return true
+
+## Runs a subclass action (resources and action cost already paid). Returns false when it isn't one of these.
+func _subclass_feature(c: Dictionary, a: Dictionary, t: Dictionary, targets: Array, cellp: Vector2i, opts: Dictionary) -> bool:
+	match a.id:
+		"intimidating_presence":
+			log_line("%s glowers at %s (Intimidating Presence)." % [nm(c), nm(t)])
+			if not saving_throw(t, "wis", int(c.vals.get("cha_dc", 10)), c, {"cond": "frightened"}):
+				add_effect(t, {"name": "Intimidated", "cond": "frightened", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		"zealous_presence":
+			log_line("%s lets out a battle cry (Zealous Presence)!" % nm(c))
+			var n := 0
+			for o in allies_of(c):
+				if n >= 10 or not alive(o) or o.hp <= 0 or dist(o, c) > 60:
+					continue
+				add_effect(o, {"name": "Zealous Presence", "src": c.id, "mods": {"advantage_attack": true, "save_adv": Data.ABILITIES.duplicate()}, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+				n += 1
+		"storm_aura":
+			_storm_aura(c, t)
+		"surge_teleport":
+			teleport(c, cellp)
+			log_line("%s blinks across the battlefield (Wild Surge)." % nm(c))
+		"surge_spirit", "surge_bolt":
+			_surge_strike(c, t, 3 if a.id == "surge_spirit" else 8)
+		"stillness_of_mind":
+			remove_effects_where(c, func(e): return e.get("cond", "") in ["charmed", "frightened"])
+			log_line("%s calms the mind (Stillness of Mind)." % nm(c))
+		"empty_body":
+			var res_all: Array = Data.DAMAGE_TYPES.duplicate()
+			res_all.erase("force")
+			add_effect(c, {"name": "Empty Body", "tag": "empty_body", "cond": "invisible", "src": c.id, "mods": {"resist": res_all}, "rounds": 10, "tick_cid": c.id})
+			log_line("%s fades from sight (Empty Body)." % nm(c))
+		"wholeness_of_body":
+			heal_creature(c, 3 * int(c.class_levels.get("monk", 6)), c, "Wholeness of Body")
+		"quivering_palm_end":
+			var q := C(str(a.qp_target))
+			q.erase("qp_by")
+			log_line("%s ends the vibrations in %s (Quivering Palm)!" % [nm(c), nm(q)])
+			if saving_throw(q, "con", int(c.vals.ki_dc), c, {}):
+				apply_damage(q, [{"amount": Dice.roll("10d10").total, "type": "necrotic"}], c, {"magic": true})
+			else:
+				log_line("  %s's heart stops." % nm(q))
+				apply_damage(q, [{"amount": int(q.hp) + int(q.temp_hp), "type": "necrotic"}], c, {"magic": true, "ignore_resist": "necrotic"})
+				if alive(q) and q.hp > 0:
+					q.hp = 0
+					_on_zero(q, c, 0, {}, true)
+		"shadow_step":
+			teleport(c, cellp)
+			add_effect(c, {"name": "Shadow Step", "src": c.id, "mods": {"advantage_attack": true}, "one_own_attack": true, "rounds": 1, "tick_cid": c.id, "tick_on": "end"})
+			log_line("%s steps from shadow to shadow." % nm(c))
+		"astral_arms":
+			add_effect(c, {"name": "Arms of the Astral Self", "tag": "astral_arms", "src": c.id, "rounds": 100, "tick_cid": c.id})
+			log_line("%s summons spectral arms (Arms of the Astral Self)." % nm(c))
+			for o in enemies_of(c):
+				if alive(o) and o.hp > 0 and dist(o, c) <= 10:
+					if not saving_throw(o, "dex", int(c.vals.ki_dc), c, {"magic": true}):
+						apply_damage(o, [{"amount": Dice.roll("2d%d" % int(c.vals.martial_die)).total, "type": "force"}], c, {"magic": true})
+		"kensei_shot":
+			add_effect(c, {"name": "Kensei's Shot", "tag": "kensei_shot", "src": c.id, "mods": {"extra_damage": {"dice": "1d4", "type": "piercing"}}, "ranged_only": true, "rounds": 1, "tick_cid": c.id, "tick_on": "end"})
+		"searing_sunburst":
+			log_line("%s hurls a searing sunburst." % nm(c))
+			fx("burst", cellp, cellp, "#fff2a8", [], "holy")
+			for o in creatures_in_cells(area_cells(c, {"shape": "sphere", "size": 20}, cellp, false)):
+				if alive(o) and o.hp > 0 and o.id != c.id:
+					if not saving_throw(o, "con", int(c.vals.ki_dc), c, {"magic": true}):
+						apply_damage(o, [{"amount": Dice.roll("2d6").total, "type": "radiant"}], c, {"magic": true})
+		"psychic_veil":
+			if c.get("veil_used", false):
+				spend_res(c, "psi_dice")
+			c.veil_used = true
+			add_effect(c, {"name": "Psychic Veil", "cond": "invisible", "breaks": true, "end_on_damage": false, "src": c.id, "rounds": 600, "tick_cid": c.id})
+			log_line("%s vanishes behind a psychic veil." % nm(c))
+		"whirlwind_attack":
+			log_line("%s spins into a Whirlwind Attack!" % nm(c))
+			for o in enemies_of(c):
+				if alive(o) and o.hp > 0 and dist(o, c) <= int(a.multi_atk.get("reach", 5)):
+					_attack_with(c, o, a.multi_atk, {"bonus_attack": true})
+		"volley":
+			log_line("%s looses a Volley!" % nm(c))
+			for o in creatures_in_cells(area_cells(c, {"shape": "sphere", "size": 10}, cellp, false)):
+				if alive(o) and o.hp > 0 and hostile(c, o):
+					_attack_with(c, o, a.multi_atk, {"bonus_attack": true})
+		"writhing_tide":
+			add_effect(c, {"name": "Writhing Tide", "tag": "writhing_tide", "src": c.id, "mods": {"fly": 10}, "rounds": 10, "tick_cid": c.id})
+		"misty_wanderer", "tempestuous_magic":
+			teleport(c, cellp)
+			log_line("%s %s." % [nm(c), "steps through the mist" if a.id == "misty_wanderer" else "rides the storm winds"])
+		"giants_might":
+			add_effect(c, {"name": "Giant's Might", "tag": "giants_might", "src": c.id, "mods": {"save_adv": ["str"]}, "rounds": 10, "tick_cid": c.id})
+			log_line("%s grows to giant size (Giant's Might)!" % nm(c))
+		"dragon_wings", "otherworldly_wings":
+			add_effect(c, {"name": "Wings", "tag": "wings", "src": c.id, "mods": {"fly": int(c.speed) if a.id == "dragon_wings" else 30}, "rounds": 99999, "tick_cid": c.id})
+			log_line("%s spreads %s wings." % [nm(c), "draconic" if a.id == "dragon_wings" else "spectral"])
+		"fold_wings":
+			remove_effects_where(c, func(e): return e.get("tag", "") == "wings")
+		"unearthly_recovery":
+			heal_creature(c, eff_max_hp(c) / 2, c, "Unearthly Recovery")
+		"warping_implosion":
+			var left: Vector2i = c.pos
+			teleport(c, cellp)
+			log_line("%s vanishes with a warping implosion!" % nm(c))
+			for o in all_combatants():
+				if o.id == c.id or not alive(o) or o.hp <= 0 or cheb(o.pos, left) * 5 > 30:
+					continue
+				if not saving_throw(o, "str", best_spell_dc(c), c, {"magic": true}):
+					apply_damage(o, [{"amount": Dice.roll("3d10").total, "type": "force"}], c, {"magic": true})
+					if alive(o):
+						pull_creature(o, Vector2(left) + Vector2(0.5, 0.5), cheb(o.pos, left) * 5)
+		"shadow_walk":
+			teleport(c, cellp)
+			log_line("%s walks through the shadows." % nm(c))
+		"tides_of_chaos":
+			add_effect(c, {"name": "Tides of Chaos", "src": c.id, "one_roll": true, "mods": {"advantage_attack": true}, "rounds": 100, "tick_cid": c.id})
+			c.tides_used = true
+			log_line("%s bends the tides of chaos in their favour." % nm(c))
+		"indestructible_life":
+			heal_creature(c, Dice.d(8) + int(c.class_levels.get("warlock", 14)), c, "Indestructible Life")
+		"elemental_gift":
+			add_effect(c, {"name": "Elemental Gift", "tag": "elemental_flight", "src": c.id, "mods": {"fly": 30}, "rounds": 100, "tick_cid": c.id})
+		"benign_transposition":
+			var who := creature_at(cellp, c.id)
+			if who.is_empty():
+				teleport(c, cellp)
+			else:
+				var mine: Vector2i = c.pos
+				c.pos = Vector2i(-99, -99)
+				teleport(who, mine)
+				c.pos = cellp
+				log_line("%s and %s trade places." % [nm(c), nm(who)])
+		"hypnotic_gaze":
+			log_line("%s fixes %s with a Hypnotic Gaze." % [nm(c), nm(t)])
+			if not saving_throw(t, "wis", best_spell_dc(c), c, {"cond": "charmed", "magic": true}):
+				add_effect(t, {"name": "Hypnotic Gaze", "cond": "charmed", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end", "mods": {"speed_mult": 0.0}})
+				add_effect(t, {"name": "Hypnotized", "cond": "incapacitated", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		"countercharm":
+			log_line("%s performs a Countercharm." % nm(c))
+			for o in allies_of(c):
+				if alive(o) and dist(o, c) <= 30:
+					add_effect(o, {"name": "Countercharm", "tag": "countercharm", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		"mantle_of_inspiration":
+			var thp := _mantle_thp(c)
+			var picks: Array = allies_of(c, false).filter(func(o): return alive(o) and o.hp > 0 and dist(o, c) <= 60)
+			picks.sort_custom(func(x, y): return x.hp * y.max_hp < y.hp * x.max_hp)
+			log_line("%s weaves a Mantle of Inspiration." % nm(c))
+			for i in mini(maxi(1, int(c.mods.cha)), picks.size()):
+				grant_temp_hp(picks[i], thp, "Mantle of Inspiration")
+		"unsettling_words":
+			var die := "1d%d" % int(c.vals.get("bardic_die", 6))
+			add_effect(t, {"name": "Unsettling Words", "src": c.id, "one_save": true, "mods": {"save_penalty_dice": die}, "rounds": 100, "tick_cid": c.id})
+			log_line("%s's words unsettle %s (-%s on its next save)." % [nm(c), nm(t), die])
+		"spirit_totem", "spirit_totem_unicorn":
+			var kind := "bear" if a.id == "spirit_totem" else "unicorn"
+			remove_effects_where(c, func(e): return e.get("tag", "") == "spirit_totem")
+			add_effect(c, {"name": "Spirit Totem (%s)" % kind.capitalize(), "tag": "spirit_totem", "kind": kind, "at": cellp, "src": c.id, "rounds": 10, "tick_cid": c.id})
+			log_line("%s summons a %s spirit." % [nm(c), kind])
+			if kind == "bear":
+				for o in allies_of(c):
+					if alive(o) and o.hp > 0 and cheb(o.pos, cellp) * 5 <= 30:
+						grant_temp_hp(o, 5 + int(c.class_levels.get("druid", 2)), "Bear Spirit")
+						add_effect(o, {"name": "Bear Spirit", "src": c.id, "mods": {"save_adv": ["str"]}, "rounds": 10, "tick_cid": c.id})
+		_:
+			return false
+	return true
+
 # ================================================================ rests & DM tools
 
 # ---------------------------------------------------------------- rests and restcasting
@@ -5450,6 +7028,12 @@ func _finish_short_rest(who: Array) -> void:
 		c.pact_used = 0
 		c.rr_uses = 0
 		_frenzy_check(c)
+		# Sorcerous Restoration (sorcerer 20th): 4 sorcery points back. Psionic Power: one Psionic Energy die back.
+		if c.features.has("sorcerous_restoration") and c.resources.has("sorcery_points"):
+			c.resources.sorcery_points.cur = mini(int(c.resources.sorcery_points.max), int(c.resources.sorcery_points.cur) + 4)
+		if c.resources.has("psi_dice"):
+			c.resources.psi_dice.cur = mini(int(c.resources.psi_dice.max), int(c.resources.psi_dice.cur) + 1)
+		_rest_temp_hp(c)
 		# Hit dice aren't spent automatically: each player picks how many to roll (the "Spend Hit
 		# Die" actions, open until the next fight or long rest). Song of Rest adds once per rest.
 		if c.has("hd_max"):
@@ -5620,6 +7204,13 @@ func _finish_long_rest(who: Array) -> void:
 		c.death = {"s": 0, "f": 0, "stable": false, "dead": false}
 		for k in c.resources:
 			c.resources[k].cur = c.resources[k].max
+		# Divine Intervention: after the deity answered, seven days (long rests) before it can be asked again.
+		if int(c.get("di_wait", 0)) > 0:
+			c.di_wait = int(c.di_wait) - 1
+		# Read Thoughts can be tried again on creatures that resisted it.
+		c.erase("rt_immune")
+		# Emissary of Redemption: a long rest restores the protection against everyone.
+		c.erase("redeem_off")
 		for i in c.slots_used.size():
 			c.slots_used[i] = 0
 		c.pact_used = 0
@@ -5635,6 +7226,10 @@ func _finish_long_rest(who: Array) -> void:
 		c.legendary_res = 3 if c.tags.has("legendary_resistance") else 0
 		c.erase("arcane_budget")
 		c.erase("hd_window")
+		# A new day: Portent dice, the Cosmic Omen, Celestial Resilience.
+		roll_portent(c)
+		c.erase("omen")
+		_rest_temp_hp(c)
 	log_line("[color=#8fd0ff]The party takes a long rest and recovers fully.[/color]")
 	# Master Scrivener: last rest's scrolls fade, a new one can be written (Crafting).
 	Crafting.scrivener_rest(self, who)

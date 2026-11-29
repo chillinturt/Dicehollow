@@ -40,7 +40,13 @@ func alive(c: Dictionary) -> bool:
 	return not c.is_empty() and not c.dead and not c.death.dead and not has_cond(c, "banished")
 
 func conscious(c: Dictionary) -> bool:
-	return alive(c) and c.hp > 0 and not is_incapacitated(c)
+	return alive(c) and (c.hp > 0 or beyond_death(c)) and not is_incapacitated(c)
+
+## Rage Beyond Death (Zealot 14th): a raging zealot at 0 hit points keeps fighting; it still makes death saves,
+## and dies when the rage ends if it is still at 0 hit points with three failures (see CombatEngine).
+func beyond_death(c: Dictionary) -> bool:
+	return c.get("kind", "") == "pc" and int(c.get("hp", 1)) <= 0 and c.get("features", {}).has("rage_beyond_death") \
+		and not c.get("death", {}).get("dead", false) and has_tag(c, "rage")
 
 func new_id(prefix: String) -> String:
 	var n: int = s.next_id
@@ -211,7 +217,10 @@ func blocks_sight(p: Vector2i) -> bool:
 
 func is_difficult(p: Vector2i, mover: Dictionary = {}) -> bool:
 	var v = cell(p)
-	if v == DIFFICULT or v == WATER:
+	# Land's Stride (Land druid 6th): nonmagical difficult terrain costs no extra movement.
+	if v == DIFFICULT and mover.get("features", {}).has("lands_stride"):
+		pass
+	elif v == DIFFICULT or v == WATER:
 		return true
 	for z in s.zones:
 		if z.data.get("difficult", false) and p in z.cells:
@@ -490,20 +499,29 @@ func has_tag(c: Dictionary, tag: String) -> bool:
 func has_cond(c: Dictionary, cond: String) -> bool:
 	if c.is_empty():
 		return false
-	if cond == "unconscious" and c.get("kind", "") == "pc" and c.hp <= 0 and not c.death.dead:
+	if cond == "unconscious" and c.get("kind", "") == "pc" and c.hp <= 0 and not c.death.dead and not beyond_death(c):
 		return true
 	if cond == "prone" and has_cond(c, "unconscious") and c.hp <= 0:
 		return true
+	# Mindless Rage (Berserker 6th): no charm or fear while raging (effects already on it are suspended).
+	if cond in ["charmed", "frightened"] and c.get("features", {}).has("mindless_rage") and has_tag(c, "rage"):
+		return false
 	# Faerie Fire, Branding Smite, Sickening Radiance: the creature can't benefit from being invisible.
 	if cond == "invisible" and (mod_any(c, "no_invisible") or in_zone_flag(c, "reveal")):
 		return false
 	for e in c.effects:
 		if e.get("cond", "") == cond:
+			# Aura of Courage / Aura of Devotion: fear or charm already on a creature is suppressed while it
+			# stands in the aura of a conscious paladin.
+			if cond == "frightened" and _aura_of_courage(c):
+				return false
+			if cond == "charmed" and _aura_of_devotion(c):
+				return false
 			return true
 	return false
 
 func is_incapacitated(c: Dictionary) -> bool:
-	if c.hp <= 0 and c.get("kind", "") == "pc":
+	if c.hp <= 0 and c.get("kind", "") == "pc" and not beyond_death(c):
 		return true
 	for e in c.effects:
 		if e.get("cond", "") in ["incapacitated", "paralyzed", "stunned", "unconscious", "petrified", "banished"]:
@@ -530,7 +548,13 @@ func mod_list(c: Dictionary, key: String) -> Array:
 		var m: Dictionary = e.get("mods", {})
 		if m.has(key):
 			out.append(m[key])
+	# Purity of Spirit (Oath of Devotion 15th): always under the effects of Protection from Evil and Good.
+	if key in PURITY_MODS and c.get("features", {}).has("purity_of_spirit"):
+		out.append(PURITY_MODS[key])
 	return out
+
+const PFEG_TYPES := ["aberration", "celestial", "elemental", "fey", "fiend", "undead"]
+const PURITY_MODS := {"grants_disadvantage_vs": PFEG_TYPES, "cond_immune_vs": {"types": PFEG_TYPES, "conds": ["charmed", "frightened"]}}
 
 func add_effect(t: Dictionary, e: Dictionary) -> Dictionary:
 	var cond: String = e.get("cond", "")
@@ -544,6 +568,10 @@ func add_effect(t: Dictionary, e: Dictionary) -> Dictionary:
 		return {}
 	if cond == "charmed" and _aura_of_devotion(t):
 		log_line("%s is protected from charm by an Aura of Devotion." % nm(t))
+		return {}
+	# Divine Health (paladin 3rd): immune to disease (Contagion).
+	if e.get("disease", false) and (t.get("features", {}).has("divine_health") or t.get("disease_immune", false)):
+		log_line("%s is immune to disease." % nm(t))
 		return {}
 	# Protection from Evil and Good: no charm or fear from the listed creature types.
 	if cond != "":
@@ -718,6 +746,11 @@ func tick_effects(cid: String, when: String) -> void:
 							_on_spell_end(src, str(e.get("spell", "")), held)
 					if e.get("tag", "") == "dominated":
 						refresh_teams()
+					# Hurl Through Hell: the creature returns and takes the damage of its trip.
+					var oed = e.get("on_end_damage", null)
+					if oed is Dictionary and alive(o) and str(o.get("type", "")) != str(oed.get("not_type", "")):
+						log_line("%s returns, screaming, from the lower planes." % nm(o))
+						apply_damage(o, [{"amount": Dice.roll(str(oed.dice)).total, "type": str(oed.type)}], C(str(e.get("src", ""))), {"magic": true})
 					if e.get("summon_group", "") != "":
 						_end_summon_group(str(e.summon_group))
 					if e.get("name", "") != "":
@@ -752,7 +785,10 @@ func eff_ac(c: Dictionary) -> int:
 		base = c.form.ac
 	for v in mod_list(c, "set_ac"):
 		base = maxi(base, int(v) + (2 if c.get("has_shield", false) else 0))
-	var ac: int = base + int(mod_sum(c, "ac"))
+	var ac: int = base + int(mod_sum(c, "ac")) + half_cover_bonus(c)
+	# Durable Magic (War Magic 10th): +2 AC while concentrating on a spell.
+	if c.get("features", {}).has("durable_magic") and not c.get("conc", {}).is_empty():
+		ac += 2
 	# Barkskin: AC can't be less than the floor, whatever armor is worn.
 	for v in mod_list(c, "min_ac"):
 		ac = maxi(ac, int(v))
@@ -787,7 +823,61 @@ func eff_speed(c: Dictionary) -> int:
 	for cond in ["grappled", "restrained", "paralyzed", "stunned", "unconscious", "petrified"]:
 		if has_cond(c, cond):
 			return 0
+	# Aura of Conquest (Oath of Conquest 7th): a creature frightened of the paladin has speed 0 in its aura.
+	for e in c.get("effects", []):
+		if e.get("cond", "") != "frightened":
+			continue
+		var p := C(str(e.get("src", "")))
+		if not p.is_empty() and p.get("features", {}).has("aura_of_conquest") and alive(p) and not is_incapacitated(p) \
+				and p.has("pos") and dist(p, c) <= paladin_aura(p) and has_cond(c, "frightened"):
+			return 0
 	return maxi(0, sp)
+
+## A creature's bonus with `skill`: its sheet value, plus proficiency while Knowledge of the Ages grants that skill
+## and it isn't proficient already.
+func skill_bonus(c: Dictionary, skill: String) -> int:
+	var ab: String = str(Data.SKILLS.get(skill, "str"))
+	var base: int = int(c.get("skills", {}).get(skill, Data.monster(str(c.get("monster_id", ""))).get("skills", {}).get(skill, ability_mod(c, ab))))
+	for e in c.get("effects", []):
+		if e.get("tag", "") == "knowledge_of_the_ages" and str(e.get("skill", "")) == skill and base - ability_mod(c, ab) < int(c.get("prof", 2)):
+			base += int(c.get("prof", 2))
+			break
+	# Emissary of Peace (Oath of Redemption): +5 to Persuasion for 10 minutes.
+	if skill == "persuasion" and has_tag(c, "emissary_of_peace"):
+		base += 5
+	return base
+
+## Advantage from effects on checks with `skill` (Blessing of the Trickster: Stealth).
+## Advantage on a plain ability check with `ab` (no skill): Living Legend on Charisma checks.
+func check_adv(c: Dictionary, ab: String) -> bool:
+	return ab == "cha" and has_tag(c, "living_legend")
+
+## Peerless Athlete: Athletics and Acrobatics. Living Legend: every Charisma check.
+func skill_adv(c: Dictionary, skill: String) -> bool:
+	if skill == "stealth" and has_tag(c, "trickster_blessing"):
+		return true
+	if skill in ["athletics", "acrobatics"] and has_tag(c, "peerless_athlete"):
+		return true
+	return str(Data.SKILLS.get(skill, "")) == "cha" and has_tag(c, "living_legend")
+
+## An ability check that missed `dc` by `need`: Emboldening Bond's d4 if it helps (a player decides). Returns the bonus.
+func check_helpers(c: Dictionary, total: int, dc: int, what: String) -> int:
+	var need: int = dc - total
+	if dc <= 0 or need <= 0 or not _bond_available(c):
+		return 0
+	if fix_use(c, "emboldening_bond", need <= 4, "%s's %s check is %d against DC %d." % [c.name, what, total, dc]):
+		_spend_bond(c)
+		var b: int = Dice.d(4)
+		log_line("  %s adds Emboldening Bond: +%d." % [nm(c), b])
+		return b
+	return 0
+
+## Map themes that are underground or indoors (dungeon stone, caves, buildings, dwarven halls).
+const COVERED_THEMES := ["stone", "cave", "tavern", "dwarfhold"]
+
+## Stormborn (Tempest Domain 17th): a flying speed equal to the walking speed, but not underground or indoors.
+func stormborn_flies(c: Dictionary) -> bool:
+	return c.get("features", {}).has("stormborn") and c.get("form", {}).is_empty() and not str(s.get("theme", "")) in COVERED_THEMES
 
 ## Exhaustion level from effects (each carries mods.exhaustion = 1 per level).
 func exhaustion(c: Dictionary) -> int:
@@ -893,7 +983,16 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 			adv = true
 		if e.get("tag", "") in ["helped", "distracted"] and e.get("for_team", "") == a.team:
 			adv = true
+		# Avenging Angel: attack rolls against a creature frightened by the aura of menace have advantage.
+		if e.get("tag", "") == "angel_fear" and has_cond(t, "frightened"):
+			adv = true
 	if a.features.has("assassinate") and not t.get("acted", false) and s.round <= 1: adv = true
+	# Invoke Duplicity (Trickery Domain): advantage when the cleric and its duplicate are both within 5 ft of a
+	# target that can see the duplicate.
+	if d <= 5 and not has_cond(t, "blinded"):
+		for e in a.effects:
+			if e.get("tag", "") == "duplicity" and e.get("dups", []).any(func(q): return q is Vector2i and dist_to_cell(t, q) <= 5):
+				adv = true
 	# Disadvantage.
 	if mod_any(a, "disadvantage_attack"): dis = true
 	if mod_any(t, "grants_disadvantage") or has_tag(t, "dodge"): dis = true
@@ -951,6 +1050,25 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 	# Sunlight Sensitivity (drow, kobolds...): disadvantage on attack rolls in direct sunlight.
 	if Lighting.sunlit(s) and a.get("tags", {}).has("sunlight_sensitivity"):
 		dis = true
+	# Entropic Ward's edge: advantage on the warlock's next attack against the creature that missed it.
+	for e in a.effects:
+		if e.get("tag", "") == "entropic_edge" and e.get("src", "") == t.get("id", ""):
+			adv = true
+		# Unwavering Mark (Cavalier 3rd): disadvantage attacking anyone but the cavalier while within 5 ft of it.
+		if e.get("tag", "") == "unwavering_mark" and e.get("src", "") != t.get("id", ""):
+			var cav := C(str(e.get("src", "")))
+			if not cav.is_empty() and alive(cav) and not is_incapacitated(cav) and dist(cav, a) <= 5:
+				dis = true
+	# Totemic Attunement (Bear, 14th): while a bear barbarian rages, its enemies within 5 ft have disadvantage on
+	# attacks against anyone else.
+	for o in all_combatants():
+		if o.id == t.get("id", "") or o.id == a.get("id", "") or not o.get("features", {}).has("totemic_attunement") or not o.features.has("totem_spirit_bear"):
+			continue
+		if alive(o) and hostile(o, a) and has_tag(o, "rage") and not is_incapacitated(o) and dist(o, a) <= 5:
+			dis = true
+	# Elusive (rogue 18th): no attack roll has advantage against the rogue unless it is incapacitated.
+	if t.get("features", {}).has("elusive") and not is_incapacitated(t):
+		adv = false
 	if adv and not dis: return 1
 	if dis and not adv: return -1
 	return 0
@@ -1077,6 +1195,36 @@ const FIX_NAMES := {
 	"lucky": "Lucky", "indomitable": "Indomitable", "bardic_inspiration": "Bardic Inspiration",
 	"emboldening_bond": "Emboldening Bond", "flash_of_genius": "Flash of Genius", "guided_strike": "Guided Strike",
 	"favored_by_the_gods": "Favored by the Gods", "precision": "Precision Attack",
+	"war_gods_blessing": "War God's Blessing", "sentinel_at_deaths_door": "Sentinel at Death's Door",
+	"protective_bond": "Protective Bond", "destructive_wrath": "Destructive Wrath",
+	"relentless_avenger": "Relentless Avenger", "soul_of_vengeance": "Soul of Vengeance", "aura_of_the_guardian": "Aura of the Guardian",
+	"rebuke_the_violent": "Rebuke the Violent", "glorious_defense": "Glorious Defense", "inspiring_smite": "Inspiring Smite",
+	"living_legend": "Living Legend",
+	"fanatical_focus": "Fanatical Focus", "diamond_soul": "Diamond Soul", "dark_ones_own_luck": "Dark One's Own Luck",
+	"stroke_of_luck": "Stroke of Luck", "master_duelist": "Master Duelist", "bend_luck": "Bend Luck", "cosmic_omen": "Cosmic Omen",
+	"portent": "Portent", "illusory_self": "Illusory Self", "entropic_ward": "Entropic Ward", "misty_escape": "Misty Escape",
+	"song_of_defense": "Song of Defense", "spirit_shield": "Spirit Shield", "warding_maneuver": "Warding Maneuver",
+	"protective_field": "Protective Field", "shadowy_dodge": "Shadowy Dodge", "spectral_defense": "Spectral Defense",
+	"armor_of_hexes": "Armor of Hexes", "restore_balance": "Restore Balance", "projected_ward": "Projected Ward",
+	"combat_inspiration": "Combat Inspiration", "retaliation": "Retaliation", "storms_fury": "Storm's Fury",
+	"swarming_dispersal": "Swarming Dispersal",
+}
+
+## When the newer roll-fixing abilities are ready: the feature `feat` (or resource `res`, `n` uses), the reaction
+## (`react`), an effect tag (`tag`). Abilities with more to check are in fix_ready's match.
+const FIX_RULES := {
+	"fanatical_focus": {"feat": "fanatical_focus", "tag": "rage"}, "diamond_soul": {"feat": "diamond_soul", "res": "ki"},
+	"dark_ones_own_luck": {"res": "dark_ones_own_luck"}, "stroke_of_luck": {"res": "stroke_of_luck"},
+	"master_duelist": {"res": "master_duelist"}, "bend_luck": {"feat": "bend_luck", "res": "sorcery_points", "n": 2, "react": true},
+	"cosmic_omen": {"res": "cosmic_omen", "react": true}, "portent": {"feat": "portent"},
+	"illusory_self": {"res": "illusory_self", "react": true}, "entropic_ward": {"res": "entropic_ward", "react": true},
+	"misty_escape": {"res": "misty_escape", "react": true}, "song_of_defense": {"feat": "song_of_defense", "tag": "bladesong", "react": true},
+	"spirit_shield": {"feat": "spirit_shield", "tag": "rage", "react": true}, "warding_maneuver": {"res": "warding_maneuver", "react": true},
+	"protective_field": {"feat": "psionic_power", "res": "psi_dice", "react": true}, "shadowy_dodge": {"feat": "shadowy_dodge", "react": true},
+	"spectral_defense": {"feat": "spectral_defense", "react": true}, "armor_of_hexes": {"feat": "armor_of_hexes", "react": true},
+	"restore_balance": {"res": "restore_balance", "react": true}, "projected_ward": {"feat": "projected_ward", "react": true},
+	"combat_inspiration": {"tag": "bardic_inspiration"}, "retaliation": {"feat": "retaliation", "react": true},
+	"storms_fury": {"feat": "storms_fury", "react": true}, "swarming_dispersal": {"res": "swarming_dispersal", "react": true},
 }
 
 ## The Session turns this on while it resolves a request, so questions can be asked. Off (the default),
@@ -1102,9 +1250,19 @@ static func fix_owned(c: Dictionary) -> Array:
 	if feats.has("guided_strike"): out.append("guided_strike")
 	if res.has("favored_by_the_gods"): out.append("favored_by_the_gods")
 	if "precision" in c.get("maneuvers", []): out.append("precision")
+	if feats.has("war_gods_blessing"): out.append("war_gods_blessing")
+	if res.has("sentinel_at_deaths_door"): out.append("sentinel_at_deaths_door")
+	if feats.has("destructive_wrath"): out.append("destructive_wrath")
+	for pid in ["relentless_avenger", "soul_of_vengeance", "aura_of_the_guardian", "rebuke_the_violent", "glorious_defense", "inspiring_smite", "living_legend"]:
+		if feats.has(pid): out.append(pid)
+	for fid in FIX_RULES:
+		var fr: Dictionary = FIX_RULES[fid]
+		if (fr.has("feat") and feats.has(fr.feat)) or (not fr.has("feat") and fr.has("res") and res.has(fr.res)):
+			out.append(fid)
 	# Anyone can be handed these by an ally.
 	out.append("bardic_inspiration")
 	out.append("emboldening_bond")
+	out.append("protective_bond")
 	return out
 
 ## Does `c` have this ability ready to use right now?
@@ -1114,13 +1272,52 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 			return res_left(c, id) > 0
 		"guided_strike":
 			return c.features.has("guided_strike") and res_left(c, "channel_divinity") > 0
+		"war_gods_blessing":
+			return c.features.has("war_gods_blessing") and res_left(c, "channel_divinity") > 0 and can_react(c)
+		"destructive_wrath":
+			return c.features.has("destructive_wrath") and res_left(c, "channel_divinity") > 0
+		"sentinel_at_deaths_door":
+			return res_left(c, "sentinel_at_deaths_door") > 0 and can_react(c)
+		"protective_bond":
+			return has_tag(c, "bonded") and _bond_src(c).features.has("protective_bond") and can_react(c)
 		"precision":
 			return "precision" in c.get("maneuvers", []) and res_left(c, "superiority") > 0
 		"bardic_inspiration":
 			return has_tag(c, "bardic_inspiration")
 		"emboldening_bond":
 			return _bond_available(c)
-	return false
+		"relentless_avenger", "soul_of_vengeance", "aura_of_the_guardian":
+			return c.features.has(id) and can_react(c)
+		"rebuke_the_violent":
+			return c.features.has(id) and can_react(c) and res_left(c, "channel_divinity") > 0
+		"glorious_defense":
+			return c.features.has(id) and can_react(c) and res_left(c, "glorious_defense") > 0
+		"inspiring_smite":
+			return c.features.has(id) and res_left(c, "channel_divinity") > 0
+		"living_legend":
+			return has_tag(c, "living_legend")
+		"fanatical_focus":
+			return c.features.has(id) and has_tag(c, "rage") and not c.get("ff_used", false)
+		"projected_ward":
+			return c.features.has(id) and can_react(c) and int(c.get("ward", 0)) > 0
+		"combat_inspiration":
+			return c.effects.any(func(e): return e.get("tag", "") == "bardic_inspiration" and e.get("valor", false))
+		"song_of_defense":
+			return c.features.has(id) and has_tag(c, "bladesong") and can_react(c) and lowest_slot(c, 1) > 0
+		"portent":
+			return c.features.has(id) and not c.get("portent", []).is_empty()
+	var fr: Dictionary = FIX_RULES.get(id, {})
+	if fr.is_empty():
+		return false
+	if fr.has("feat") and not c.get("features", {}).has(fr.feat):
+		return false
+	if fr.has("res") and res_left(c, fr.res) < int(fr.get("n", 1)):
+		return false
+	if fr.has("tag") and not has_tag(c, fr.tag):
+		return false
+	if fr.get("react", false) and not can_react(c):
+		return false
+	return true
 
 ## True when `c` is a player's character who gets asked before `id` is used.
 func fix_manual(c: Dictionary, id: String) -> bool:
@@ -1162,6 +1359,20 @@ func _fix_result(c: Dictionary, id: String, ok: bool, notes: PackedStringArray, 
 
 # ================================================================ saving throws
 
+## The ability `t` picks to save with when it gets the choice (Nature's Wrath: STR or DEX): the higher bonus,
+## counting the disadvantage a restrained creature has on DEX saves as -5.
+func best_save(t: Dictionary, abilities: Array) -> String:
+	var best: String = str(abilities[0])
+	var bv := -999
+	for ab in abilities:
+		var v: int = int(t.get("save_bonus", {}).get(ab, ability_mod(t, ab)))
+		if ab == "dex" and has_cond(t, "restrained"):
+			v -= 5
+		if v > bv:
+			bv = v
+			best = str(ab)
+	return best
+
 ## Returns true on success. src may be {} for environmental effects.
 func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts := {}) -> bool:
 	var spell: bool = opts.get("spell", false)
@@ -1182,9 +1393,23 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	var cc: String = opts.get("cond", "")
 	if cc == "charmed" and t.tags.has("fey_ancestry"): adv = true
 	if cc == "frightened" and t.tags.has("brave"): adv = true
+	# Steel Will (Hunter 7th), Psychic Defenses (Aberrant Mind 6th): advantage against fear (and charm).
+	if cc == "frightened" and str(t.get("choices", {}).get("defensive_tactics", "")) == "steel_will" and t.get("features", {}).has("defensive_tactics"): adv = true
+	if cc in ["charmed", "frightened"] and t.get("features", {}).has("psychic_defenses"): adv = true
+	# Spell Resistance (Abjuration 14th): advantage on saves against spells.
+	if spell and t.get("features", {}).has("spell_resistance"): adv = true
+	# Countercharm (bard 6th): advantage on saves against being frightened or charmed.
+	if cc in ["charmed", "frightened"] and has_tag(t, "countercharm"): adv = true
 	if (cc == "poisoned" or opts.get("dmg_type", "") == "poison") and t.tags.has("dwarven_resilience"): adv = true
 	if opts.get("concentration", false) and (t.get("feats", []).has("war_caster") or "eldritch_mind" in t.get("invocations", [])): adv = true
 	if opts.get("heightened", false) or opts.get("dis", false): dis = true
+	# Holy Nimbus (Oath of Devotion 20th): advantage on saves against spells cast by fiends and undead.
+	if spell and has_tag(t, "holy_nimbus") and str(src.get("type", "")) in ["fiend", "undead"]: adv = true
+	# Elder Champion (Oath of the Ancients 20th): enemies within 10 ft save at disadvantage against the paladin's
+	# spells and Channel Divinity options.
+	if not src.is_empty() and src.has("pos") and has_tag(src, "elder_champion") and hostile(src, t) and dist(src, t) <= 10 \
+			and (opts.get("cd", false) or (spell and str(src.get("casting_class", "")) == "paladin")):
+		dis = true
 	# Armor or a shield worn without proficiency: disadvantage on STR and DEX saves.
 	if ability in ["str", "dex"] and t.get("armor_unproficient", false): dis = true
 	if ability in ["str", "dex", "con"] and Inventory.encumbrance_of(s, t).get("dis", false): dis = true
@@ -1200,6 +1425,9 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 		if v is Array and ability in v:
 			dis = true
 	if exhaustion(t) >= 3: dis = true
+	# Corona of Light: enemies of the cleric in its bright light save at disadvantage against spells dealing fire or radiant.
+	if spell and str(opts.get("dmg_type", "")) in ["fire", "radiant"] and _in_corona(t):
+		dis = true
 	# Silvery Barbs' gift: advantage on the next roll.
 	for e in t.effects:
 		if e.get("one_roll", false):
@@ -1210,6 +1438,12 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	if not t.form.is_empty() and ability in ["str", "dex", "con"]:
 		bonus = ability_mod(t, ability)
 	bonus += _aura_of_protection(t)
+	# Durable Magic (War Magic 10th): +2 to saves while concentrating on a spell.
+	if t.get("features", {}).has("durable_magic") and not t.get("conc", {}).is_empty():
+		bonus += 2
+	# Half cover (Twilight Shroud): +2 to DEX saves.
+	if ability == "dex":
+		bonus += half_cover_bonus(t)
 	if opts.get("concentration", false) and has_tag(t, "bladesong"):
 		bonus += maxi(1, int(t.mods.int))
 	var extra = ""
@@ -1224,6 +1458,13 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	# One-shot save modifiers (Resistance cantrip, Mind Sliver).
 	remove_effects_where(t, func(e): return e.get("one_save", false))
 	var rr = Dice.roll_d20(a, t.tags.has("halfling_lucky"))
+	# Portent (Divination 2nd): a diviner who can see the creature swaps the d20 for a foretelling roll.
+	var pv: int = _portent_roll(t, ability, dc, bonus, src)
+	if pv > 0:
+		rr = {"roll": pv, "rolls": [pv]}
+	# Starry Form, Dragon (Stars 2nd): a d20 of 9 or lower counts as 10 on a save to keep concentration.
+	if opts.get("concentration", false) and has_tag(t, "starry_dragon") and int(rr.roll) < 10:
+		rr = {"roll": 10, "rolls": [10]}
 	var total: int = int(rr.roll) + bonus
 	var ok = total >= dc
 	var how = " (adv)" if a > 0 else (" (dis)" if a < 0 else "")
@@ -1250,6 +1491,19 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 				total = int(r2.roll) + bonus
 				ok = total >= dc
 				line += " → %s's Chronal Shift forces a reroll: %d" % [nm(p), total]
+				break
+		# Cosmic Omen (Stars 6th), woe: a druid within 30 ft of the creature subtracts a d6 from its save.
+		if ok:
+			for p in allies_of(src):
+				if res_left(p, "cosmic_omen") <= 0 or not can_react(p) or _omen(p) != "woe" or dist(p, t) > 30 or not can_see(p, t):
+					continue
+				if fix_use(p, "cosmic_omen", total - dc < 3, "%s made a %s save: %d against DC %d. Cosmic Omen (woe): subtract a d6?" % [t.name, ability.to_upper(), total, dc]):
+					spend_res(p, "cosmic_omen")
+					use_reaction(p)
+					var wd: int = Dice.d(6)
+					total -= wd
+					ok = total >= dc
+					line += " → %s's Cosmic Omen -%d = %d" % [nm(p), wd, total]
 				break
 	line += "  [color=%s]%s[/color]" % ["#7fdc7f" if ok else "#ff7f7f", "SUCCESS" if ok else "FAIL"]
 	dice_event(t.id, "%s save · DC %d" % [ability.to_upper(), dc], d20_faces(rr), bonus, total, "SUCCESS" if ok else "FAIL", str(src.get("id", "")))
@@ -1306,6 +1560,28 @@ func _legendary_or_fail(t: Dictionary) -> bool:
 		return true
 	return false
 
+## Corona of Light (Light Domain 17th): `t` stands in the bright light (60 ft) of a hostile cleric's corona.
+func _in_corona(t: Dictionary) -> bool:
+	for o in all_combatants():
+		if alive(o) and o.id != t.id and has_tag(o, "corona_of_light") and hostile(o, t) and dist(o, t) <= 60 and los(o, t):
+			return true
+	return false
+
+## Half cover's +2 (AC and DEX saves) from an aura: Twilight Shroud inside a Twilight Sanctuary.
+func half_cover_bonus(t: Dictionary) -> int:
+	for a in _auras_affecting(t):
+		if a.aura.get("half_cover", false) and not is_incapacitated(a.src):
+			return 2
+	# Fortified Position (Artillerist 15th): the artificer and its allies within 10 ft of its Eldritch Cannon.
+	if t.has("pos"):
+		for o in all_combatants():
+			if str(o.get("cannon", "")) == "" or not alive(o) or not o.has("pos"):
+				continue
+			var art := C(str(o.get("summoner", "")))
+			if not art.is_empty() and art.get("features", {}).has("fortified_position") and not hostile(art, t) and dist(o, t) <= 10:
+				return 2
+	return 0
+
 func _aura_of_protection(t: Dictionary) -> int:
 	var best = 0
 	for p in allies_of(t):
@@ -1330,6 +1606,45 @@ func _save_helpers(t: Dictionary, ability: String, dc: int, total: int, adv: int
 		total = nt
 		need = dc - total
 		ctx = "%s rerolled the save and got %d against DC %d." % [t.name, total, dc]
+	# Living Legend (Oath of Glory 20th): the paladin's reaction rerolls a failed save; the new roll stands.
+	if has_tag(t, "living_legend") and can_react(t) and fix_use(t, "living_legend", true, ctx + " Use your reaction (Living Legend) to reroll it?"):
+		use_reaction(t)
+		var rl = Dice.roll_d20(adv)
+		var ntl: int = int(rl.roll) + bonus
+		notes.append("Living Legend reroll")
+		var outl = _fix_result(t, "living_legend", ntl >= dc, notes, {"ok": ntl >= dc, "total": ntl})
+		if not outl.is_empty():
+			return outl
+		total = ntl
+		need = dc - total
+		ctx = "%s rerolled the save and got %d against DC %d." % [t.name, total, dc]
+	# Diamond Soul (monk 14th): 1 ki to reroll a failed save. Fanatical Focus (Zealot 6th): once per rage.
+	for rid in ["fanatical_focus", "diamond_soul"]:
+		if fix_ready(t, rid) and fix_use(t, rid, true, ctx + " Reroll it (%s)?" % FIX_NAMES[rid]):
+			if rid == "diamond_soul":
+				spend_res(t, "ki")
+			else:
+				t.ff_used = true
+			var rd = Dice.roll_d20(adv)
+			var ntd: int = int(rd.roll) + bonus
+			notes.append("%s reroll" % FIX_NAMES[rid])
+			var outd = _fix_result(t, rid, ntd >= dc, notes, {"ok": ntd >= dc, "total": ntd})
+			if not outd.is_empty():
+				return outd
+			total = ntd
+			need = dc - total
+			ctx = "%s rerolled the save and got %d against DC %d." % [t.name, total, dc]
+	# Dark One's Own Luck (Fiend 6th): add a d10, once per short rest.
+	if res_left(t, "dark_ones_own_luck") > 0 and fix_use(t, "dark_ones_own_luck", need <= 6, ctx + " Add a d10 (Dark One's Own Luck)?"):
+		spend_res(t, "dark_ones_own_luck")
+		var dl: int = Dice.d(10)
+		notes.append("Dark One's Own Luck +%d" % dl)
+		var outl2 = _fix_result(t, "dark_ones_own_luck", total + dl >= dc, notes, {"ok": total + dl >= dc, "total": total + dl})
+		if not outl2.is_empty():
+			return outl2
+		total += dl
+		need = dc - total
+		ctx = "%s's save is now %d against DC %d." % [t.name, total, dc]
 	if res_left(t, "lucky") > 0 and fix_use(t, "lucky", true, ctx):
 		spend_res(t, "lucky")
 		var r2 = Dice.roll_d20(0)
@@ -1360,7 +1675,7 @@ func _save_helpers(t: Dictionary, ability: String, dc: int, total: int, adv: int
 				break
 	if _bond_available(t) and fix_use(t, "emboldening_bond", need <= 4, ctx):
 		var b: int = Dice.d(4)
-		t.turn["bond_used"] = true
+		_spend_bond(t)
 		if b >= need or fix_manual(t, "emboldening_bond"):
 			notes.append("Emboldening Bond +%d" % b)
 			var out4 = _fix_result(t, "emboldening_bond", total + b >= dc, notes, {"ok": true, "total": total + b})
@@ -1392,6 +1707,30 @@ func _save_helpers(t: Dictionary, ability: String, dc: int, total: int, adv: int
 				total += add
 				need = dc - total
 				break
+	# Bend Luck (Wild Magic 6th): a sorcerer's reaction and 2 sorcery points add a d4. Cosmic Omen (Stars 6th),
+	# weal: a druid's reaction adds a d6. Both reach creatures within 30 ft the helper can see.
+	for p in allies_of(t):
+		if need <= 0:
+			break
+		if dist(p, t) > 30 or (p.id != t.id and not can_see(p, t)):
+			continue
+		for hid in ["bend_luck", "cosmic_omen"]:
+			if need <= 0 or not fix_ready(p, hid) or (hid == "cosmic_omen" and _omen(p) != "weal"):
+				continue
+			var hd: int = 4 if hid == "bend_luck" else 6
+			if fix_use(p, hid, need <= hd / 2, "%s (adds 1d%d)" % [ctx, hd]):
+				if hid == "bend_luck":
+					spend_res(p, "sorcery_points", 2)
+				else:
+					spend_res(p, "cosmic_omen")
+				use_reaction(p)
+				var hv: int = Dice.d(hd)
+				notes.append("%s's %s +%d" % [p.name, FIX_NAMES[hid], hv])
+				var outh = _fix_result(p, hid, total + hv >= dc, notes, {"ok": total + hv >= dc, "total": total + hv})
+				if not outh.is_empty():
+					return outh
+				total += hv
+				need = dc - total
 	if t.features.has("arcane_deflection") and can_react(t) and need <= 4:
 		use_reaction(t)
 		return {"ok": true, "total": total + 4, "note": "Arcane Deflection +4"}
@@ -1404,16 +1743,102 @@ func _save_helpers(t: Dictionary, ability: String, dc: int, total: int, adv: int
 			return {"ok": nt3 >= dc, "total": nt3, "note": "%s's Chronal Shift reroll" % p.name}
 	return {"ok": false, "total": total, "note": ", ".join(notes)}
 
+## Portent (Divination 2nd; three dice with Greater Portent at 14th): a diviner who can see `t` replaces its d20
+## with one of the rolls foretold at the last long rest. On an enemy saving against the diviner's side it uses a
+## die low enough to fail; on itself or an ally, one high enough to succeed when the save is a real risk.
+## Returns the d20 to use, or 0.
+func _portent_roll(t: Dictionary, ability: String, dc: int, bonus: int, src: Dictionary) -> int:
+	for p in all_combatants():
+		if not p.get("features", {}).has("portent") or p.get("portent", []).is_empty() or not alive(p) or is_incapacitated(p):
+			continue
+		if p.id != t.id and not can_see(p, t):
+			continue
+		var dice: Array = p.portent
+		var pick := -1
+		var auto := false
+		if hostile(p, t):
+			# Only against an effect from the diviner's side.
+			if src.is_empty() or hostile(p, src):
+				continue
+			for i in dice.size():
+				if int(dice[i]) + bonus < dc and (pick < 0 or int(dice[i]) > int(dice[pick])):
+					pick = i
+			auto = dc - bonus <= 12   # it would likely have succeeded
+		else:
+			for i in dice.size():
+				if int(dice[i]) + bonus >= dc and (pick < 0 or int(dice[i]) < int(dice[pick])):
+					pick = i
+			auto = dc - bonus >= 9
+		if pick < 0:
+			continue
+		if fix_use(p, "portent", auto, "%s is about to make a %s save (DC %d, %+d). Use your Portent roll of %d?" % [t.name, ability.to_upper(), dc, bonus, int(dice[pick])]):
+			var v: int = int(dice[pick])
+			dice.remove_at(pick)
+			log_line("  %s's Portent: the d20 is a %d." % [nm(p), v])
+			return v
+	return 0
+
+## A Stars druid's Cosmic Omen for the day: "weal" (even) or "woe" (odd), rolled once per long rest.
+func _omen(p: Dictionary) -> String:
+	if not p.has("omen"):
+		p.omen = "weal" if Dice.d20() % 2 == 0 else "woe"
+	return str(p.omen)
+
+## Rolled after a long rest (and the first time a diviner fights): the Portent dice.
+func roll_portent(c: Dictionary) -> void:
+	if not c.get("features", {}).has("portent"):
+		return
+	var dice: Array = []
+	for i in (3 if c.features.has("greater_portent") else 2):
+		dice.append(Dice.d20())
+	c.portent = dice
+	log_line("%s foresees the day: Portent rolls %s." % [nm(c), str(dice)])
+
 func spend_res_if(c: Dictionary, id: String) -> bool:
 	return spend_res(c, id) if res_left(c, id) > 0 else false
 
+## Emboldening Bond: the d4 can be added once per turn (anyone's turn) while another creature of the same
+## bond is within 30 ft (60 ft with Expansive Bond).
 func _bond_available(t: Dictionary) -> bool:
-	if not has_tag(t, "bonded") or t.get("turn", {}).get("bond_used", false):
+	if not has_tag(t, "bonded") or int(t.get("bond_serial", -1)) == _turn_key():
 		return false
-	for o in allies_of(t, false):
-		if has_tag(o, "bonded") and dist(o, t) <= 30:
-			return true
-	return false
+	return not bond_partners(t).is_empty()
+
+## The serial of the turn being played (out of combat: -2, so the d4 is always ready between fights).
+func _turn_key() -> int:
+	return int(s.get("turn_serial", 0)) if s.get("in_combat", false) else -2
+
+## Note that `t` added its bond d4 this turn.
+func _spend_bond(t: Dictionary) -> void:
+	t.bond_serial = _turn_key()
+
+## The cleric whose Emboldening Bond `t` carries ({} if none).
+func _bond_src(t: Dictionary) -> Dictionary:
+	for e in t.effects:
+		if e.get("tag", "") == "bonded":
+			return C(str(e.get("src", "")))
+	return {}
+
+## How far a bond reaches: 30 ft, 60 ft with Expansive Bond (Peace Domain 17th).
+func bond_range(t: Dictionary) -> int:
+	var src := _bond_src(t)
+	return 60 if not src.is_empty() and src.features.has("expansive_bond") else 30
+
+## The other living creatures of `t`'s bond within its range.
+func bond_partners(t: Dictionary) -> Array:
+	var src := _bond_src(t)
+	if src.is_empty():
+		return []
+	var rng := bond_range(t)
+	var out: Array = []
+	for o in all_combatants():
+		if o.id == t.id or not alive(o) or (o.get("kind", "") == "pc" and o.hp <= 0 and o.death.dead):
+			continue
+		for e in o.effects:
+			if e.get("tag", "") == "bonded" and str(e.get("src", "")) == str(src.id) and dist(o, t) <= rng:
+				out.append(o)
+				break
+	return out
 
 # ================================================================ attack rolls
 
@@ -1443,11 +1868,15 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	var adv = attack_advantage(a, t, melee, atk) + int(opts.get("adv", 0))
 	# Pre-roll defensive reactions that impose disadvantage.
 	if adv >= 0 and hostile(a, t):
-		if t.features.has("warding_flare") and can_react(t) and res_left(t, "warding_flare") > 0 and a.type != "construct":
-			spend_res(t, "warding_flare")
-			use_reaction(t)
+		var flare := _warding_flare_by(a, t)
+		if not flare.is_empty():
+			spend_res(flare, "warding_flare")
+			use_reaction(flare)
 			adv -= 1
-			log_line("  %s flares with divine light (Warding Flare)." % nm(t))
+			if flare.id == t.id:
+				log_line("  %s flares with divine light (Warding Flare)." % nm(t))
+			else:
+				log_line("  %s flares with divine light to shield %s (Improved Flare)." % [nm(flare), nm(t)])
 		else:
 			for p in allies_of(t, false):
 				if "protection" in p.get("styles", []) and p.get("has_shield", false) and can_react(p) and dist(p, t) <= 5:
@@ -1455,6 +1884,30 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 					adv -= 1
 					log_line("  %s interposes their shield (Protection)." % nm(p))
 					break
+	# Pre-roll reactions of the target: Entropic Ward (Great Old One 6th, once per short rest; a miss gives the
+	# warlock advantage on its next attack against the attacker), Shadowy Dodge (Gloom Stalker 15th, an attacker
+	# without advantage). Restore Balance (Clockwork Soul): a sorcerer within 60 ft cancels the attacker's advantage.
+	var ew := false
+	if hostile(a, t) and conscious(t) and can_see(t, a):
+		if adv >= 0 and fix_ready(t, "entropic_ward") and fix_use(t, "entropic_ward", true, "%s attacks %s. Use Entropic Ward (disadvantage on the roll)?" % [a.name, t.name]):
+			spend_res(t, "entropic_ward")
+			use_reaction(t)
+			adv -= 1
+			ew = true
+			log_line("  %s twists fate with an Entropic Ward." % nm(t))
+		elif adv == 0 and fix_ready(t, "shadowy_dodge") and fix_use(t, "shadowy_dodge", true, "%s attacks %s. Use Shadowy Dodge (disadvantage on the roll)?" % [a.name, t.name]):
+			use_reaction(t)
+			adv -= 1
+			log_line("  %s slips into the shadows (Shadowy Dodge)." % nm(t))
+	if adv > 0 and hostile(a, t):
+		for p in allies_of(t):
+			if fix_ready(p, "restore_balance") and dist(p, t) <= 60 and can_see(p, t) \
+					and fix_use(p, "restore_balance", true, "%s attacks %s with advantage. Use Restore Balance to cancel it?" % [a.name, t.name]):
+				spend_res(p, "restore_balance")
+				use_reaction(p)
+				adv = 0
+				log_line("  %s restores the balance: no advantage." % nm(p))
+				break
 	adv = clampi(adv, -1, 1)
 	var rr = Dice.roll_d20(adv, a.tags.has("halfling_lucky"))
 	var nat: int = rr.roll
@@ -1468,9 +1921,15 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 		var r: int = Dice.roll(str(dexp)).total
 		bonus -= r
 		extra += " -%d" % r
-	if has_tag(a, "sacred_weapon") and not opts.get("spell", false):
+	var weapon_atk: bool = is_weapon_attack(atk) and not opts.get("spell", false)
+	# Sacred Weapon: + CHA to attack rolls with the weapon (not unarmed strikes or spell attacks).
+	if has_tag(a, "sacred_weapon") and weapon_atk:
 		bonus += maxi(1, int(a.mods.cha))
 	var ac = eff_ac(t)
+	# Multiattack Defense (Hunter 7th): +4 AC against a creature's later attacks this turn once it has hit.
+	var mad_key := "%s:%d" % [str(a.get("id", "")), int(s.get("turn_serial", 0))]
+	if str(t.get("mad", "")) == mad_key:
+		ac += 4
 	# Arrow-Catching Shield: +2 AC against ranged attacks.
 	if not melee and t.get("tags", {}).has("arrow_catching"):
 		ac += 2
@@ -1478,6 +1937,9 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	for e in t.effects:
 		if e.get("tag", "") == "hexblade_curse" and e.get("src", "") == a.id:
 			crit_range = mini(crit_range, 19)
+	# Invincible Conqueror (Oath of Conquest 20th): melee weapon attacks score a critical hit on 19 or 20.
+	if has_tag(a, "invincible_conqueror") and melee and weapon_atk:
+		crit_range = mini(crit_range, 19)
 	var total = nat + bonus
 	var crit = nat >= crit_range
 	var hit = nat != 1 and (crit or total >= ac)
@@ -1497,16 +1959,58 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 			# A player's character tried to fix the roll and it still missed.
 			total = int(fix.total)
 			note = str(fix.note)
+	# Unerring Accuracy (Kensei 17th): once on each of its turns, reroll a missed weapon attack.
+	# Master Duelist (Swashbuckler 17th): once per short rest, reroll a miss with advantage.
+	# Stroke of Luck (rogue 20th): once per short rest, turn a miss into a hit.
+	if not hit and hostile(a, t):
+		var once_t: Dictionary = a.get("turn", {}).get("once", {}) if a.get("turn", {}) is Dictionary else {}
+		var rerolls: Array = []
+		if a.get("features", {}).has("unerring_accuracy") and is_current(a) and weapon_atk and not once_t.get("unerring", false):
+			rerolls.append(["unerring", 0, "Unerring Accuracy"])
+		if fix_ready(a, "master_duelist") and fix_use(a, "master_duelist", true, "%s missed %s: %d against AC %d. Reroll with advantage (Master Duelist)?" % [a.name, t.name, total, ac]):
+			rerolls.append(["master_duelist", 1, "Master Duelist"])
+		for rrw in rerolls:
+			if hit:
+				break
+			if rrw[0] == "unerring":
+				if not a.turn.has("once"):
+					a.turn.once = {}
+				a.turn.once.unerring = true
+			else:
+				spend_res(a, "master_duelist")
+			var rx = Dice.roll_d20(int(rrw[1]))
+			nat = int(rx.roll)
+			total = nat + bonus
+			crit = nat >= crit_range
+			hit = nat != 1 and (crit or total >= ac)
+			note = (note + "; " if note != "" else "") + "%s reroll: %d" % [rrw[2], total]
+		if not hit and fix_ready(a, "stroke_of_luck") and fix_use(a, "stroke_of_luck", true, "%s missed %s: %d against AC %d. Turn the miss into a hit (Stroke of Luck)?" % [a.name, t.name, total, ac]):
+			spend_res(a, "stroke_of_luck")
+			hit = true
+			note = (note + "; " if note != "" else "") + "Stroke of Luck turns the miss into a hit"
 	# Defender helpers when hit.
+	var counter: String = ""
 	if hit and not crit and hostile(a, t):
 		var fx2 = _attack_hit_defense(a, t, total, ac, adv, bonus)
 		if not fx2.hit:
 			hit = false
 			note = fx2.note
+			# Glorious Defense: the paladin who turned the blow aside may strike back.
+			counter = str(fx2.get("counter", ""))
 		elif fx2.note != "":
 			note = fx2.note
 		total = fx2.total
 		ac = fx2.ac
+	# Living Legend (Oath of Glory 20th): once on each of its turns, a weapon attack the paladin misses hits instead.
+	if not hit and weapon_atk and has_tag(a, "living_legend") and is_current(a) and a.get("turn", {}) is Dictionary \
+			and not a.turn.get("once", {}).get("living_legend", false) \
+			and fix_use(a, "living_legend", true, "%s missed %s: %d against AC %d. Use Living Legend to hit instead (once a turn)?" % [a.name, t.name, total, ac]):
+		if not a.turn.has("once"):
+			a.turn.once = {}
+		a.turn.once.living_legend = true
+		hit = true
+		counter = ""
+		note = (note + "; " if note != "" else "") + "Living Legend turns the miss into a hit"
 	# Any hit on a paralysed or unconscious creature from within 5 ft is a critical (melee or ranged).
 	if hit and dist(a, t) <= 5 and (has_cond(t, "paralyzed") or has_cond(t, "unconscious")):
 		crit = true
@@ -1514,6 +2018,30 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	if crit and hit and t.get("tags", {}).has("adamantine"):
 		crit = false
 		note = (note + "; " if note != "" else "") + "adamantine armor turns the critical hit"
+	# Fungal Body (Spores 10th): critical hits against the druid count as normal hits.
+	if crit and hit and t.get("features", {}).has("fungal_body"):
+		crit = false
+		note = (note + "; " if note != "" else "") + "Fungal Body turns the critical hit"
+	# Multiattack Defense: remember who hit, for this turn.
+	if hit and t.get("features", {}).has("defensive_tactics") and str(t.get("choices", {}).get("defensive_tactics", "multiattack_defense")) == "multiattack_defense":
+		t.mad = mad_key
+	# Entropic Ward: the attack missed, so the warlock's next attack against the attacker has advantage.
+	if ew and not hit:
+		add_effect(t, {"name": "Entropic Ward", "tag": "entropic_edge", "src": a.id, "rounds": 2, "tick_cid": t.id, "tick_on": "end", "one_own_attack": true})
+	# Sentinel at Death's Door (Grave Domain): a reaction turns a crit on the cleric or a creature it can see
+	# within 30 ft into a normal hit.
+	if crit and hit:
+		for p in [t] + allies_of(t, false):
+			if res_left(p, "sentinel_at_deaths_door") <= 0 or not can_react(p):
+				continue
+			if p.id != t.id and (dist(p, t) > 30 or not can_see(p, t)):
+				continue
+			if fix_use(p, "sentinel_at_deaths_door", true, "%s scores a critical hit on %s. Turn it into a normal hit?" % [a.name, t.name]):
+				spend_res(p, "sentinel_at_deaths_door")
+				use_reaction(p)
+				crit = false
+				note = (note + "; " if note != "" else "") + "%s's Sentinel at Death's Door turns the critical hit" % p.name
+			break
 	var res_txt = "[color=#ffd166]CRIT![/color]" if crit and hit else ("[color=#7fdc7f]HIT[/color]" if hit else "[color=#aaaaaa]MISS[/color]")
 	dice_event(a.id, "%s · AC %d" % [str(atk.get("name", "Attack")), ac], d20_faces(rr), bonus, total,
 		"CRIT" if crit and hit else ("HIT" if hit else "MISS"), t.id)
@@ -1529,7 +2057,30 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	remove_effects_where(t, func(e): return e.get("one_attack", false))
 	# The attacker's own one-roll effects: Frostbite's disadvantage, Silvery Barbs' advantage.
 	remove_effects_where(a, func(e): return e.get("one_own_attack", false) or e.get("one_roll", false))
-	return {"hit": hit, "crit": crit and hit, "nat": nat, "total": total, "ac": ac, "adv": adv}
+	return {"hit": hit, "crit": crit and hit, "nat": nat, "total": total, "ac": ac, "adv": adv, "counter": counter}
+
+## Warding Flare (Light Domain): a cleric who can see attacker `a` within 30 ft flares to give its attack on
+## `t` disadvantage: on an attack against itself, or (Improved Flare, 6th) against another creature. Creatures
+## immune to blindness ignore it. Spent on an ally only when that ally is badly hurt or concentrating.
+## Returns the cleric who flares, or {}.
+func _warding_flare_by(a: Dictionary, t: Dictionary) -> Dictionary:
+	if "blinded" in a.get("cond_immune", []) or _effect_cond_immune(a, "blinded"):
+		return {}
+	for p in [t] + allies_of(t, false):
+		if not p.features.has("warding_flare") or not can_react(p) or res_left(p, "warding_flare") <= 0:
+			continue
+		if p.id != t.id and not p.features.has("improved_flare"):
+			continue
+		if dist(p, a) > 30 or not can_see(p, a):
+			continue
+		if p.id != t.id:
+			if not can_see(p, t):
+				continue
+			var worth: bool = int(t.hp) <= int(t.max_hp) / 2 or not t.get("conc", {}).is_empty()
+			if not worth:
+				continue
+		return p
+	return {}
 
 func _attack_miss_helpers(a: Dictionary, t: Dictionary, need: int, adv: int, bonus: int) -> Dictionary:
 	var ac: int = eff_ac(t)
@@ -1555,6 +2106,21 @@ func _attack_miss_helpers(a: Dictionary, t: Dictionary, need: int, adv: int, bon
 		if need <= 0:
 			return {"hit": true, "total": maxi(total, ac), "note": ", ".join(notes)}
 		ctx = "%s's attack is now %d against AC %d." % [a.name, total, ac]
+	# War God's Blessing (War Domain 6th): a war cleric within 30 ft spends its reaction and Channel Divinity
+	# to give the attack +10.
+	for p in allies_of(a, false):
+		if not p.features.has("war_gods_blessing") or not can_react(p) or res_left(p, "channel_divinity") <= 0 or dist(p, a) > 30:
+			continue
+		if fix_use(p, "war_gods_blessing", need <= 10 and need >= 3, "%s (+10 from War God's Blessing)" % ctx):
+			spend_res(p, "channel_divinity")
+			use_reaction(p)
+			notes.append("%s's War God's Blessing +10" % p.name)
+			total += 10
+			need = ac - total
+			if need <= 0:
+				return {"hit": true, "total": maxi(total, ac), "note": ", ".join(notes)}
+			ctx = "%s's attack is now %d against AC %d." % [a.name, total, ac]
+		break
 	if res_left(a, "lucky") > 0 and fix_use(a, "lucky", true, ctx):
 		spend_res(a, "lucky")
 		var r2 = Dice.roll_d20(0)
@@ -1587,7 +2153,7 @@ func _attack_miss_helpers(a: Dictionary, t: Dictionary, need: int, adv: int, bon
 				ctx = "%s's attack is now %d against AC %d." % [a.name, total, ac]
 				break
 	if _bond_available(a) and fix_use(a, "emboldening_bond", need <= 4, ctx):
-		a.turn["bond_used"] = true
+		_spend_bond(a)
 		var b: int = Dice.d(4)
 		if b >= need or fix_manual(a, "emboldening_bond"):
 			notes.append("Emboldening Bond +%d" % b)
@@ -1640,6 +2206,23 @@ func _attack_hit_defense(a: Dictionary, t: Dictionary, total: int, ac: int, adv:
 	if t.features.has("arcane_deflection") and can_react(t) and margin < 2:
 		use_reaction(t)
 		return {"hit": false, "total": total, "ac": ac + 2, "note": "Arcane Deflection +2 AC"}
+	# Glorious Defense (Oath of Glory 15th): the paladin (or one within 10 ft that can see the target) adds its CHA
+	# modifier to the target's AC against this attack; if it then misses, the paladin can strike the attacker.
+	for p in allies_of(t):
+		if not p.get("features", {}).has("glorious_defense") or not can_react(p) or res_left(p, "glorious_defense") <= 0:
+			continue
+		if p.id != t.id and (dist(p, t) > 10 or not can_see(p, t)):
+			continue
+		var gb: int = maxi(1, int(p.mods.cha))
+		if fix_use(p, "glorious_defense", margin < gb, "%s hits %s: %d against AC %d. Glorious Defense: +%d AC against it (%s)?" % [a.name, t.name, total, ac, gb,
+				"that turns it into a miss" if margin < gb else "it would still hit"]):
+			spend_res(p, "glorious_defense")
+			use_reaction(p)
+			if margin < gb:
+				return {"hit": false, "total": total, "ac": ac + gb, "note": "%s's Glorious Defense +%d AC" % [p.name, gb], "counter": p.id}
+			ac += gb
+			margin = total - ac
+		break
 	if _silvery_barbs(a, t, 60):
 		var rb = Dice.roll_d20(0)
 		var nb: int = mini(int(rb.roll) + bonus, total)
@@ -1652,6 +2235,53 @@ func _attack_hit_defense(a: Dictionary, t: Dictionary, total: int, ac: int, adv:
 		var nt3: int = mini(int(r3.roll) + bonus, total)
 		if nt3 < ac:
 			return {"hit": false, "total": nt3, "ac": ac, "note": "%s's Lucky" % t.name}
+	var hit_ctx := "%s hits %s: %d against AC %d." % [a.name, t.name, total, ac]
+	# Armor of Hexes (Hexblade 10th): the target of the warlock's curse hits it; on a d6 roll of 4+ the attack misses.
+	if fix_ready(t, "armor_of_hexes") and a.effects.any(func(e): return e.get("tag", "") == "hexblade_curse" and e.get("src", "") == t.id) \
+			and fix_use(t, "armor_of_hexes", true, hit_ctx + " Use Armor of Hexes (a d6 of 4+ makes it miss)?"):
+		use_reaction(t)
+		var hx: int = Dice.d(6)
+		if hx >= 4:
+			return {"hit": false, "total": total, "ac": ac, "note": "%s's Armor of Hexes (%d)" % [t.name, hx]}
+		log_line("  %s's Armor of Hexes fails (%d)." % [nm(t), hx])
+	# Warding Maneuver (Cavalier 7th): a cavalier within 5 ft adds 1d8 to the target's AC; if it still hits, the
+	# target resists the attack's damage. Combat Inspiration (Valor 3rd): a Bardic Inspiration die added to AC.
+	for p in allies_of(t):
+		if not fix_ready(p, "warding_maneuver") or dist(p, t) > 5 or not can_see(p, t):
+			continue
+		var wm_manual := fix_manual(p, "warding_maneuver")
+		var wm: int = 0 if wm_manual else Dice.d(8)
+		if fix_use(p, "warding_maneuver", wm > margin or margin < 8, hit_ctx + " Warding Maneuver: +1d8 AC (resistance if it still hits)?"):
+			if wm_manual:
+				wm = Dice.d(8)
+			spend_res(p, "warding_maneuver")
+			use_reaction(p)
+			if total < ac + wm:
+				return {"hit": false, "total": total, "ac": ac + wm, "note": "%s's Warding Maneuver +%d AC" % [p.name, wm]}
+			ac += wm
+			margin = total - ac
+			t.ward_resist = true
+			log_line("  %s's Warding Maneuver (+%d AC) isn't enough; %s will resist the damage." % [nm(p), wm, nm(t)])
+		break
+	for e in t.effects:
+		if e.get("tag", "") == "bardic_inspiration" and e.get("valor", false):
+			var ci_manual := fix_manual(t, "combat_inspiration")
+			var ci: int = 0 if ci_manual else Dice.roll(str(e.die)).total
+			if fix_use(t, "combat_inspiration", ci > margin, hit_ctx + " Add your Bardic Inspiration die to your AC (Combat Inspiration)?"):
+				if ci_manual:
+					ci = Dice.roll(str(e.die)).total
+				remove_effect(t, e.eid)
+				use_reaction(t)
+				if total < ac + ci:
+					return {"hit": false, "total": total, "ac": ac + ci, "note": "Combat Inspiration +%d AC" % ci}
+				ac += ci
+				margin = total - ac
+			break
+	# Illusory Self (Illusion 10th): an illusory duplicate takes the attack, which misses (once per short rest).
+	if fix_ready(t, "illusory_self") and fix_use(t, "illusory_self", t.hp <= t.max_hp / 2, hit_ctx + " Use Illusory Self to make it miss?"):
+		spend_res(t, "illusory_self")
+		use_reaction(t)
+		return {"hit": false, "total": total, "ac": ac, "note": "%s's Illusory Self takes the blow" % t.name}
 	# Mirror Image.
 	for e in t.effects:
 		if e.get("tag", "") == "mirror_image" and int(e.get("images", 0)) > 0:
@@ -1693,8 +2323,57 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	if in_zone_flag(t, "silence"):
 		immune.append("thunder")
 	var vulnerable: Array = t.vulnerable
+	# Path to the Grave (Grave Domain): the next attack from the cleric or an ally that hits the cursed creature
+	# deals damage it is vulnerable to (so resistance and vulnerability cancel out, PHB p.197).
+	if opts.get("attack", false) and not src.is_empty():
+		for e in t.effects:
+			if e.get("tag", "") == "path_to_grave":
+				var curser := C(str(e.get("src", "")))
+				if curser.is_empty() or not hostile(curser, src):
+					vulnerable = Data.DAMAGE_TYPES.duplicate()
+					remove_effect(t, e.eid)
+					log_line("  Path to the Grave: %s is vulnerable to this attack!" % nm(t))
+				break
+	# Avatar of Battle; Saint of Forge and Fire in heavy armor: resistance to nonmagical bludgeoning,
+	# piercing and slashing.
+	var mundane_bps_res: bool = t.get("features", {}).has("avatar_of_battle") \
+		or (t.get("features", {}).has("saint_of_forge_and_fire") and t.get("heavy_armor", false))
+	# Protective Bond with Expansive Bond: the protector resists the damage it took over.
+	if opts.get("resist_all", false):
+		resist.append_array(Data.DAMAGE_TYPES)
+	# Aura of Warding (Oath of the Ancients 7th): resistance to damage from spells.
+	if opts.get("spell", false) and _aura_of_warding(t):
+		resist.append_array(Data.DAMAGE_TYPES)
+	# Emissary of Redemption (Oath of Redemption 20th): resistance to all damage other creatures deal, unless the
+	# paladin has turned on that creature.
+	var redeem: bool = _redemption_shields(t, src)
+	if redeem:
+		resist.append_array(Data.DAMAGE_TYPES)
+	# The paladin harming a creature (other than by Emissary of Redemption's own radiance) gives up the protection.
+	if not src.is_empty() and src.id != t.id and not opts.get("redemption", false):
+		redemption_broken(src, t)
 	var ignore_res: String = opts.get("ignore_resist", "")
 	parts = parts.duplicate(true)
+	# Protective Bond (Peace Domain 6th): another creature of the bond teleports in and takes it all instead.
+	var raw_total := 0
+	for p in parts:
+		raw_total += maxi(0, int(p.amount))
+	if raw_total > 0 and not opts.get("bond", false) and not opts.get("protected", false):
+		var guard: Dictionary = _protective_bond_guard(t, src, raw_total)
+		if not guard.is_empty():
+			use_reaction(guard)
+			var spot: Vector2i = guard.pos
+			if has_method("_free_cell_near") and dist(guard, t) > 5:
+				spot = call("_free_cell_near", t.pos)
+			if spot != guard.pos and has_method("teleport"):
+				call("teleport", guard, spot)
+			var wide: bool = _bond_src(guard).features.has("expansive_bond")
+			log_line("  %s teleports beside %s and takes the blow (Protective Bond%s)." % [nm(guard), nm(t), ", with resistance" if wide else ""])
+			var gopts: Dictionary = opts.duplicate()
+			gopts.protected = true
+			if wide:
+				gopts.resist_all = true
+			return apply_damage(guard, parts, src, gopts)
 	# Absorb Elements: resist the triggering elemental damage and charge the next melee hit with it.
 	if not src.is_empty() and hostile(src, t):
 		var absorbed: String = _absorb_elements(t, parts)
@@ -1728,18 +2407,12 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 			amt = 0
 		elif typ in resist and typ != ignore_res and not (mundane_only and gets_past and typ in t.resist):
 			amt = amt / 2
+		elif mundane_bps_res and bps and not magic:
+			amt = amt / 2
 		if typ in vulnerable:
 			amt *= 2
 		total += amt
 		breakdown.append("%d %s" % [amt, typ])
-	# Path to the Grave: double the next attack's damage.
-	if opts.get("attack", false):
-		for e in t.effects:
-			if e.get("tag", "") == "path_to_grave":
-				total *= 2
-				remove_effect(t, e.eid)
-				log_line("  Path to the Grave doubles the damage!")
-				break
 	# Damage-reducing reactions against attacks.
 	if opts.get("attack", false) and total > 0 and conscious(t):
 		if opts.get("ranged_weapon", false) and t.features.has("deflect_missiles") and can_react(t):
@@ -1771,6 +2444,20 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 					total = maxi(0, total - red3)
 					log_line("  %s intercepts the blow (-%d)." % [nm(p), red3])
 					break
+	if total > 0 and conscious(t) and not opts.get("bond", false):
+		total = _damage_shields(t, src, total, opts)
+	# Scornful Rebuke (Oath of Conquest 15th): whoever hits the paladin with an attack takes psychic damage.
+	if opts.get("attack", false) and t.get("features", {}).has("scornful_rebuke") and not src.is_empty() and src.id != t.id \
+			and alive(src) and conscious(t) and not is_incapacitated(t):
+		log_line("  %s's scorn lashes %s (Scornful Rebuke)." % [nm(t), nm(src)])
+		apply_damage(src, [{"amount": maxi(1, int(t.mods.cha)), "type": "psychic"}], t, {"magic": true})
+	# Aura of the Guardian (Oath of Redemption 7th): a paladin nearby takes the damage instead, unreduced.
+	if total > 0 and not opts.get("bond", false) and not opts.get("protected", false):
+		var guard: Dictionary = _guardian_for(t, src, total)
+		if not guard.is_empty():
+			use_reaction(guard)
+			log_line("  %s takes the blow meant for %s (Aura of the Guardian)." % [nm(guard), nm(t)])
+			return apply_damage(guard, [{"amount": total, "type": "guardian"}], src, {"bond": true, "protected": true, "guardian": true})
 	if total <= 0:
 		log_line("  %s takes no damage." % nm(t))
 		float_text(t.id, "0", "#bbbbbb")
@@ -1856,10 +2543,199 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 		log_line("  %s must maintain concentration (DC %d)." % [nm(t), dc])
 		if not saving_throw(t, "con", dc, {}, {"concentration": true}):
 			end_concentration(t)
+	# Thunderbolt Strike (Tempest Domain 6th): lightning damage pushes a Large or smaller foe up to 10 ft away.
+	if not src.is_empty() and src.get("features", {}).has("thunderbolt_strike") and _has_type(parts, "lightning") and not "lightning" in immune \
+			and alive(t) and hostile(src, t) and size_rank(t) <= 3 and src.has("pos") and has_method("push_creature"):
+		log_line("  The thunderbolt hurls %s back." % nm(t))
+		call("push_creature", t, center_of(src), 10)
+	# Emissary of Redemption: a creature that hits the paladin with an attack takes radiant damage equal to half
+	# the damage the paladin took.
+	if opts.get("attack", false) and redeem and alive(src) and dealt / 2 > 0:
+		log_line("  Radiance answers %s's blow (Emissary of Redemption)." % nm(src))
+		apply_damage(src, [{"amount": dealt / 2, "type": "radiant"}], t, {"magic": true, "redemption": true})
+	# Rebuke the Violent (Oath of Redemption 3rd).
+	if opts.get("attack", false) and not src.is_empty() and src.id != t.id and alive(src):
+		_rebuke_the_violent(t, src, dealt)
 	# Hellish Rebuke & Wrath of the Storm.
 	if not src.is_empty() and src.id != t.id and conscious(t) and hostile(src, t) and alive(src):
 		_damage_reactions(t, src, opts)
+	# Swarming Dispersal: the swarm reforms up to 30 ft away.
+	if t.get("disperse_now", false):
+		t.erase("disperse_now")
+		if alive(t) and has_method("_escape_to_safety"):
+			call("_escape_to_safety", t, 30)
 	return dealt
+
+## Reactions that shrink damage `t` is about to take (`total`, after resistances). Returns what is left.
+##   Warding Maneuver that didn't stop the hit: resistance (half). Spectral Defense (Horizon Walker 15th): the
+##   ranger resists an attack's damage. Swarming Dispersal (Swarmkeeper 11th): resistance, then teleports 30 ft.
+##   Song of Defense (Bladesinging 10th): a slot of level L absorbs 5 x L. Spirit Shield (Ancestral Guardian 6th):
+##   a raging barbarian within 30 ft absorbs 2d6-4d6 (Vengeful Ancestors, 14th: the attacker takes that as force).
+##   Protective Field (Psi Warrior 3rd): a Psionic Energy die + INT. Projected Ward (Abjuration 6th): the
+##   abjurer's Arcane Ward soaks it up.
+func _damage_shields(t: Dictionary, src: Dictionary, total: int, opts: Dictionary) -> int:
+	var ctx := "%s is about to take %d damage." % [t.name, total]
+	var att: bool = opts.get("attack", false)
+	if att and t.get("ward_resist", false):
+		t.erase("ward_resist")
+		total = total / 2
+		log_line("  %s resists the blow (Warding Maneuver)." % nm(t))
+	if att and fix_ready(t, "spectral_defense") and fix_use(t, "spectral_defense", total >= 8, ctx + " Use Spectral Defense (resistance)?"):
+		use_reaction(t)
+		total = total / 2
+		log_line("  %s shifts partly into the Ethereal (Spectral Defense)." % nm(t))
+	elif fix_ready(t, "swarming_dispersal") and not src.is_empty() and src.id != t.id \
+			and fix_use(t, "swarming_dispersal", total >= 8, ctx + " Use Swarming Dispersal (resistance, then teleport 30 ft)?"):
+		spend_res(t, "swarming_dispersal")
+		use_reaction(t)
+		total = total / 2
+		log_line("  %s dissolves into the swarm (Swarming Dispersal)." % nm(t))
+		t.disperse_now = true   # the teleport happens after the damage (CombatEngine)
+	if total > 0 and fix_ready(t, "song_of_defense"):
+		var lv := 0
+		for L in range(1, 10):
+			if slots_free(t, L) > 0:
+				lv = L
+				if 5 * L >= total:
+					break
+		if lv > 0 and fix_use(t, "song_of_defense", total >= 10 or total >= t.hp, ctx + " Spend a level %d slot on Song of Defense (-%d)?" % [lv, 5 * lv]):
+			spend_slot(t, lv)
+			use_reaction(t)
+			log_line("  %s's blade turns the harm (Song of Defense, -%d)." % [nm(t), 5 * lv])
+			total = maxi(0, total - 5 * lv)
+	if total <= 0:
+		return 0
+	for p in allies_of(t, false):
+		if total <= 0:
+			break
+		if dist(p, t) > 30 or not can_see(p, t):
+			continue
+		if fix_ready(p, "spirit_shield") and not src.is_empty() and src.id != p.id \
+				and fix_use(p, "spirit_shield", total >= 6, "%s Spirit Shield: reduce it by %dd6?" % [ctx, int(p.vals.get("spirit_shield", 2))]):
+			use_reaction(p)
+			var red: int = mini(total, Dice.roll("%dd6" % int(p.vals.get("spirit_shield", 2))).total)
+			total -= red
+			log_line("  %s's guardian spirits shield %s (-%d)." % [nm(p), nm(t), red])
+			if p.features.has("vengeful_ancestors") and alive(src) and red > 0:
+				log_line("  The ancestors take vengeance on %s." % nm(src))
+				apply_damage(src, [{"amount": red, "type": "force"}], p, {"magic": true})
+			continue
+		if fix_ready(p, "projected_ward") and fix_use(p, "projected_ward", total >= 5, "%s Projected Ward: let your Arcane Ward (%d) take it?" % [ctx, int(p.ward)]):
+			use_reaction(p)
+			var soak: int = mini(int(p.ward), total)
+			p.ward = int(p.ward) - soak
+			total -= soak
+			log_line("  %s's Arcane Ward shields %s (-%d)." % [nm(p), nm(t), soak])
+	for p in allies_of(t):
+		if total <= 0 or dist(p, t) > 30 or not fix_ready(p, "protective_field") or (p.id != t.id and not can_see(p, t)):
+			continue
+		var pf_bonus: int = maxi(1, int(p.mods.int))
+		if fix_use(p, "protective_field", total >= 6, "%s Protective Field: spend a Psionic Energy die to reduce it by 1d%d+%d?" % [ctx, int(p.vals.get("psi_die", 6)), pf_bonus]):
+			spend_res(p, "psi_dice")
+			use_reaction(p)
+			var pr: int = Dice.d(int(p.vals.get("psi_die", 6))) + pf_bonus
+			total = maxi(0, total - pr)
+			log_line("  %s's psionic field shields %s (-%d)." % [nm(p), nm(t), pr])
+		break
+	return total
+
+## A weapon attack: not a spell attack and not an unarmed strike (a monster's claws and bites count).
+func is_weapon_attack(atk: Dictionary) -> bool:
+	return not atk.get("spell_attack", false) and not atk.get("unarmed", false)
+
+## Aura of Warding (Oath of the Ancients 7th): a conscious paladin's aura (10 ft, 30 ft at 18th level) gives it
+## and friendly creatures resistance to damage from spells.
+func _aura_of_warding(t: Dictionary) -> bool:
+	for p in allies_of(t):
+		if p.get("features", {}).has("aura_of_warding") and conscious(p) and (p.id == t.id or dist(p, t) <= paladin_aura(p)):
+			return true
+	return false
+
+## A paladin's aura radius: 10 ft, 30 ft from 18th level.
+func paladin_aura(p: Dictionary) -> int:
+	return 30 if int(p.get("class_levels", {}).get("paladin", 0)) >= 18 else 10
+
+## Emissary of Redemption: does `t` resist damage from `src`? Not from itself, and not from a creature `t`
+## attacked, cast a spell on or damaged since its last long rest (c.redeem_off).
+func _redemption_shields(t: Dictionary, src: Dictionary) -> bool:
+	return t.get("features", {}).has("emissary_of_redemption") and not src.is_empty() and src.get("id", "") != t.id \
+		and not str(src.get("id", "")) in t.get("redeem_off", [])
+
+## Emissary of Redemption: paladin `p` turned on `o` (attacked it, cast a spell on it, damaged it), so neither
+## benefit works against `o` until `p`'s next long rest.
+func redemption_broken(p: Dictionary, o: Dictionary) -> void:
+	if not p.get("features", {}).has("emissary_of_redemption") or o.is_empty() or o.get("id", "") == p.get("id", ""):
+		return
+	if not p.has("redeem_off"):
+		p.redeem_off = []
+	if not o.id in p.redeem_off:
+		p.redeem_off.append(o.id)
+		log_line("  %s's Emissary of Redemption no longer shields them from %s." % [nm(p), nm(o)])
+
+## Aura of the Guardian (Oath of Redemption 7th): which paladin (other than `t`) within its aura of `t` uses its
+## reaction to take `amount` damage instead, or {}. Automatic users step in to keep `t` standing (or concentrating)
+## when they would survive it; a player is asked whenever the blow matters.
+func _guardian_for(t: Dictionary, src: Dictionary, amount: int) -> Dictionary:
+	if not alive(t):
+		return {}
+	var drops: bool = int(t.hp) > 0 and amount >= int(t.hp) + int(t.temp_hp)
+	var conc: bool = not t.get("conc", {}).is_empty()
+	if not (drops or conc or amount >= 10):
+		return {}
+	for p in allies_of(t, false):
+		if not p.get("features", {}).has("aura_of_the_guardian") or p.id == str(src.get("id", "")) or not can_react(p) \
+				or is_incapacitated(p) or p.hp <= 0 or dist(p, t) > paladin_aura(p):
+			continue
+		var survives: bool = int(p.hp) + int(p.temp_hp) > amount
+		var auto_rule: bool = survives and (drops or (conc and p.get("conc", {}).is_empty()))
+		if fix_use(p, "aura_of_the_guardian", auto_rule, "%s is about to take %d damage%s. Take it yourself instead (it can't be reduced)?" % [t.name, amount, " (it would drop them)" if drops else ""]):
+			return p
+	return {}
+
+## Rebuke the Violent (Oath of Redemption 3rd, Channel Divinity): when `src` deals damage with an attack to a
+## creature other than the paladin, a paladin within 30 ft of `src` can use its reaction: `src` makes a WIS save
+## and takes radiant damage equal to the damage it dealt (half on a success).
+func _rebuke_the_violent(t: Dictionary, src: Dictionary, dealt: int) -> void:
+	if dealt <= 0:
+		return
+	for p in allies_of(t, false):
+		if not p.get("features", {}).has("rebuke_the_violent") or res_left(p, "channel_divinity") <= 0 or not can_react(p) \
+				or p.id == src.id or not hostile(p, src) or not p.has("pos") or dist(p, src) > 30:
+			continue
+		if not fix_use(p, "rebuke_the_violent", dealt >= 8, "%s dealt %d damage to %s. Rebuke the Violent (Channel Divinity): WIS save, %d radiant damage (half on a success)?" % [src.name, dealt, t.name, dealt]):
+			continue
+		spend_res(p, "channel_divinity")
+		use_reaction(p)
+		log_line("%s rebukes %s's violence!" % [nm(p), nm(src)])
+		var ok: bool = saving_throw(src, "wis", int(p.vals.get("cd_dc_cha", 10)), p, {"magic": true, "cd": true})
+		apply_damage(src, [{"amount": dealt / 2 if ok else dealt, "type": "radiant"}], p, {"magic": true})
+		return
+
+## Protective Bond: who of `t`'s bond (within 30 ft, 60 with Expansive Bond) will use its reaction to take
+## `raw` damage for it, or {}. Automatic users step in when the blow would drop `t` (or break its
+## concentration) and they can take it; a player is asked whenever the hit matters.
+func _protective_bond_guard(t: Dictionary, src: Dictionary, raw: int) -> Dictionary:
+	if not has_tag(t, "bonded") or not alive(t):
+		return {}
+	var bsrc := _bond_src(t)
+	if bsrc.is_empty() or not bsrc.features.has("protective_bond"):
+		return {}
+	var wide: bool = bsrc.features.has("expansive_bond")
+	var drops: bool = raw >= maxi(0, int(t.hp)) + int(t.temp_hp)
+	var conc: bool = not t.get("conc", {}).is_empty()
+	var matters: bool = drops or conc or raw >= 10
+	if not matters:
+		return {}
+	for p in bond_partners(t):
+		if p.id == str(src.get("id", "")) or not can_react(p) or is_incapacitated(p) or p.hp <= 0:
+			continue
+		var takes: int = raw / 2 if wide else raw
+		var survives: bool = int(p.hp) + int(p.temp_hp) > takes
+		var auto_rule: bool = survives and (drops or (conc and p.get("conc", {}).is_empty()))
+		if fix_use(p, "protective_bond", auto_rule, "%s is about to take %d damage%s. Teleport beside them and take it instead%s?" % [t.name, raw,
+				" (it would drop them)" if drops else "", " (with resistance)" if wide else ""]):
+			return p
+	return {}
 
 func _has_type(parts: Array, typ: String) -> bool:
 	for p in parts:
@@ -1894,13 +2770,55 @@ func _absorb_elements(t: Dictionary, parts: Array) -> String:
 	return best
 
 func _damage_reactions(t: Dictionary, src: Dictionary, opts: Dictionary) -> void:
-	if t.features.has("wrath_of_the_storm") and opts.get("melee", false) and can_react(t) and res_left(t, "wrath_of_the_storm") > 0 and dist(t, src) <= 5:
+	var near: bool = src.has("pos") and dist(t, src) <= 5
+	# Retaliation (Berserker 14th): a creature within 5 ft that damages the barbarian draws a melee weapon attack.
+	if near and fix_ready(t, "retaliation") and has_method("_retaliate") \
+			and fix_use(t, "retaliation", true, "%s damaged %s. Strike back (Retaliation)?" % [src.name, t.name]):
+		use_reaction(t)
+		call("_retaliate", t, src)
+		return
+	# Storm's Fury (Storm Sorcery 14th): hit by a melee attack, the sorcerer deals lightning damage equal to its
+	# sorcerer level, and the attacker makes a STR save or is pushed up to 20 ft away.
+	if near and opts.get("melee", false) and fix_ready(t, "storms_fury") \
+			and fix_use(t, "storms_fury", true, "%s hit %s in melee. Answer with Storm's Fury?" % [src.name, t.name]):
+		use_reaction(t)
+		log_line("%s lashes out with Storm's Fury!" % nm(t))
+		apply_damage(src, [{"amount": int(t.class_levels.get("sorcerer", 14)), "type": "lightning"}], t, {"magic": true})
+		if alive(src) and not saving_throw(src, "str", best_spell_dc(t), t, {"magic": true}) and has_method("push_creature"):
+			call("push_creature", src, center_of(t), 20)
+		return
+	# Sun Shield (Sun Soul 17th): a creature that hits the monk with a melee attack takes 5 + WIS radiant damage.
+	if near and opts.get("melee", false) and t.get("features", {}).has("sun_shield") and can_react(t):
+		use_reaction(t)
+		log_line("%s's radiance sears %s (Sun Shield)." % [nm(t), nm(src)])
+		apply_damage(src, [{"amount": 5 + maxi(0, int(t.mods.wis)), "type": "radiant"}], t, {"magic": true})
+		return
+	# Misty Escape (Archfey 6th): after taking damage, turn invisible and teleport up to 60 ft (once per short rest).
+	if fix_ready(t, "misty_escape") and has_method("_escape_to_safety") \
+			and fix_use(t, "misty_escape", t.hp <= t.max_hp / 2, "%s took damage. Vanish and teleport 60 ft (Misty Escape)?" % t.name):
+		spend_res(t, "misty_escape")
+		use_reaction(t)
+		call("_escape_to_safety", t, 60)
+		add_effect(t, {"name": "Misty Escape", "cond": "invisible", "src": t.id, "breaks": true, "rounds": 2, "tick_cid": t.id, "tick_on": "start"})
+		log_line("%s vanishes in a swirl of mist (Misty Escape)." % nm(t))
+		return
+	# Wrath of the Storm: a creature within 5 ft that the cleric can see hits it with an attack (melee or ranged).
+	if t.features.has("wrath_of_the_storm") and opts.get("attack", false) and can_react(t) and res_left(t, "wrath_of_the_storm") > 0 \
+			and dist(t, src) <= 5 and can_see(t, src):
 		spend_res(t, "wrath_of_the_storm")
 		use_reaction(t)
-		log_line("%s unleashes the Wrath of the Storm!" % nm(t))
+		# Lightning or thunder, the cleric's choice: whichever the attacker resists less.
+		var typ := "lightning"
+		var worst := func(k: String) -> int:
+			if k in src.get("immune", []) or k in mod_list(src, "immune"): return 2
+			if k in src.get("resist", []) or k in mod_list(src, "resist"): return 1
+			return 0
+		if int(worst.call("thunder")) < int(worst.call("lightning")):
+			typ = "thunder"
+		log_line("%s unleashes the Wrath of the Storm (%s)!" % [nm(t), typ])
 		var ok = saving_throw(src, "dex", int(t.vals.cd_dc_wis), t, {"magic": true})
-		var dmg: int = Dice.roll("2d8").total
-		apply_damage(src, [{"amount": dmg / 2 if ok else dmg, "type": "lightning"}], t, {"magic": true})
+		var dmg: int = roll_storm(t, "2d8", typ, false)
+		apply_damage(src, [{"amount": dmg / 2 if ok else dmg, "type": typ}], t, {"magic": true})
 		return
 	if knows_spell(t, "hellish_rebuke") and can_react_spell(t) and lowest_slot(t, 1) > 0 and dist(t, src) <= 60 and t.form.is_empty():
 		var lv = lowest_slot(t, 1)
@@ -1912,6 +2830,29 @@ func _damage_reactions(t: Dictionary, src: Dictionary, opts: Dictionary) -> void
 		var ok2 = saving_throw(src, "dex", int(e.get("dc", 13)), t, {"spell": true})
 		var dmg2: int = Dice.roll("%dd10" % (lv + 1)).total
 		apply_damage(src, [{"amount": dmg2 / 2 if ok2 else dmg2, "type": "fire"}], t, {"spell": true})
+
+## Roll `expr` of damage type `typ`. Destructive Wrath (Tempest Domain 2nd): for lightning or thunder the
+## cleric can spend Channel Divinity to deal the maximum instead of rolling. Automatic users do it for a big
+## roll (9+ more than average); a player is asked when it would add 6 or more.
+func roll_storm(c: Dictionary, expr: String, typ: String, crit: bool) -> int:
+	if typ in ["lightning", "thunder"] and destructive_wrath_ok(c, expr, crit):
+		var mx: int = Dice.roll(expr, {"crit": crit, "max": true}).total
+		log_line("  %s calls on Destructive Wrath: %d %s damage." % [nm(c), mx, typ])
+		return mx
+	return Dice.roll(expr, {"crit": crit}).total
+
+## Whether `c` spends Channel Divinity on Destructive Wrath for a roll of `expr` (asks a player first).
+func destructive_wrath_ok(c: Dictionary, expr: String, crit: bool) -> bool:
+	if not c.get("features", {}).has("destructive_wrath") or res_left(c, "channel_divinity") <= 0:
+		return false
+	var mx: int = Dice.roll(expr, {"crit": crit, "max": true}).total
+	var gain: float = mx - Dice.average(Dice.scale_dice(expr, 2) if crit else expr)
+	if gain < 6.0:
+		return false
+	if not fix_use(c, "destructive_wrath", gain >= 9.0, "%s is about to roll %s%s lightning/thunder damage. Deal the maximum (%d) instead?" % [c.name, expr, " (critical)" if crit else "", mx]):
+		return false
+	spend_res(c, "channel_divinity")
+	return true
 
 ## Destroy a creature outright (Destroy Undead): no damage roll, and nothing like Undead Fortitude,
 ## Death Ward or Relentless Endurance keeps it standing.
@@ -1941,6 +2882,13 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 		log_line("  %s refuses to fall! (Relentless Endurance)" % nm(t))
 		float_text(t.id, "Relentless!", "#ffd166")
 		return
+	# Undying Sentinel (Oath of the Ancients 15th): once per long rest, drop to 1 HP instead (not if killed outright).
+	if can_cling and was_up and t.get("features", {}).has("undying_sentinel") and res_left(t, "undying_sentinel") > 0 and t.hp > -t.max_hp:
+		spend_res(t, "undying_sentinel")
+		t.hp = 1
+		log_line("  %s will not fall! (Undying Sentinel)" % nm(t))
+		float_text(t.id, "Undying!", "#ffd166")
+		return
 	if can_cling and t.features.has("relentless_rage") and has_tag(t, "rage"):
 		var dc = 10 + 5 * int(t.get("rr_uses", 0))
 		t.rr_uses = int(t.get("rr_uses", 0)) + 1
@@ -1948,6 +2896,23 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 			t.hp = 1
 			log_line("  %s keeps fighting through sheer rage!" % nm(t))
 			return
+	# Strength of the Grave (Shadow Magic 1st): once per long rest, a CHA save (DC 5 + the damage) to drop to 1 HP
+	# instead, unless the damage was radiant or a critical hit.
+	if can_cling and was_up and res_left(t, "strength_of_the_grave") > 0 and not opts.get("crit", false) and not opts.get("radiant", false):
+		spend_res(t, "strength_of_the_grave")
+		if saving_throw(t, "cha", 5 + overflow, {}, {}):
+			t.hp = 1
+			log_line("  %s clings to life (Strength of the Grave)!" % nm(t))
+			float_text(t.id, "Grave!", "#b48cff")
+			return
+	# Rage Beyond Death (Zealot 14th): a raging zealot drops to 0 HP but keeps fighting.
+	if can_cling and was_up and t.kind == "pc" and t.features.has("rage_beyond_death") and has_tag(t, "rage") and -t.hp < t.max_hp:
+		t.hp = 0
+		t.death = {"s": 0, "f": 0, "stable": false, "dead": false}
+		t.beyond = true
+		log_line("  [color=#ffd166]%s is at 0 HP but rages on (Rage Beyond Death)![/color]" % nm(t))
+		float_text(t.id, "Beyond Death!", "#ffd166")
+		return
 	# Undead Fortitude: not against radiant damage (from a spell or a weapon) or a critical hit.
 	if can_cling and t.tags.has("undead_fortitude") and not opts.get("crit", false) and not opts.get("radiant", false):
 		if saving_throw(t, "con", 5 + overflow, {}, {}):
@@ -1955,6 +2920,8 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 			log_line("  %s staggers but rises again (Undead Fortitude)!" % nm(t))
 			return
 	end_concentration(t, true)
+	# Vow of Enmity lasts until its target drops to 0 hit points.
+	remove_effects_where(t, func(e): return e.get("tag", "") == "vow_of_enmity")
 	if t.kind == "pc":
 		if not was_up:
 			# Damage while already down: death save failures.
@@ -1975,7 +2942,8 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 		t.hp = 0
 		t.death = {"s": 0, "f": 0, "stable": false, "dead": false}
 		t.form = {}
-		remove_effects_where(t, func(e): return e.get("tag", "") in ["rage", "bladesong", "wild_shape"])
+		# Sacred Weapon ends when the paladin falls unconscious.
+		remove_effects_where(t, func(e): return e.get("tag", "") in ["rage", "bladesong", "wild_shape", "sacred_weapon"])
 		log_line("  [color=#ff5050]%s falls unconscious![/color]" % nm(t))
 		# Falling unconscious knocks a creature prone, and it is still prone when it comes round.
 		add_effect(t, {"name": "Prone", "cond": "prone", "src": t.id, "rounds": 9999, "tick_cid": "none"})
@@ -1992,10 +2960,53 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 			if o.get("summoner", "") == t.id:
 				drop_held_stones(o)
 				o.dead = true
+		_keeper_of_souls(t)
 	if not src.is_empty():
 		_on_kill(src, t, opts)
 
+## Keeper of Souls (Grave Domain 17th): once a round, when an enemy the cleric can see dies within 60 ft, the
+## cleric or a creature of its choice within 60 ft (the most hurt ally) regains HP equal to the dead creature's
+## number of Hit Dice. Not from constructs or undead, and not while the cleric is incapacitated.
+func _keeper_of_souls(t: Dictionary) -> void:
+	if str(t.get("type", "")) in ["construct", "undead"]:
+		return
+	for p in all_combatants():
+		if not p.get("features", {}).has("keeper_of_souls") or not conscious(p) or is_incapacitated(p) or not hostile(p, t):
+			continue
+		if int(p.get("keeper_round", -1)) == int(s.get("round", 0)) and s.get("in_combat", false):
+			continue
+		if dist(p, t) > 60 or not can_see(p, t):
+			continue
+		var hd: int = hit_dice_count(t)
+		var best: Dictionary = {}
+		for o in allies_of(p):
+			if alive(o) and not o.death.get("dead", false) and dist(p, o) <= 60 and int(o.hp) < eff_max_hp(o) \
+					and (best.is_empty() or float(maxi(0, o.hp)) / maxi(1, o.max_hp) < float(maxi(0, best.hp)) / maxi(1, best.max_hp)):
+				best = o
+		if best.is_empty() or hd <= 0:
+			continue
+		p.keeper_round = int(s.get("round", 0))
+		log_line("  %s draws the departing life of %s into %s (Keeper of Souls)." % [nm(p), nm(t), nm(best)])
+		heal_creature(best, hd, p, "Keeper of Souls")
+
+## A creature's number of Hit Dice: a monster's from its stat block, a character's level.
+func hit_dice_count(t: Dictionary) -> int:
+	if str(t.get("monster_id", "")) != "":
+		var expr := str(Data.monster(str(t.monster_id)).get("hit_dice", ""))
+		var n := 0
+		for term in Dice.parse(expr):
+			if term.has("n"):
+				n += absi(int(term.n))
+		if n > 0:
+			return n
+	return maxi(1, int(t.get("level", 1)))
+
 func _kill(t: Dictionary, why: String) -> void:
+	# Rage Beyond Death: failed death saves don't kill a raging zealot until its rage ends.
+	if beyond_death(t) and why.contains("death saves"):
+		t.death.f = 3
+		log_line("  %s should be dead, but the rage holds death back!" % nm(t))
+		return
 	t.hp = 0
 	t.death.dead = true
 	t.death.died_at = int(s.get("clock", 0))

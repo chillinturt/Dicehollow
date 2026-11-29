@@ -191,6 +191,15 @@ func _recipe_row(c: Dictionary, sh: Dictionary, profs: Array, r: Dictionary) -> 
 			fb.disabled = true
 			fb.tooltip_text = fwhy
 		row.add_child(fb)
+	# Artisan's Blessing (Forge Domain): Channel Divinity turns metal (coins) into a simple metal item.
+	if c.get("features", {}).has("artisans_blessing") and Crafting.artisan_item(str(r.id)):
+		var ab := UIKit.btn("⚒", func(): _ask({"op": "artisans_blessing", "id": str(r.id)}),
+			"Artisan's Blessing: a 1-hour ritual (Channel Divinity) turns %s of metal into %s." % [Inventory.fmt_cp(Crafting.artisan_cost(str(r.id))), str(r.name)])
+		var awhy := Crafting.artisan_problem(c, str(r.id), bool(Session.state.get("in_combat", false)))
+		if awhy != "":
+			ab.disabled = true
+			ab.tooltip_text = awhy
+		row.add_child(ab)
 	return row
 
 ## Master Scrivener's free scroll and scribing spell scrolls (Xanathar's), for a character who casts spells.

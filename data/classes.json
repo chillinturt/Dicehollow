@@ -80,11 +80,11 @@
     "bonus_spells":{"1":["command","identify"],"3":["augury","suggestion"],"5":["nondetection","speak_with_dead"],"7":["arcane_eye","confusion"],"9":["legend_lore","scrying"]}},
    {"id":"trickery","name":"Trickery Domain","source":"PHB","features":{"1":["blessing_of_the_trickster"],"2":["invoke_duplicity"],"6":["cloak_of_shadows"],"8":["divine_strike_poison"],"17":["improved_duplicity"]},
     "bonus_spells":{"1":["charm_person","disguise_self"],"3":["mirror_image","pass_without_trace"],"5":["blink","dispel_magic"],"7":["dimension_door","polymorph"],"9":["dominate_person","modify_memory"]}},
-   {"id":"forge","name":"Forge Domain","source":"XGtE","armor":["heavy"],"features":{"1":["blessing_of_the_forge"],"2":["artisans_blessing"],"6":["soul_of_the_forge"],"8":["divine_strike_fire"],"17":["saint_of_forge_and_fire"]},
+   {"id":"forge","name":"Forge Domain","source":"XGtE","armor":["heavy"],"features":{"1":["forge_proficiencies","blessing_of_the_forge"],"2":["artisans_blessing"],"6":["soul_of_the_forge"],"8":["divine_strike_fire"],"17":["saint_of_forge_and_fire"]},
     "bonus_spells":{"1":["identify","searing_smite"],"3":["heat_metal","magic_weapon"],"5":["elemental_weapon","protection_from_energy"],"7":["fabricate","wall_of_fire"],"9":["animate_objects","creation"]}},
    {"id":"grave","name":"Grave Domain","source":"XGtE","features":{"1":["circle_of_mortality","eyes_of_the_grave"],"2":["path_to_the_grave"],"6":["sentinel_at_deaths_door"],"8":["potent_spellcasting"],"17":["keeper_of_souls"]},
     "bonus_spells":{"1":["bane","false_life"],"3":["gentle_repose","ray_of_enfeeblement"],"5":["revivify","vampiric_touch"],"7":["blight","death_ward"],"9":["antilife_shell","raise_dead"]},"bonus_cantrips":["spare_the_dying"]},
-   {"id":"order","name":"Order Domain","source":"TCoE","armor":["heavy"],"features":{"1":["voice_of_authority"],"2":["orders_demand"],"6":["embodiment_of_the_law"],"8":["divine_strike_psychic"],"17":["orders_wrath"]},
+   {"id":"order","name":"Order Domain","source":"TCoE","armor":["heavy"],"features":{"1":["order_proficiencies","voice_of_authority"],"2":["orders_demand"],"6":["embodiment_of_the_law"],"8":["divine_strike_psychic"],"17":["orders_wrath"]},
     "bonus_spells":{"1":["command","heroism"],"3":["hold_person","zone_of_truth"],"5":["mass_healing_word","slow"],"7":["compulsion","locate_creature"],"9":["commune","dominate_person"]}}
   ]},
 

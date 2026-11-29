@@ -77,6 +77,8 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.tools = st.get("tools", [])    # tool proficiencies (class, background, race): thieves' tools for locks
 	c.tool_exp = st.get("tool_exp", [])   # tools with expertise (double proficiency on checks)
 	c.class_levels = st.class_levels
+	c.fly = int(st.get("fly", 0))   # Wind Soul
+	c.disease_immune = bool(st.get("disease_immune", false))   # Purity of Body, Nature's Ward
 	c.subclasses = st.subclasses
 	c.feats = st.feats
 	# Belongings (Inventory): the game works on these copies, and the server saves them back to the sheet.

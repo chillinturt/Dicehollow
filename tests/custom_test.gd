@@ -58,6 +58,28 @@ func _ready() -> void:
 	await get_tree().process_frame
 	b.map_view.queue_redraw()
 	await get_tree().process_frame
+	# Image on top: the terrain is hidden but still the rules, and the choice is saved with the map.
+	Session.request({"type": "dm_cells", "cells": [Vector2i(2, 2)], "value": EngineBase.WALL})
+	Session.request({"type": "dm_bg_layer", "on": true})
+	if not Session.state.get("bg_top", false) or not b.bg_top_chk.button_pressed:
+		return _fail("bg_top not set / checkbox out of step")
+	b.map_view.terrain_hint = true
+	b.map_view.queue_redraw()
+	await get_tree().process_frame
+	if Session.engine.cell(Vector2i(2, 2)) != EngineBase.WALL:
+		return _fail("hidden wall no longer blocks")
+	var snap2: Dictionary = Session.map_snapshot()
+	if not snap2.get("bg_top", false):
+		return _fail("bg_top missing from map snapshot")
+	Session.request({"type": "dm_bg_layer", "on": false})
+	snap2.erase("bg_top")
+	Session.request({"type": "dm_load_map", "map": snap2})
+	if Session.state.get("bg_top", true):
+		return _fail("old maps without bg_top should draw terrain on top")
+	snap2.bg_top = true
+	Session.request({"type": "dm_load_map", "map": snap2})
+	if not Session.state.get("bg_top", false) or Session.state.bg != key:
+		return _fail("bg_top/bg not restored by map load")
 	Session.request({"type": "dm_background", "key": ""})
 	print("PASS custom_test")
 	get_tree().quit(0)

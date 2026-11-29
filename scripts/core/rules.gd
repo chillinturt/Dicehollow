@@ -2,6 +2,9 @@ class_name Rules
 extends RefCounted
 ## Pure 5e (2014) rules helpers. `derive(character)` turns a saved character into combat-ready stats.
 
+## Genie patrons (Genie warlock): the damage type of Genie's Wrath and Elemental Gift's resistance.
+const GENIE_TYPES := {"dao": "bludgeoning", "djinni": "thunder", "efreeti": "fire", "marid": "cold"}
+
 static func mod(score: int) -> int:
 	return floori((score - 10) / 2.0)
 
@@ -265,6 +268,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 		feature_info.append({"id": "feat_" + f, "name": fd.get("name", f), "desc": fd.get("desc", ""), "src": "Feat", "auto": fd.get("auto", false)})
 	st.class_levels = cl
 	st.subclasses = subs
+	# Superior Hunter's Defense (Hunter 15th) picks Evasion or Uncanny Dodge: the same features as the rogue's.
+	if feats_set.has("superior_hunters_defense"):
+		var shd: String = str((ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}).get("superior_hunters_defense", "uncanny_dodge"))
+		if shd in ["evasion", "uncanny_dodge"]:
+			feats_set[shd] = true
 	st.features = feats_set
 	st.feature_info = feature_info
 	for t in mm.tags:
@@ -297,6 +305,17 @@ static func derive(ch: Dictionary) -> Dictionary:
 		if not x in armor_prof: armor_prof.append(x)
 	if feats_set.has("battle_ready") and not "martial" in weapon_prof:
 		weapon_prof.append("martial")
+	# Diamond Soul (monk 14th): proficiency in every saving throw. Slippery Mind (rogue 15th): Wisdom saves.
+	# Iron Mind (Gloom Stalker 7th): Wisdom saves, or Charisma if the character already has Wisdom.
+	if feats_set.has("diamond_soul"):
+		saves = Data.ABILITIES.duplicate()
+	if feats_set.has("slippery_mind") and not "wis" in saves:
+		saves.append("wis")
+	if feats_set.has("iron_mind"):
+		saves.append("cha" if "wis" in saves and not "cha" in saves else "wis")
+	# Transmuter's Stone (Transmutation 6th) set to "constitution": proficiency in Constitution saves.
+	if feats_set.has("transmuters_stone") and str(ch.get("choices", {}).get("transmuters_stone", "speed")) == "con_save" and not "con" in saves:
+		saves.append("con")
 	st.saves = saves
 	st.armor_prof = armor_prof
 	st.weapon_prof = weapon_prof
@@ -309,10 +328,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 
 	# --- skills
 	var skill_prof: Array = []
-	for s in ch.get("skills", []) + Crafting.bg_skills(ch) + race.get("skills", []):
+	var dom: Dictionary = domain_skills(ch)
+	for s in ch.get("skills", []) + Crafting.bg_skills(ch) + race.get("skills", []) + dom.prof:
 		if not s in skill_prof:
 			skill_prof.append(s)
-	var expertise: Array = ch.get("expertise", [])
+	var expertise: Array = ch.get("expertise", []) + dom.exp
 	var skills: Dictionary = {}
 	var jack = feats_set.has("jack_of_all_trades")
 	for s in Data.SKILLS:
@@ -321,6 +341,8 @@ static func derive(ch: Dictionary) -> Dictionary:
 			b += pb * 2
 		elif s in skill_prof:
 			b += pb
+		elif feats_set.has("remarkable_athlete") and Data.SKILLS[s] in ["str", "dex", "con"]:
+			b += ceili(pb / 2.0)   # Remarkable Athlete (Champion 7th): half proficiency, rounded up
 		elif jack:
 			b += int(pb / 2)
 		skills[s] = b + int(mm.checks)
@@ -392,7 +414,12 @@ static func derive(ch: Dictionary) -> Dictionary:
 	var styles: Array = ch.get("fighting_styles", [])
 	if "defense" in styles and not armor.is_empty(): ac += 1
 	if tags.has("integrated_protection"): ac += 1
-	if feats_set.has("blessing_of_the_forge"): ac += 1
+	# Blessing of the Forge: the cleric's nonmagical armor becomes +1 (or a weapon does: build_weapon_attacks).
+	if feats_set.has("blessing_of_the_forge") and forge_blessing(ch) == "armor" and not armor.is_empty() and int(eq.get("armor_bonus", 0)) == 0:
+		ac += 1
+	# Soul of the Forge: +1 AC in heavy armor.
+	if feats_set.has("soul_of_the_forge") and str(armor.get("category", "")) == "heavy":
+		ac += 1
 	# Enhanced Defense: on the infused armor or shield (Inventory "infused"); older sheets always have it.
 	if "enhanced_defense" in ch.get("infusions", []) and cl.get("artificer", 0) >= 2 and (not ch.get("inventory", null) is Array or eq.get("defense_infused", false)):
 		ac += 2 if cl.artificer >= 10 else 1
@@ -422,8 +449,14 @@ static func derive(ch: Dictionary) -> Dictionary:
 		var ml: int = cl.get("monk", 0)
 		speed += 10 if ml < 6 else (15 if ml < 10 else (20 if ml < 14 else (25 if ml < 18 else 30)))
 	if "mobile" in feat_list: speed += 10
+	# Aura of Alacrity (Oath of Glory 7th): +10 ft walking speed.
+	if feats_set.has("aura_of_alacrity"): speed += 10
 	if st.heavy_armor and int(armor.get("str", 0)) > scores.str and not tags.has("dwarf_armor_speed") and not eq.get("no_str_req", false) and int(mm.speed_min) <= 0: speed -= 10
 	if feats_set.has("armor_model") and ch.get("choices", {}).get("armor_model", "guardian") == "infiltrator": speed += 5
+	# Superior Mobility (Scout 9th) and a Transmuter's Stone of speed: +10 ft walking speed.
+	var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+	if feats_set.has("superior_mobility"): speed += 10
+	if feats_set.has("transmuters_stone") and str(chs.get("transmuters_stone", "speed")) == "speed": speed += 10
 	# Boots of Striding and Springing: at least 30 ft.
 	speed = maxi(speed, int(mm.speed_min))
 	st.speed = speed
@@ -431,6 +464,19 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# Goggles of Night: darkvision 60 ft, or 60 ft further.
 	if int(mm.darkvision) > 0:
 		st.darkvision = int(st.darkvision) + int(mm.darkvision) if int(st.darkvision) > 0 else int(mm.darkvision)
+	# Eyes of Night (Twilight Domain): darkvision out to 300 ft.
+	if feats_set.has("eyes_of_night"):
+		st.darkvision = maxi(int(st.darkvision), 300)
+	# Umbral Sight (Gloom Stalker 3rd): darkvision 60 ft, or 30 ft more. Eyes of the Dark (Shadow sorcerer):
+	# 120 ft. A Transmuter's Stone of darkvision: 60 ft.
+	if feats_set.has("umbral_sight"):
+		st.darkvision = int(st.darkvision) + 30 if int(st.darkvision) > 0 else 60
+	if feats_set.has("eyes_of_the_dark"):
+		st.darkvision = maxi(int(st.darkvision), 120)
+	if feats_set.has("transmuters_stone") and str(chs.get("transmuters_stone", "speed")) == "darkvision":
+		st.darkvision = maxi(int(st.darkvision), 60)
+	# Flying speeds that are always on: Wind Soul (Storm sorcerer 18th) 60 ft.
+	st.fly = 60 if feats_set.has("wind_soul") else 0
 	st.stealth_dis = bool(armor.get("stealth_dis", false)) and not eq.get("no_stealth_dis", false)
 
 	# --- initiative
@@ -440,8 +486,12 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("temporal_awareness") or feats_set.has("tactical_wit"): init += mods.int
 	if feats_set.has("dread_ambusher"): init += mods.wis
 	if feats_set.has("rakish_audacity"): init += mods.cha
+	# Remarkable Athlete (Champion 7th): half proficiency, rounded up, on STR/DEX/CON checks (initiative too).
+	if feats_set.has("remarkable_athlete"):
+		init += ceili(pb / 2.0) - (int(pb / 2) if jack else 0)
 	st.initiative = init
-	st.init_advantage = feats_set.has("feral_instinct") or feats_set.has("vigilant_blessing") or bool(mm.init_adv)
+	# (Vigilant Blessing is an action that blesses one creature's next initiative roll: see CombatEngine.)
+	st.init_advantage = feats_set.has("feral_instinct") or bool(mm.init_adv)
 
 	# --- resistances
 	var resist: Array = []
@@ -449,9 +499,45 @@ static func derive(ch: Dictionary) -> Dictionary:
 		if not x in resist: resist.append(x)
 	for x in mm.resist:
 		if not x in resist: resist.append(x)
+	# Soul of the Forge: fire resistance; Saint of Forge and Fire: fire immunity.
+	if feats_set.has("soul_of_the_forge") and not "fire" in resist:
+		resist.append("fire")
+	# Subclass resistances. Some depend on a choice made on the sheet (ch.choices).
+	var add_resist = func(typ: String) -> void:
+		if typ != "" and not typ in resist: resist.append(typ)
+	if feats_set.has("heart_of_the_storm"):
+		add_resist.call("lightning")
+		add_resist.call("thunder")
+	if feats_set.has("storm_soul"): add_resist.call({"desert": "fire", "sea": "lightning", "tundra": "cold"}.get(str(chs.get("storm_aura", "desert")), "fire"))
+	if feats_set.has("thought_shield") or feats_set.has("psychic_defenses"): add_resist.call("psychic")
+	if feats_set.has("radiant_soul_warlock"): add_resist.call("radiant")
+	if feats_set.has("inured_to_undeath"): add_resist.call("necrotic")
+	if feats_set.has("oceanic_soul"): add_resist.call("cold")
+	if feats_set.has("chemical_mastery"):
+		add_resist.call("acid")
+		add_resist.call("poison")
+	if feats_set.has("elemental_gift"): add_resist.call(GENIE_TYPES.get(str(chs.get("genie_kind", "efreeti")), "fire"))
+	if feats_set.has("fiendish_resilience"): add_resist.call(str(chs.get("fiendish_resilience", "")))
+	if feats_set.has("transmuters_stone") and str(chs.get("transmuters_stone", "speed")).begins_with("resist_"):
+		add_resist.call(str(chs.transmuters_stone).trim_prefix("resist_"))
 	st.resist = resist
 	st.immune = ["poison"] if tags.has("poison_immunity") else []
+	if feats_set.has("saint_of_forge_and_fire"):
+		st.immune.append("fire")
 	st.condition_immune = ["poisoned"] if tags.has("poison_immunity") else []
+	# Purity of Body (monk 10th), Nature's Ward (Land 10th): immune to poison and disease. Chemical Mastery
+	# (Alchemist 15th): immune to the poisoned condition. Fungal Body (Spores 10th): can't be blinded, deafened,
+	# frightened or poisoned. Psychic Defenses / Beguiling Defenses: charm (Beguiling Defenses only).
+	if feats_set.has("purity_of_body") or feats_set.has("natures_ward"):
+		if not "poison" in st.immune: st.immune.append("poison")
+	var cimm: Array = st.condition_immune
+	var add_ci = func(cond: String) -> void:
+		if not cond in cimm: cimm.append(cond)
+	if feats_set.has("purity_of_body") or feats_set.has("natures_ward") or feats_set.has("chemical_mastery"): add_ci.call("poisoned")
+	if feats_set.has("fungal_body"):
+		for cond in ["blinded", "deafened", "frightened", "poisoned"]: add_ci.call(cond)
+	if feats_set.has("beguiling_defenses"): add_ci.call("charmed")
+	st.disease_immune = feats_set.has("purity_of_body") or feats_set.has("natures_ward")
 
 	# --- spellcasting
 	var slot_info = spell_slots(ch)
@@ -527,6 +613,17 @@ static func derive(ch: Dictionary) -> Dictionary:
 	v.maneuver_dc = 8 + pb + maxi(mods.str, mods.dex)
 	v.breath_dc = 8 + pb + mods.con
 	v.breath_dice = "%dd6" % (2 if lvl < 6 else (3 if lvl < 11 else (4 if lvl < 16 else 5)))
+	# Psionic Energy die (Psi Warrior / Soulknife): d6, d8 at 5th, d10 at 11th, d12 at 17th level of that class.
+	var psi_lv: int = maxi(cl.get("fighter", 0) if subs.get("fighter", "") == "psi_warrior" else 0, rogue if subs.get("rogue", "") == "soulknife" else 0)
+	v.psi_die = 6 if psi_lv < 5 else (8 if psi_lv < 11 else (10 if psi_lv < 17 else 12))
+	# Storm Aura (Storm Herald): damage / temp HP by barbarian level (2, 3 at 5th, 4 at 10th, 5 at 15th, 6 at 20th).
+	v.storm_aura = 2 + int(barb / 5)
+	v.storm_aura_dice = 1 + (1 if barb >= 10 else 0) + (1 if barb >= 15 else 0) + (1 if barb >= 20 else 0)   # the sea aura's lightning d6s
+	v.spirit_shield = 2 if barb < 10 else (3 if barb < 14 else 4)
+	v.cha_dc = 8 + pb + mods.cha
+	v.wis_dc = 8 + pb + mods.wis
+	v.con_dc = 8 + pb + mods.con
+	v.str_dc = 8 + pb + mods.str
 	st.vals = v
 
 	# --- limited-use resources
@@ -541,18 +638,32 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if cleric >= 2: cd_uses = 1 if cleric < 6 else (2 if cleric < 18 else 3)
 	if cl.get("paladin", 0) >= 3: cd_uses = maxi(cd_uses, 1)
 	add_res.call("channel_divinity", "Channel Divinity", cd_uses, "short")
-	if feats_set.has("wild_shape"): add_res.call("wild_shape", "Wild Shape", 2, "short")
+	# Archdruid (druid 20th): unlimited Wild Shape.
+	if feats_set.has("wild_shape"): add_res.call("wild_shape", "Wild Shape", 99 if feats_set.has("archdruid") else 2, "short")
 	if feats_set.has("second_wind"): add_res.call("second_wind", "Second Wind", 1, "short")
 	if feats_set.has("action_surge"): add_res.call("action_surge", "Action Surge", 2 if fighter >= 17 else 1, "short")
 	if feats_set.has("indomitable"): add_res.call("indomitable", "Indomitable", 1 if fighter < 13 else (2 if fighter < 17 else 3), "long")
 	if feats_set.has("combat_superiority"): add_res.call("superiority", "Superiority Dice", 4 if fighter < 7 else (5 if fighter < 15 else 6), "short")
 	if feats_set.has("ki"): add_res.call("ki", "Ki", monk, "short")
 	if feats_set.has("lay_on_hands"): add_res.call("lay_on_hands", "Lay on Hands", 5 * cl.get("paladin", 0), "long")
+	# Paladin features with their own uses.
+	if feats_set.has("divine_sense"): add_res.call("divine_sense", "Divine Sense", maxi(1, 1 + mods.cha), "long")
+	if feats_set.has("cleansing_touch"): add_res.call("cleansing_touch", "Cleansing Touch", maxi(1, mods.cha), "long")
+	if feats_set.has("glorious_defense"): add_res.call("glorious_defense", "Glorious Defense", maxi(1, mods.cha), "long")
+	for once_id in ["holy_nimbus", "undying_sentinel", "elder_champion", "avenging_angel", "invincible_conqueror", "living_legend"]:
+		if feats_set.has(once_id): add_res.call(once_id, Data.feature(once_id).get("name", once_id), 1, "long")
 	if feats_set.has("font_of_magic"): add_res.call("sorcery_points", "Sorcery Points", cl.get("sorcerer", 0), "long")
 	if feats_set.has("warding_flare"): add_res.call("warding_flare", "Warding Flare", maxi(1, mods.wis), "long")
 	if feats_set.has("war_priest"): add_res.call("war_priest", "War Priest", maxi(1, mods.wis), "long")
 	if feats_set.has("wrath_of_the_storm"): add_res.call("wrath_of_the_storm", "Wrath of the Storm", maxi(1, mods.wis), "long")
 	if feats_set.has("emboldening_bond"): add_res.call("emboldening_bond", "Emboldening Bond", pb, "long")
+	if feats_set.has("divine_intervention"): add_res.call("divine_intervention", "Divine Intervention", 1, "long")
+	if feats_set.has("corona_of_light"): add_res.call("corona_of_light", "Corona of Light", 1, "long")
+	if feats_set.has("eyes_of_night"): add_res.call("eyes_of_night", "Eyes of Night", 1, "long")
+	if feats_set.has("steps_of_night"): add_res.call("steps_of_night", "Steps of Night", pb, "long")
+	if feats_set.has("eyes_of_the_grave"): add_res.call("eyes_of_the_grave", "Eyes of the Grave", maxi(1, mods.wis), "long")
+	if feats_set.has("sentinel_at_deaths_door"): add_res.call("sentinel_at_deaths_door", "Sentinel at Death's Door", maxi(1, mods.wis), "long")
+	if feats_set.has("embodiment_of_the_law"): add_res.call("embodiment_of_the_law", "Embodiment of the Law", maxi(1, mods.wis), "long")
 	if feats_set.has("flash_of_genius"): add_res.call("flash_of_genius", "Flash of Genius", maxi(1, mods.int), "long")
 	if feats_set.has("arcane_jolt"): add_res.call("arcane_jolt", "Arcane Jolt", maxi(1, mods.int), "long")
 	if feats_set.has("momentary_stasis"): add_res.call("momentary_stasis", "Momentary Stasis", maxi(1, mods.int), "long")
@@ -567,6 +678,32 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("favored_by_the_gods"): add_res.call("favored_by_the_gods", "Favored by the Gods", 1, "short")
 	if feats_set.has("armor_model") and ch.get("choices", {}).get("armor_model", "guardian") == "guardian":
 		add_res.call("defensive_field", "Defensive Field", pb, "long")
+	# Subclass features with their own uses: [feature, name, uses, reset].
+	var con_m: int = maxi(1, mods.con)
+	for row in [["wholeness_of_body", "Wholeness of Body", 1, "long"], ["stroke_of_luck", "Stroke of Luck", 1, "short"],
+			["master_duelist", "Master Duelist", 1, "short"], ["tides_of_chaos", "Tides of Chaos", 1, "long"],
+			["zealous_presence", "Zealous Presence", 1, "long"], ["giants_might", "Giant's Might", pb, "long"],
+			["warding_maneuver", "Warding Maneuver", con_m, "long"], ["unwavering_mark", "Unwavering Strike", maxi(1, mods.str), "long"],
+			["rend_mind", "Rend Mind", 1, "long"], ["wails_from_the_grave", "Wails from the Grave", pb, "long"],
+			["unearthly_recovery", "Unearthly Recovery", 1, "long"], ["strength_of_the_grave", "Strength of the Grave", 1, "long"],
+			["warping_implosion", "Warping Implosion", 1, "long"], ["restore_balance", "Restore Balance", pb, "long"],
+			["dark_ones_own_luck", "Dark One's Own Luck", 1, "short"], ["misty_escape", "Misty Escape", 1, "short"],
+			["entropic_ward", "Entropic Ward", 1, "short"], ["hurl_through_hell", "Hurl Through Hell", 1, "long"],
+			["searing_vengeance", "Searing Vengeance", 1, "long"], ["defy_death", "Defy Death", 1, "long"],
+			["indestructible_life", "Indestructible Life", 1, "short"], ["illusory_self", "Illusory Self", 1, "short"],
+			["benign_transposition", "Benign Transposition", 1, "long"], ["violent_attraction", "Violent Attraction", pb, "long"],
+			["elemental_gift", "Elemental Gift (flight)", pb, "long"], ["cosmic_omen", "Cosmic Omen", pb, "long"],
+			["spirit_totem", "Spirit Totem", 1, "short"], ["tentacle_of_the_deeps", "Tentacle of the Deeps", pb, "long"],
+			["power_surge", "Power Surge", maxi(1, mods.int), "long"],
+			["fey_reinforcements", "Fey Reinforcements", 1, "long"],
+			["misty_wanderer", "Misty Wanderer", maxi(1, mods.wis), "long"], ["swarming_dispersal", "Swarming Dispersal", pb, "long"],
+			["writhing_tide", "Writhing Tide", pb, "long"], ["natural_recovery", "Natural Recovery", 1, "long"],
+			["mantle_of_majesty", "Mantle of Majesty", 1, "long"]]:
+		if feats_set.has(row[0]):
+			add_res.call(row[0], row[1], int(row[2]), row[3])
+	# Psionic Power (Psi Warrior, Soulknife): Psionic Energy dice, twice the proficiency bonus.
+	if feats_set.has("psionic_power") or feats_set.has("psionic_power_soulknife"):
+		add_res.call("psi_dice", "Psionic Energy Dice", 2 * pb, "long")
 	if "lucky" in feat_list: add_res.call("lucky", "Luck Points", 3, "long")
 	if tags.has("relentless_endurance"): add_res.call("relentless_endurance", "Relentless Endurance", 1, "long")
 	if tags.has("breath_weapon"): add_res.call("breath_weapon", "Breath Weapon", 1, "short")
@@ -600,6 +737,38 @@ static func is_monk_weapon(w: Dictionary) -> bool:
 		return true
 	return w.category == "simple" and w.melee and not "heavy" in w.props and not "two_handed" in w.props
 
+## Divine Domain skills picked on the sheet (ch.choices): Knowledge (two of Arcana, History, Nature, Religion,
+## with expertise), Peace (Insight, Performance or Persuasion), Order (Intimidation or Persuasion).
+## Returns {"prof": [...], "exp": [...]}.
+const KNOWLEDGE_SKILLS := ["arcana", "history", "nature", "religion"]
+static func domain_skills(ch: Dictionary) -> Dictionary:
+	var out := {"prof": [], "exp": []}
+	var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+	for c in ch.get("classes", []):
+		if str(c.get("id", "")) != "cleric" or int(c.get("level", 0)) < 1:
+			continue
+		match str(c.get("subclass", "")):
+			"knowledge":
+				for k in [["knowledge_skill_a", "arcana"], ["knowledge_skill_b", "history"]]:
+					var sk := str(chs.get(k[0], k[1]))
+					if not sk in KNOWLEDGE_SKILLS:
+						sk = k[1]
+					if not sk in out.prof:
+						out.prof.append(sk)
+						out.exp.append(sk)
+			"peace":
+				var p := str(chs.get("peace_skill", "persuasion"))
+				out.prof.append(p if p in ["insight", "performance", "persuasion"] else "persuasion")
+			"order":
+				var o := str(chs.get("order_skill", "persuasion"))
+				out.prof.append(o if o in ["intimidation", "persuasion"] else "persuasion")
+	return out
+
+## Blessing of the Forge's target: "armor" (+1 AC on nonmagical armor) or "weapon" (+1 on the first nonmagical weapon).
+static func forge_blessing(ch: Dictionary) -> String:
+	var chs = ch.get("choices", {})
+	return "weapon" if chs is Dictionary and str(chs.get("forge_blessing", "armor")) == "weapon" else "armor"
+
 static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 	var out: Array = []
 	var eq: Dictionary = Inventory.equipment_of(ch)
@@ -624,6 +793,8 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 	var dual = melee_count >= 2
 	var seen = {}
 	var light_ids: Array = []
+	# Blessing of the Forge on a weapon: the first nonmagical one carried becomes a +1 weapon.
+	var forge_left: bool = f.has("blessing_of_the_forge") and forge_blessing(ch) == "weapon"
 	for wid in weapons:
 		var w = Data.item(wid)
 		if w.is_empty():
@@ -646,6 +817,11 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 		var extra: Array = eq.get("weapon_extra", {}).get(wid, [])
 		var wname: String = str(eq.get("weapon_names", {}).get(wid, w.name))
 		var magic: bool = wb > 0 or eq.get("weapon_magic", {}).has(wid)
+		if forge_left and not magic:
+			forge_left = false
+			wb = 1
+			magic = true
+			wname += " (Forge-blessed +1)"
 		# A Sun Blade deals radiant damage instead of slashing.
 		var wtype: String = str(eq.get("weapon_dtype", {}).get(wid, w.type))
 		if f.has("hex_warrior") and mods.cha >= mods[ability]:
@@ -733,4 +909,30 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 			out.append({"id": "lightning_launcher", "name": "Lightning Launcher", "weapon": "", "melee": false, "ability": "int",
 				"to_hit": mods.int + pb + wbonus, "damage": [{"dice": Dice.add("1d6", str(mods.int + wbonus)), "type": "lightning"}],
 				"die": "1d6", "reach": 5, "range": 90, "long_range": 300, "props": [], "magic": true, "launcher": true})
+	# Psychic Blades (Soulknife 3rd): a finesse, thrown (60/120) blade of psychic energy, 1d6 psychic; after
+	# attacking with it, a second blade (1d4) as a bonus action. Weapon attacks, not magical.
+	if f.has("psychic_blades_soulknife"):
+		var pab: String = "dex" if mods.dex >= mods.str else "str"
+		var pbl := {"id": "psychic_blade", "name": "Psychic Blade", "weapon": "", "melee": true, "ability": pab,
+			"to_hit": mods[pab] + pb, "damage": [{"dice": Dice.add("1d6", str(mods[pab])), "type": "psychic"}],
+			"die": "1d6", "reach": 5, "range": 0, "long_range": 0, "props": ["finesse", "thrown", "light"], "magic": false, "finesse": true, "psychic_blade": true, "no_ammo": true}
+		out.append(pbl)
+		var pbt: Dictionary = pbl.duplicate(true)
+		pbt.id = "psychic_blade_thrown"
+		pbt.name = "Throw Psychic Blade"
+		pbt.melee = false
+		pbt.thrown = true
+		pbt.range = 60
+		pbt.long_range = 120
+		out.append(pbt)
+		out.append({"id": "psychic_blade_2", "name": "Second Psychic Blade", "weapon": "", "melee": true, "ability": pab,
+			"to_hit": mods[pab] + pb, "damage": [{"dice": Dice.add("1d4", str(mods[pab])), "type": "psychic"}],
+			"die": "1d4", "reach": 5, "range": 0, "long_range": 0, "props": ["finesse", "light"], "magic": false, "finesse": true,
+			"psychic_blade": true, "offhand": true, "cost": "bonus", "no_ammo": true})
+	# Radiant Sun Bolt (Sun Soul 3rd): a 30-ft ranged spell attack with DEX, the martial arts die in radiant damage.
+	if f.has("radiant_sun_bolt"):
+		var md: String = "1d%d" % int(st.vals.get("martial_die", 4))
+		out.append({"id": "sun_bolt", "name": "Radiant Sun Bolt", "weapon": "", "melee": false, "ability": "dex",
+			"to_hit": mods.dex + pb, "damage": [{"dice": Dice.add(md, str(mods.dex)), "type": "radiant"}],
+			"die": md, "reach": 5, "range": 30, "long_range": 30, "props": [], "magic": true, "spell_attack": true, "sun_bolt": true, "no_ammo": true})
 	return out

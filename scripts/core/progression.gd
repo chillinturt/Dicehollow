@@ -299,7 +299,7 @@ static func option_limits(ch: Dictionary) -> Array:
 	var out: Array = []
 	if f.has("fighting_style") or f.has("additional_fighting_style") or "fighting_initiate" in feats:
 		var n := (1 if f.has("fighting_style") else 0) + (1 if f.has("additional_fighting_style") else 0) + (1 if "fighting_initiate" in feats else 0)
-		out.append({"key": "fighting_styles", "title": "Fighting Styles", "options": Data.FIGHTING_STYLES, "limit": n})
+		out.append({"key": "fighting_styles", "title": "Fighting Styles", "options": style_options(ch, cl, feats), "limit": n})
 	var man := 0
 	if f.has("combat_superiority"):
 		man += table_count(MANEUVERS_KNOWN, int(cl.get("fighter", 0)))
@@ -327,6 +327,30 @@ static func option_limits(ch: Dictionary) -> Array:
 		o["chosen"] = ch.get(o.key, []).size()
 	return out
 
+## Fighting styles each class may pick from (PHB, plus the Tasha's styles the game has). The fighter (and the
+## Fighting Initiate feat) can take any; the College of Swords bard only Dueling or Two-Weapon Fighting.
+const CLASS_STYLES := {
+	"paladin": ["defense", "dueling", "great_weapon_fighting", "protection", "interception", "blind_fighting"],
+	"ranger": ["archery", "defense", "dueling", "two_weapon_fighting", "thrown_weapon_fighting", "blind_fighting"],
+	"swords": ["dueling", "two_weapon_fighting"],
+}
+
+## The fighting styles this character's classes and feats let it choose from.
+static func style_options(ch: Dictionary, cl: Dictionary, feats: Array) -> Dictionary:
+	if int(cl.get("fighter", 0)) >= 1 or "fighting_initiate" in feats:
+		return Data.FIGHTING_STYLES
+	var ok: Array = []
+	if int(cl.get("paladin", 0)) >= 2: ok.append_array(CLASS_STYLES.paladin)
+	if int(cl.get("ranger", 0)) >= 2: ok.append_array(CLASS_STYLES.ranger)
+	for c in ch.get("classes", []):
+		if str(c.get("id", "")) == "bard" and str(c.get("subclass", "")) == "swords" and int(c.get("level", 0)) >= 3:
+			ok.append_array(CLASS_STYLES.swords)
+	var out: Dictionary = {}
+	for k in Data.FIGHTING_STYLES:
+		if k in ok:
+			out[k] = Data.FIGHTING_STYLES[k]
+	return out
+
 ## Expertise slots from class levels and feats.
 static func expertise_limit(ch: Dictionary) -> int:
 	var n := 0
@@ -339,7 +363,7 @@ static func expertise_limit(ch: Dictionary) -> int:
 ## Skills granted outright (background and race): these never use up a choice.
 static func auto_skills(ch: Dictionary) -> Array:
 	var out: Array = []
-	for s in Crafting.bg_skills(ch) + Data.race(str(ch.get("race", ""))).get("skills", []):
+	for s in Crafting.bg_skills(ch) + Data.race(str(ch.get("race", ""))).get("skills", []) + Rules.domain_skills(ch).prof:
 		if not s in out:
 			out.append(s)
 	return out
@@ -423,6 +447,9 @@ static func proficiency_problem(ch: Dictionary) -> String:
 		var why := Crafting.custom_problem(ch)
 		if why != "":
 			return "Background: " + why
+	var chs = ch.get("choices", {})
+	if Rules.domain_skills(ch).exp.size() == 1 and chs is Dictionary:
+		return "Blessings of Knowledge: pick two different skills."
 	var chosen := chosen_skills(ch)
 	var pools := skill_pools(ch)
 	var need := skill_choice_count(ch)
@@ -449,6 +476,36 @@ static func feature_choices(features: Array) -> Array:
 		out.append({"key": "dragon_ancestor", "title": "Draconic ancestry", "items": [["acid", "Acid (black/copper)"], ["cold", "Cold (silver/white)"], ["fire", "Fire (brass/gold/red)"], ["lightning", "Lightning (blue/bronze)"], ["poison", "Poison (green)"]], "default": "fire"})
 	if "armor_model" in features:
 		out.append({"key": "armor_model", "title": "Armor model", "items": [["guardian", "Guardian (Thunder Gauntlets, Defensive Field)"], ["infiltrator", "Infiltrator (Lightning Launcher, +5 ft speed)"]], "default": "guardian"})
+	# Divine Domains.
+	if "blessings_of_knowledge" in features:
+		var ks: Array = [["arcana", "Arcana"], ["history", "History"], ["nature", "Nature"], ["religion", "Religion"]]
+		out.append({"key": "knowledge_skill_a", "title": "Blessings of Knowledge: first skill (expertise)", "items": ks, "default": "arcana"})
+		out.append({"key": "knowledge_skill_b", "title": "Blessings of Knowledge: second skill (expertise)", "items": ks, "default": "history"})
+	if "implement_of_peace" in features:
+		out.append({"key": "peace_skill", "title": "Implement of Peace skill", "items": [["insight", "Insight"], ["performance", "Performance"], ["persuasion", "Persuasion"]], "default": "persuasion"})
+	if "order_proficiencies" in features:
+		out.append({"key": "order_skill", "title": "Order Domain skill", "items": [["intimidation", "Intimidation"], ["persuasion", "Persuasion"]], "default": "persuasion"})
+	if "blessing_of_the_forge" in features:
+		out.append({"key": "forge_blessing", "title": "Blessing of the Forge", "items": [["armor", "Armor (+1 AC, nonmagical armor)"], ["weapon", "Weapon (+1 attack and damage, first nonmagical weapon)"]], "default": "armor"})
+	# Subclass choices read by Rules / CombatEngine (c.choices).
+	if "storm_aura" in features:
+		out.append({"key": "storm_aura", "title": "Storm Herald environment", "items": [["desert", "Desert (fire damage around you; fire resistance at 6th)"], ["sea", "Sea (lightning bolt at one creature; lightning resistance)"], ["tundra", "Tundra (temporary HP for allies; cold resistance)"]], "default": "desert"})
+	if "genies_wrath" in features:
+		out.append({"key": "genie_kind", "title": "Genie patron", "items": [["dao", "Dao (bludgeoning)"], ["djinni", "Djinni (thunder)"], ["efreeti", "Efreeti (fire)"], ["marid", "Marid (cold)"]], "default": "efreeti"})
+	if "defensive_tactics" in features:
+		out.append({"key": "defensive_tactics", "title": "Hunter: Defensive Tactics", "items": [["escape_the_horde", "Escape the Horde (opportunity attacks against you have disadvantage)"], ["multiattack_defense", "Multiattack Defense (+4 AC against a creature's later attacks after it hits you)"], ["steel_will", "Steel Will (advantage on saves against being frightened)"]], "default": "multiattack_defense"})
+	if "multiattack_volley" in features:
+		out.append({"key": "multiattack_volley", "title": "Hunter: Multiattack", "items": [["volley", "Volley (ranged attack against every creature within 10 ft of a point)"], ["whirlwind", "Whirlwind Attack (melee attack against every creature within 5 ft)"]], "default": "whirlwind"})
+	if "superior_hunters_defense" in features:
+		out.append({"key": "superior_hunters_defense", "title": "Hunter: Superior Hunter's Defense", "items": [["evasion", "Evasion"], ["stand_against_the_tide", "Stand Against the Tide (a missed melee attack hits another creature)"], ["uncanny_dodge", "Uncanny Dodge (halve an attack's damage)"]], "default": "uncanny_dodge"})
+	if "transmuters_stone" in features:
+		out.append({"key": "transmuters_stone", "title": "Transmuter's Stone benefit", "items": [["darkvision", "Darkvision 60 ft"], ["speed", "+10 ft speed"], ["con_save", "Constitution save proficiency"], ["resist_fire", "Fire resistance"], ["resist_cold", "Cold resistance"], ["resist_acid", "Acid resistance"], ["resist_lightning", "Lightning resistance"], ["resist_thunder", "Thunder resistance"]], "default": "speed"})
+	if "fiendish_resilience" in features:
+		var ft: Array = []
+		for typ in Data.DAMAGE_TYPES:
+			if typ != "force":
+				ft.append([typ, typ.capitalize()])
+		out.append({"key": "fiendish_resilience", "title": "Fiendish Resilience: resistance", "items": ft, "default": "fire"})
 	return out
 
 ## "" if the character meets the feat's prerequisite, else what's missing.
