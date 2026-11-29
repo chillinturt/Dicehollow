@@ -9,6 +9,8 @@ var verbose := false
 
 func _ready() -> void:
 	verbose = "verbose" in OS.get_cmdline_user_args()
+	# Walk every collapsible section open, whatever this machine last saved.
+	UIKit.sections_override = 1
 	get_window().size = Vector2i(1600, 900)
 	await _frames(2)
 	print("viewport ", get_viewport().get_visible_rect().size)
@@ -104,8 +106,42 @@ func _battle() -> void:
 	await audit(b.ui, "battle/setup/dm-Scenes-book", b)
 	b._open_places(Session.scene_order[1])
 	await audit(b.ui, "battle/places", b)
+	# Minimised, a window keeps only its title bar (and comes back to full size).
+	b.places_win.set_minimized(true)
+	await audit(b.ui, "battle/places-minimised", b)
+	if b.places_win.size.y > 80:
+		print("FAIL battle/places-minimised: still %d px tall" % int(b.places_win.size.y))
+		issues += 1
+	b.places_win.set_minimized(false)
+	await audit(b.ui, "battle/places-restored", b)
 	b.places_win.close()
 	await _frames(1)
+	# The DM toolbox keeps to its column on every tab (a wide row would push it over the map).
+	for t in b.dm_tabs.get_tab_count():
+		b.dm_tabs.current_tab = t
+		await _frames(2)
+		if b.dm_box.get_combined_minimum_size().x > b.DM_W + 1:
+			print("FAIL DM tools tab %s needs %d px (column is %d)" % [b.dm_tabs.get_tab_title(t), int(b.dm_box.get_combined_minimum_size().x), b.DM_W])
+			issues += 1
+	b.dm_tabs.current_tab = 0
+	for t in [3, 0]:
+		b.dm_tabs.current_tab = t
+		await _frames(3)
+	if b.dm_tabs.get_tab_bar().get_offset_buttons_visible():
+		print("FAIL DM tools: the tab titles don't fit (scroll arrows showing)")
+		issues += 1
+	# Side panels hidden (F1 / F2 / F3), set directly so this machine's saved choice is left alone.
+	for combo in [[false, true], [true, false], [false, false]]:
+		b.dm_shown = combo[0]
+		b.side_shown = combo[1]
+		b._apply_panels()
+		await audit(b.ui, "battle/panels-dm%s-side%s" % ["on" if combo[0] else "off", "on" if combo[1] else "off"], b)
+		if b.dm_stub.visible == combo[0] or b.side_stub.visible == combo[1]:
+			print("FAIL edge tabs don't match the hidden panels ", combo)
+			issues += 1
+	b.dm_shown = true
+	b.side_shown = true
+	b._apply_panels()
 	b.dm_tabs.current_tab = 0
 	Session.request({"type": "dm_start_combat"})
 	await _frames()

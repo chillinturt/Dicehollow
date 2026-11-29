@@ -31,6 +31,9 @@ func _init(start_cat := "magic", show_qty := true) -> void:
 	r1.add_child(co)
 	_items_opt = OptionButton.new()
 	_items_opt.fit_to_longest_item = false
+	# Long names ("Moon-Touched Sword (common)") shorten with … rather than widening the column; the tooltip has them whole.
+	_items_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_items_opt.custom_minimum_size = Vector2(90, 0)
 	UIKit.expand(_items_opt)
 	_items_opt.item_selected.connect(func(i):
 		id = str(_items_opt.get_item_metadata(i))

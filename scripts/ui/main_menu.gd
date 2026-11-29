@@ -51,6 +51,105 @@ func _ready() -> void:
 	UIKit.expand(rp, true, true)
 	root.add_child(rp)
 	_show_welcome()
+	Updater.cleanup_old()
+	if not Updater.checked and Updater.should_check():
+		var up := _updater()
+		up.update_available.connect(_offer_update)
+		up.check()
+
+var updater: Updater
+var update_win: DialogPanel
+
+func _updater() -> Updater:
+	if updater == null:
+		updater = Updater.new()
+		add_child(updater)
+	return updater
+
+## Ask whether to update to a newer release (unless the player skipped that version).
+func _offer_update(info: Dictionary, forced := false) -> void:
+	if not forced and Updater.skipped_version() == str(info.version):
+		return
+	if is_instance_valid(update_win):
+		update_win.queue_free()
+	update_win = DialogPanel.new("Update available", Vector2(620, 560))
+	add_child(update_win)
+	var b := update_win.body
+	b.add_child(DialogPanel.wrap_lbl("Dicehollow %s is out. You have %s." % [info.tag, Session.VERSION], 17, UIKit.GOLD))
+	b.add_child(DialogPanel.wrap_lbl("Everyone in a multiplayer game needs the same version: the DM turns away players on a different one.", 13))
+	if str(info.notes) != "":
+		var notes := UIKit.rich(str(info.notes), false)
+		notes.custom_minimum_size = Vector2(0, 160)
+		UIKit.expand(notes, true, true)
+		b.add_child(notes)
+	else:
+		var gap := Control.new()
+		UIKit.expand(gap, true, true)
+		b.add_child(gap)
+	var bar := ProgressBar.new()
+	bar.visible = false
+	bar.custom_minimum_size = Vector2(0, 22)
+	b.add_child(bar)
+	var msg := DialogPanel.wrap_lbl("", 13)
+	msg.visible = false
+	b.add_child(msg)
+	b.add_child(UIKit.check("Check for updates when Dicehollow starts", Updater.check_enabled(),
+		func(on): Updater.set_check_enabled(on)))
+	var row := UIKit.hbox(10)
+	b.add_child(row)
+	var self_update := Updater.can_self_update() and str(info.asset_url) != ""
+	var go := UIKit.btn("Update now")
+	var later := UIKit.btn("Not now", update_win.close, "Ask again next time Dicehollow starts")
+	var skip := UIKit.btn("Skip this version", func():
+		Updater.skip_version(str(info.version))
+		update_win.close(), "Don't ask about %s again (you'll still hear about later versions)" % info.tag)
+	if self_update:
+		go.tooltip_text = "Download %s and replace this copy of Dicehollow" % info.tag
+		go.pressed.connect(func():
+			go.disabled = true
+			skip.disabled = true
+			later.text = "Cancel"
+			bar.visible = true
+			msg.visible = true
+			msg.text = "Starting download…"
+			var up := _updater()
+			up.progress.connect(func(f, t):
+				bar.value = f * 100.0
+				msg.text = t)
+			up.install_failed.connect(func(e):
+				msg.text = e + " You can download it from the release page instead."
+				msg.add_theme_color_override("font_color", UIKit.BAD)
+				later.text = "Close"
+				go.text = "Open release page"
+				go.disabled = false
+				for c in go.pressed.get_connections():
+					go.pressed.disconnect(c.callable)
+				go.pressed.connect(func(): OS.shell_open(str(info.page))))
+			up.installed.connect(func():
+				msg.text = "Dicehollow %s is installed. Restart to use it." % info.tag
+				later.text = "Restart later"
+				go.text = "Restart now"
+				go.disabled = false
+				for c in go.pressed.get_connections():
+					go.pressed.disconnect(c.callable)
+				go.pressed.connect(up.restart))
+			up.install(info))
+	else:
+		go.text = "Open download page"
+		go.tooltip_text = "Opens the release page in your browser"
+		go.pressed.connect(func():
+			OS.shell_open(str(info.page))
+			update_win.close())
+	# Closing the window mid-download (Cancel) stops the download.
+	update_win.closed.connect(func():
+		if updater != null and updater.is_busy():
+			updater.queue_free()
+			updater = null)
+	go.custom_minimum_size = Vector2(0, 40)
+	UIKit.expand(go)
+	row.add_child(go)
+	row.add_child(later)
+	row.add_child(skip)
 
 func _spacer(h: int) -> Control:
 	var c = Control.new()

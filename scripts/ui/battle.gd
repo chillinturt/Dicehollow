@@ -8,7 +8,8 @@ const TokenScript := preload("res://scripts/ui/token.gd")
 const Vfx := preload("res://scripts/ui/vfx.gd")
 const RIGHT_W := 380   # inspect / log column
 const BOTTOM_H := 214  # card / hotbar bar
-const DM_W := 330      # DM toolbox
+const DM_W := 350      # DM toolbox
+const EDGE_W := 28     # the tab on a screen edge that brings a hidden side panel back
 const CAT_COLORS := {"attack": Color("#b5523b"), "spell": Color("#6b4fb0"), "feature": Color("#b08a2e"), "basic": Color("#4a5a6e"), "toggle": Color("#2f7a6a")}
 
 var map_view: Node2D
@@ -38,6 +39,12 @@ var tip: RichTextLabel
 var banner: Label
 var mode_lbl: Label
 var dm_tabs: TabContainer
+var dm_box: PanelContainer     # the DM toolbox: a title row (fold, hide) over dm_tabs
+var dm_stub: Button            # left-edge tab that brings the hidden DM toolbox back
+var side_stub: Button          # right-edge tab that brings the hidden details column back
+var view_menu: MenuButton
+var dm_shown := true           # the DM toolbox is showing (F1); per-player setting [ui] dm_panel
+var side_shown := true         # the details / log column is showing (F2); [ui] side_panel
 var dice_tray: DiceTray
 var confirm_btn: Button
 var cancel_btn: Button
@@ -248,6 +255,7 @@ func _build_hud() -> void:
 	places_btn = UIKit.btn("🗺 Places", func(): _open_places(), "The places the party knows: look at the ground explored there")
 	places_btn.visible = false
 	tbr.add_child(UIKit.expand(places_btn))
+	tbr.add_child(_build_view_menu())
 	tb.add_child(tbr)
 	tb.add_child(_build_volume())
 	th.add_child(tb)
@@ -262,19 +270,29 @@ func _build_hud() -> void:
 	ui.add_child(rightp)
 	var rv = UIKit.vbox(6)
 	rightp.add_child(rv)
+	# Its title row: what the column is for, and » to fold the whole column away (F2).
+	var rh = UIKit.hbox(4)
+	rh.add_child(UIKit.expand(UIKit.lbl("Details", 14, UIKit.GOLD)))
+	var rhide = UIKit.btn("»", func(): _set_panel("side", false), "Hide this panel to see more of the map (F2). The « tab on the right edge brings it back.")
+	rhide.custom_minimum_size = Vector2(30, 0)
+	rh.add_child(rhide)
+	rv.add_child(rh)
 	inspect_box = UIKit.vbox(4)
 	var isc2 = UIKit.scroll(inspect_box)
 	isc2.custom_minimum_size = Vector2(0, 250)
 	isc2.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	isc2.size_flags_stretch_ratio = 1.1
 	rv.add_child(isc2)
-	rv.add_child(UIKit.lbl("Combat log", 14, UIKit.GOLD))
+	# The log folds away too, leaving the whole column to the selected creature.
+	var logv := UIKit.section(rv, "Combat log", "hud.log", true, "The story of the fight: every roll, hit and spell.")
+	UIKit.expand(logv, true, true)
 	log_rt = UIKit.rich("", false)
 	log_rt.scroll_following = true
+	log_rt.custom_minimum_size = Vector2(0, 80)
 	UIKit.expand(log_rt, true, true)
 	log_rt.add_theme_font_size_override("normal_font_size", 14)
 	log_rt.add_theme_font_size_override("bold_font_size", 14)
-	rv.add_child(log_rt)
+	logv.add_child(log_rt)
 	chat_in = UIKit.line("", "Chat, or /roll 2d6+3")
 	chat_in.text_submitted.connect(func(t): Session.send_chat(t); chat_in.clear())
 	rv.add_child(chat_in)
@@ -363,12 +381,40 @@ func _build_hud() -> void:
 	bh.add_child(ev)
 	# DM toolbox (left), sized to the space between the top and bottom bars.
 	if Session.is_dm():
+		dm_box = PanelContainer.new()
+		dm_box.add_theme_stylebox_override("panel", UIKit.sb(Color("#17131f"), Color(0, 0, 0, 0), 0, 6, 4))
+		dm_box.position = Vector2(8, 100)
+		dm_box.custom_minimum_size = Vector2(DM_W, 0)
+		dm_box.size = Vector2(DM_W, 470)
+		ui.add_child(dm_box)
+		var dmv = UIKit.vbox(2)
+		dm_box.add_child(dmv)
+		var dh = UIKit.hbox(4)
+		dh.add_child(UIKit.expand(UIKit.lbl("DM tools", 14, UIKit.GOLD)))
+		var fold_btn = UIKit.btn("▸▸", func(): UIKit.fold_all(dm_tabs.get_current_tab_control(), false), "Fold every section on this tab, to see what's there at a glance")
+		fold_btn.custom_minimum_size = Vector2(34, 0)
+		dh.add_child(fold_btn)
+		var unfold_btn = UIKit.btn("▾▾", func(): UIKit.fold_all(dm_tabs.get_current_tab_control(), true), "Open every section on this tab")
+		unfold_btn.custom_minimum_size = Vector2(34, 0)
+		dh.add_child(unfold_btn)
+		var dhide = UIKit.btn("«", func(): _set_panel("dm", false), "Hide the DM tools to see more of the map (F1). The » tab on the left edge brings them back.")
+		dhide.custom_minimum_size = Vector2(30, 0)
+		dh.add_child(dhide)
+		dmv.add_child(dh)
 		dm_tabs = TabContainer.new()
-		dm_tabs.position = Vector2(8, 100)
-		dm_tabs.custom_minimum_size = Vector2(DM_W, 0)
-		dm_tabs.size = Vector2(DM_W, 470)
-		ui.add_child(dm_tabs)
+		UIKit.expand(dm_tabs, true, true)
+		# Narrower tabs and padding than the theme's, so all six titles fit across the column.
+		dm_tabs.add_theme_font_size_override("font_size", 13)
+		dm_tabs.add_theme_constant_override("side_margin", 0)
+		dm_tabs.add_theme_stylebox_override("tab_selected", UIKit.sb(Color("#3a3050"), UIKit.GOLD, 1, 4, 5))
+		dm_tabs.add_theme_stylebox_override("tab_unselected", UIKit.sb(UIKit.PANEL_2, Color(0, 0, 0, 0), 0, 4, 5))
+		dm_tabs.add_theme_stylebox_override("tab_hovered", UIKit.sb(Color("#332a46"), UIKit.GOLD_SOFT, 1, 4, 5))
+		dm_tabs.add_theme_stylebox_override("panel", UIKit.sb(UIKit.PANEL, UIKit.GOLD_SOFT, 1, 6, 6))
+		dmv.add_child(dm_tabs)
 		_build_dm()
+	# Tabs on the screen edges that bring back a hidden side panel.
+	dm_stub = _edge_tab("»", "Show the DM tools (F1)", func(): _set_panel("dm", true))
+	side_stub = _edge_tab("«", "Show the details and combat log panel (F2)", func(): _set_panel("side", true))
 	top.resized.connect(_layout_hud)
 	bottom.resized.connect(_layout_hud)
 	get_viewport().size_changed.connect(_layout_hud)
@@ -434,6 +480,124 @@ func _build_hud() -> void:
 	# Dice rolls, in the bottom-left corner of the map (see DiceTray; each player picks what it shows).
 	dice_tray = DiceTray.new()
 	ui.add_child(dice_tray)
+	dice_tray.visible = bool(_ui_get("dice_tray", true))
+	dm_shown = bool(_ui_get("dm_panel", true))
+	side_shown = bool(_ui_get("side_panel", true))
+	_apply_panels()
+
+## A narrow tab on the left or right edge of the screen that brings a hidden panel back.
+func _edge_tab(text: String, tip_text: String, cb: Callable) -> Button:
+	var b = UIKit.btn(text, cb, tip_text)
+	b.custom_minimum_size = Vector2(EDGE_W, 72)
+	b.size = b.custom_minimum_size
+	b.add_theme_font_size_override("font_size", 18)
+	b.visible = false
+	ui.add_child(b)
+	return b
+
+## Where the map's open area starts and ends across the screen, past whichever side panels are showing.
+func _left_edge() -> float:
+	return (maxf(DM_W, dm_box.size.x) + 16.0) if dm_box != null and dm_shown else (EDGE_W + 8.0 if dm_box != null else 8.0)
+
+func _right_edge() -> float:
+	var vp := ui.get_viewport_rect().size
+	return vp.x - (RIGHT_W + 6.0 if side_shown else EDGE_W + 6.0)
+
+## The View menu in the top bar: which panels show, the log, beginner tips, and folding every section.
+func _build_view_menu() -> MenuButton:
+	view_menu = MenuButton.new()
+	view_menu.text = "☰ View"
+	view_menu.flat = false
+	view_menu.tooltip_text = "Show or hide panels, fold sections away, beginner tips"
+	var pm: PopupMenu = view_menu.get_popup()
+	if Session.is_dm():
+		pm.add_check_item("DM tools (left)   F1", 0)
+	pm.add_check_item("Details panel (right)   F2", 1)
+	pm.add_check_item("Combat log", 2)
+	pm.add_check_item("Dice tray", 3)
+	pm.add_check_item("Beginner tips", 4)
+	pm.add_separator()
+	pm.add_item("Map only: hide both panels   F3", 5)
+	pm.add_item("Show every panel", 6)
+	pm.add_separator()
+	pm.add_item("Open every section", 7)
+	pm.add_item("Fold every section", 8)
+	pm.about_to_popup.connect(func():
+		var marks := {0: dm_shown, 1: side_shown, 2: UIKit.section_open("hud.log"), 3: dice_tray != null and dice_tray.visible, 4: _tips_on()}
+		for id in marks:
+			var i := pm.get_item_index(id)
+			if i >= 0:
+				pm.set_item_checked(i, marks[id]))
+	pm.id_pressed.connect(_on_view_menu)
+	return view_menu
+
+func _on_view_menu(id: int) -> void:
+	match id:
+		0: _set_panel("dm", not dm_shown)
+		1: _set_panel("side", not side_shown)
+		2: _set_log(not UIKit.section_open("hud.log"))
+		3:
+			if dice_tray != null:
+				dice_tray.visible = not dice_tray.visible
+				_ui_set("dice_tray", dice_tray.visible)
+		4: _set_tips(not _tips_on())
+		5: _map_only(true)
+		6: _map_only(false)
+		7, 8:
+			UIKit.fold_all(ui, id == 7)
+			_inspect_key = "~"
+			_refresh_ui()
+
+## Opens or folds the combat log under the details panel.
+func _set_log(on: bool) -> void:
+	for n in right_panel.find_children("*", "Button", true, false):
+		if n.has_meta("section_key") and str(n.get_meta("section_key")) == "hud.log":
+			var body: Control = n.get_meta("section_body")
+			if body.visible != on:
+				n.emit_signal("pressed")
+			return
+
+## Shows or hides a side panel ("dm" for the DM tools, "side" for the details/log column). Remembered per player.
+func _set_panel(which: String, on: bool) -> void:
+	if which == "dm":
+		dm_shown = on
+	else:
+		side_shown = on
+	_ui_set(which + "_panel", on)
+	Sfx.play("click", 0.0)
+	_apply_panels()
+
+## Both side panels at once: F3 hides both for a clear look at the map, and brings them back.
+func _map_only(on: bool) -> void:
+	dm_shown = not on
+	side_shown = not on
+	_ui_set("dm_panel", dm_shown)
+	_ui_set("side_panel", side_shown)
+	_apply_panels()
+
+func _apply_panels() -> void:
+	if dm_box != null:
+		dm_box.visible = dm_shown
+	if dm_stub != null:
+		dm_stub.visible = dm_box != null and not dm_shown
+	right_panel.visible = side_shown
+	if side_stub != null:
+		side_stub.visible = not side_shown
+	bottom_bar.offset_right = -(RIGHT_W + 6) if side_shown else -(EDGE_W + 6)
+	_layout_hud()
+
+## A per-player HUD setting in user://settings.cfg [ui].
+func _ui_get(key: String, default):
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS) != OK:
+		return default
+	return cfg.get_value("ui", key, default)
+
+func _ui_set(key: String, value) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	cfg.set_value("ui", key, value)
+	cfg.save(SETTINGS)
 
 ## Fit the side panels into the space the top and bottom bars leave, whatever their real heights.
 func _layout_hud() -> void:
@@ -443,10 +607,15 @@ func _layout_hud() -> void:
 	var top_h := top_bar.size.y
 	var bottom_top := vp.y - bottom_bar.size.y
 	right_panel.offset_top = top_h + 6
-	if dm_tabs != null:
-		dm_tabs.position = Vector2(8, top_h + 6)
-		dm_tabs.size = Vector2(DM_W, maxf(200.0, bottom_top - top_h - 12))
-	var left := (DM_W + 16.0) if dm_tabs != null else 8.0
+	if dm_box != null:
+		dm_box.position = Vector2(8, top_h + 6)
+		dm_box.size = Vector2(DM_W, maxf(200.0, bottom_top - top_h - 12))
+	var mid_y := top_h + (bottom_top - top_h) * 0.5 - 36.0
+	if dm_stub != null:
+		dm_stub.position = Vector2(2, mid_y)
+	if side_stub != null:
+		side_stub.position = Vector2(vp.x - maxf(EDGE_W, side_stub.size.x) - 2, mid_y)
+	var left := _left_edge()
 	dice_tray.position = Vector2(left, top_h + 6)
 	dice_tray.size = Vector2(DiceTray.CARD_W + 8.0, maxf(100.0, bottom_top - top_h - 12))
 	# The "Your turn" banner sits below where the action prompt goes.
@@ -458,9 +627,8 @@ func _layout_hud() -> void:
 func _place_prompt() -> void:
 	if prompt_box == null or top_bar == null:
 		return
-	var vp := ui.get_viewport_rect().size
-	var left := (DM_W + 16.0) if dm_tabs != null else 8.0
-	var right := vp.x - RIGHT_W - 6.0
+	var left := _left_edge()
+	var right := _right_edge()
 	var avail := right - left - 24.0
 	mode_lbl.autowrap_mode = TextServer.AUTOWRAP_OFF
 	mode_lbl.custom_minimum_size.x = 0
@@ -482,8 +650,8 @@ func _place_stage() -> void:
 		return
 	stage_lbl.text = "✏ Backstage: %s  ·  the players can't see this" % str(Session.vstate.get("name", ""))
 	var vp := ui.get_viewport_rect().size
-	var left := (DM_W + 16.0) if dm_tabs != null else 8.0
-	var right := vp.x - RIGHT_W - 6.0
+	var left := _left_edge()
+	var right := _right_edge()
 	stage_bar.reset_size()
 	stage_bar.position = Vector2(left + maxf(0.0, (right - left - stage_bar.size.x) * 0.5), vp.y - bottom_bar.size.y - stage_bar.size.y - 10.0)
 
@@ -499,11 +667,15 @@ func _on_backstage(e: Dictionary) -> void:
 
 ## Make every label and check box under `node` wrap within its column instead of widening it.
 ## Only text stacked in a column (or set to expand) wraps: a short label beside buttons in a row keeps its width.
+## Drop-downs that don't size to their longest item shorten the chosen one with … (the list shows it whole).
 func _wrap_texts(node: Node) -> void:
 	for ch in node.get_children():
 		if (ch is Label or ch is CheckBox) and (node is VBoxContainer or ch.size_flags_horizontal & Control.SIZE_EXPAND):
 			if ch.autowrap_mode == TextServer.AUTOWRAP_OFF:
 				ch.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		elif ch is OptionButton and not ch.fit_to_longest_item and ch.text_overrun_behavior == TextServer.OVERRUN_NO_TRIMMING:
+			ch.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			ch.custom_minimum_size.x = maxf(ch.custom_minimum_size.x, 80.0)
 		_wrap_texts(ch)
 
 # ---------------------------------------------------------------- DM toolbox
@@ -514,16 +686,23 @@ func _build_dm() -> void:
 	var csc = UIKit.scroll(UIKit.margin(cv, 6))
 	csc.name = "Combat"
 	dm_tabs.add_child(csc)
-	cv.add_child(UIKit.btn("⚔ Start Combat (roll initiative)", func(): Session.request({"type": "dm_start_combat"})))
-	cv.add_child(UIKit.btn("End Combat", func(): Session.request({"type": "dm_end_combat"})))
-	cv.add_child(UIKit.btn("Force next turn", func(): Session.request({"type": "dm_next_turn"})))
-	cv.add_child(UIKit.btn("Run AI for current turn", func(): Session.request({"type": "ai_turn"})))
-	cv.add_child(UIKit.check("Monsters play automatically", Session.auto_monsters, func(p): Session.request({"type": "dm_auto_monsters", "on": p})))
-	cv.add_child(UIKit.check("Free-move tokens (ignore movement)", false, func(p): free_move = p))
-	cv.add_child(HSeparator.new())
+	var turns := UIKit.section(cv, "Fight", "dm.combat.fight", true)
+	var cr1 = UIKit.hbox(4)
+	cr1.add_child(UIKit.expand(UIKit.btn("⚔ Start Combat", func(): Session.request({"type": "dm_start_combat"}), "Roll initiative for everyone on the map and start the fight")))
+	cr1.add_child(UIKit.expand(UIKit.btn("End Combat", func(): Session.request({"type": "dm_end_combat"}))))
+	turns.add_child(cr1)
+	var cr2 = UIKit.hbox(4)
+	cr2.add_child(UIKit.expand(UIKit.btn("Force next turn", func(): Session.request({"type": "dm_next_turn"}), "End the current turn, whoever's it is")))
+	cr2.add_child(UIKit.expand(UIKit.btn("Run AI turn", func(): Session.request({"type": "ai_turn"}), "Let the AI play the current turn")))
+	turns.add_child(cr2)
+	turns.add_child(UIKit.check("Monsters play automatically", Session.auto_monsters, func(p): Session.request({"type": "dm_auto_monsters", "on": p})))
+	turns.add_child(UIKit.check("Free-move tokens (ignore movement)", false, func(p): free_move = p))
+	turns.add_child(UIKit.btn("Remove defeated monsters", func(): Session.request({"type": "dm_clear_dead"})))
+	var ctab: VBoxContainer = cv
+	cv = UIKit.section(ctab, "Rests", "dm.combat.rests", true)
 	var rr = UIKit.hbox(4)
-	rr.add_child(UIKit.expand(UIKit.btn("Short Rest (everyone)", func(): Session.request({"type": "dm_short_rest", "window": dm_restcast}))))
-	rr.add_child(UIKit.expand(UIKit.btn("Long Rest (everyone)", func(): Session.request({"type": "dm_long_rest", "window": dm_restcast}))))
+	rr.add_child(UIKit.expand(UIKit.btn("Short Rest", func(): Session.request({"type": "dm_short_rest", "window": dm_restcast}), "Everyone takes a short rest (1 hour)")))
+	rr.add_child(UIKit.expand(UIKit.btn("Long Rest", func(): Session.request({"type": "dm_long_rest", "window": dm_restcast}), "Everyone takes a long rest (8 hours)")))
 	cv.add_child(rr)
 	var rc = UIKit.check("Pause before the rest ends (restcasting)", dm_restcast, func(p): dm_restcast = p)
 	rc.tooltip_text = "The hours pass, then the rest waits for you to finish it: casters can cast spells first and get the slots back when it ends, and spells cast then last from that moment (Aid, Mage Armor...). PHB p.186: less than an hour of casting in all. Untick to rest in one click."
@@ -538,8 +717,7 @@ func _build_dm() -> void:
 	rf.add_child(UIKit.expand(rint))
 	rest_btns = [rfin, rint]
 	cv.add_child(rf)
-	cv.add_child(UIKit.btn("Remove defeated monsters", func(): Session.request({"type": "dm_clear_dead"})))
-	cv.add_child(HSeparator.new())
+	cv = UIKit.section(ctab, "Select & ambush", "dm.combat.select", true)
 	var selr = UIKit.hbox(4)
 	selr.add_child(UIKit.expand(UIKit.btn("Select enemies", func(): _select_team("enemy"), "Select every living enemy on the map (then damage, roll saves or add conditions to all of them)")))
 	selr.add_child(UIKit.expand(UIKit.btn("Select party", func(): _select_team("party"), "Select every living party member")))
@@ -547,11 +725,8 @@ func _build_dm() -> void:
 	hidden_lbl = UIKit.lbl("", 13, UIKit.MUTED)
 	cv.add_child(hidden_lbl)
 	cv.add_child(UIKit.btn("Reveal all hidden monsters", func(): Session.request({"type": "dm_reveal_all"}), "Spring the ambush: every hidden monster appears (and rolls initiative if a fight is on)"))
-	cv.add_child(HSeparator.new())
-	cv.add_child(UIKit.lbl("Click a token to inspect it: damage, heal, conditions, saves and checks. Ctrl+click selects several. Shift+click moves a token freely. Keys: Delete removes, H hides/reveals, Esc clears.", 13, UIKit.MUTED))
-	for l in cv.get_children():
-		if l is Label:
-			l.autowrap_mode = TextServer.AUTOWRAP_WORD
+	cv = UIKit.section(ctab, "Mouse & keys", "dm.combat.keys", false)
+	cv.add_child(UIKit.lbl("Click a token to inspect it: damage, heal, conditions, saves and checks. Ctrl+click selects several. Shift+click moves a token freely. Keys: Delete removes, H hides/reveals, Esc clears. F1 hides these DM tools, F2 the details panel, F3 both.", 13, UIKit.MUTED))
 	# Monsters tab.
 	var mv = UIKit.vbox(6)
 	mv.name = "Monsters"
@@ -595,8 +770,8 @@ func _build_dm() -> void:
 	var gen_btn = UIKit.btn("🗺 Generate encounter map…", _open_map_generator, "Build a map from terrain, environment and party settings, with recommended monsters. Select characters first (Ctrl+click) to build for just them.")
 	gen_btn.add_theme_color_override("font_color", UIKit.GOLD)
 	mpv.add_child(gen_btn)
-	mpv.add_child(HSeparator.new())
-	mpv.add_child(UIKit.lbl("Paint terrain (drag on the map):", 13, UIKit.MUTED))
+	var mtab: VBoxContainer = mpv
+	mpv = UIKit.section(mtab, "Paint terrain", "dm.map.paint", true, "Drag on the map to paint")
 	var grid = GridContainer.new()
 	grid.columns = 2
 	for p in [[EngineBase.FLOOR, "Floor"], [EngineBase.WALL, "Wall"], [EngineBase.DIFFICULT, "Difficult"], [EngineBase.WATER, "Water"], [EngineBase.PIT, "Pit / chasm"], [-1, "Start points"]]:
@@ -612,6 +787,8 @@ func _build_dm() -> void:
 	bh.add_child(UIKit.lbl("Brush", 13, UIKit.MUTED))
 	bh.add_child(UIKit.option([[1, "1×1"], [2, "2×2"], [3, "3×3"]], 1, func(v): brush = v))
 	mpv.add_child(bh)
+	mpv.add_child(UIKit.btn("Clear terrain", func(): Session.request({"type": "dm_clear_map"})))
+	mpv = UIKit.section(mtab, "Size, look & background", "dm.map.setup", false)
 	mpv.add_child(UIKit.option(MapViewScript.THEME_CHOICES, Session.vstate.get("theme", "stone"), func(id): Session.request({"type": "dm_theme", "theme": id})))
 	var rs = UIKit.hbox()
 	var ws = UIKit.spin(8, 80, Session.vstate.w)
@@ -626,10 +803,11 @@ func _build_dm() -> void:
 	bgr.add_child(UIKit.expand(UIKit.btn("Remove", func(): Session.request({"type": "dm_background", "key": ""}))))
 	mpv.add_child(bgr)
 	mpv.add_child(UIKit.check("Fit grid height to the image", bg_fit, func(p): bg_fit = p))
-	mpv.add_child(UIKit.btn("Clear terrain", func(): Session.request({"type": "dm_clear_map"})))
+	stream_chk = UIKit.check("Endless map: new ground as the party nears an edge", MapStream.enabled(Session.vstate), func(p): Session.request({"type": "dm_stream", "on": p}))
+	stream_chk.tooltip_text = "Only for maps generated with \"Endless\" (forest and other outdoor terrain, caves, town streets)."
+	mpv.add_child(stream_chk)
 	# Interactable objects: click to place, click an object to remove it.
-	mpv.add_child(HSeparator.new())
-	mpv.add_child(UIKit.lbl("Objects (break, lift, open)", 14, UIKit.GOLD))
+	mpv = UIKit.section(mtab, "Objects", "dm.map.objects", false, "Chests, barrels, doors...: things to break, lift or open")
 	var obj_items: Array = []
 	for k in MapObjects.PLACEABLE:
 		var kd: Dictionary = MapObjects.KINDS[k]
@@ -644,32 +822,23 @@ func _build_dm() -> void:
 	orow.add_child(UIKit.expand(UIKit.btn("Place / remove", func(): _set_mode("place_object"), "Click the map to put the chosen object down; click an object to take it away. Chests get loot for the party's level.")))
 	orow.add_child(UIKit.check("Locked", place_obj_locked, func(p): place_obj_locked = p))
 	mpv.add_child(orow)
-	stream_chk = UIKit.check("Endless map: new ground as the party nears an edge", MapStream.enabled(Session.vstate), func(p): Session.request({"type": "dm_stream", "on": p}))
-	stream_chk.tooltip_text = "Only for maps generated with \"Endless\" (forest and other outdoor terrain, caves, town streets)."
-	mpv.add_child(stream_chk)
 	# Place names (taverns, shops, the town...) on the map, renamable.
-	mpv.add_child(HSeparator.new())
-	var lh2 = UIKit.hbox()
-	lh2.add_child(UIKit.lbl("Place names", 14, UIKit.GOLD))
-	lh2.add_child(UIKit.expand(Control.new()))
-	lh2.add_child(UIKit.check("Show", map_view.show_labels, func(p):
+	mpv = UIKit.section(mtab, "Place names", "dm.map.labels", false)
+	mpv.get_meta("header").add_child(UIKit.check("Show", map_view.show_labels, func(p):
 		map_view.show_labels = p
 		map_view.queue_redraw()))
-	mpv.add_child(lh2)
 	labels_box = UIKit.vbox(4)
 	mpv.add_child(labels_box)
 	_fill_labels()
 	# Light: the ambient light the rules use (darkness hides creatures, dim light hampers Perception).
-	mpv.add_child(HSeparator.new())
-	mpv.add_child(UIKit.lbl("Lighting", 14, UIKit.GOLD))
+	mpv = UIKit.section(mtab, "Lighting", "dm.map.light", true)
 	light_opt = UIKit.option([["bright", "Bright light"], ["daylight", "Daylight (direct sunlight)"], ["dim", "Dim light (twilight, moonlight)"], ["dark", "Darkness (unlit dungeon, night)"]],
 		Lighting.ambient_name(Session.vstate), func(id): Session.request({"type": "dm_light", "light": id}))
 	light_opt.fit_to_longest_item = false
 	light_opt.tooltip_text = "The light the rules use.\nDarkness: creatures without darkvision can't see anything outside torchlight and other light; attacks against what you can't see have disadvantage, and unseen attackers have advantage.\nDim: lightly obscured (-5 passive Perception for hiding).\nDaylight: like bright, and Sunlight Sensitivity applies.\nTorches, lanterns and light spells light the area around them."
 	mpv.add_child(light_opt)
 	# Fog of war.
-	mpv.add_child(HSeparator.new())
-	mpv.add_child(UIKit.lbl("Fog of war", 14, UIKit.GOLD))
+	mpv = UIKit.section(mtab, "Fog of war", "dm.map.fog", true)
 	var fs: Dictionary = Fog.settings(Session.vstate)
 	fog_mode_opt = UIKit.option([["off", "Off: players see everything"], ["soft", "Soft: terrain visible, creatures hidden"], ["hard", "Hard: unexplored ground hidden"]], fs.mode,
 		func(id): Session.request({"type": "dm_fog", "mode": id}))
@@ -704,7 +873,7 @@ For real darkness that the combat rules use, set Lighting to Darkness: then crea
 	fa.add_child(UIKit.expand(UIKit.btn("Reveal map", func(): Session.request({"type": "dm_fog_reveal"}), "Reveal the whole map's terrain to the players")))
 	fa.add_child(UIKit.expand(UIKit.btn("Re-fog map", func(): Session.request({"type": "dm_fog_reset"}), "The party forgets everything it has explored (they still see what's in sight now)")))
 	mpv.add_child(fa)
-	mpv.add_child(HSeparator.new())
+	mpv = UIKit.section(mtab, "Save & load maps", "dm.map.save", true)
 	var mname = UIKit.line(str(Session.vstate.get("name", "map")), "Map name")
 	map_name_edit = mname
 	mpv.add_child(mname)
@@ -820,7 +989,9 @@ func _open_map_generator() -> void:
 	gen.scene_added.connect(func(_nm):
 		for t in dm_tabs.get_tab_count():
 			if dm_tabs.get_tab_title(t) == "Scenes":
-				dm_tabs.current_tab = t)
+				dm_tabs.current_tab = t
+		if not dm_shown:
+			_set_panel("dm", true))
 	ui.add_child(gen)
 
 func _editor_template(mid: String) -> Dictionary:
@@ -880,10 +1051,10 @@ func _refresh_dm() -> void:
 	var fo = get_viewport().gui_get_focus_owner()
 	if fo != null and party_box.is_ancestor_of(fo) and (fo is SpinBox or fo is LineEdit):
 		return  # don't rebuild under the DM's fingers
-	var pv: VBoxContainer = party_box
-	UIKit.clear(pv)
+	var ptab: VBoxContainer = party_box
+	UIKit.clear(ptab)
 	# Advancement: XP or milestones, chosen by the DM.
-	pv.add_child(UIKit.lbl("Advancement", 14, UIKit.GOLD))
+	var pv := UIKit.section(ptab, "Advancement", "dm.party.adv", true)
 	var adv: String = Session.advancement()
 	var ao = UIKit.option([["milestone", "Milestones (you grant levels)"], ["xp", "Experience points"]], adv, func(id): Session.request({"type": "dm_advancement", "mode": id}))
 	ao.fit_to_longest_item = false
@@ -909,6 +1080,7 @@ func _refresh_dm() -> void:
 	pv.add_child(UIKit.btn("⬆ Grant a level to %s" % who, func(): Session.request(_pc_req({"type": "dm_grant_level"})),
 		"Lets each character take one more level. Players then level up from their character sheet (outside combat)."))
 	# Downtime (PHB p.187): days between adventures the characters spend crafting.
+	pv = UIKit.section(ptab, "Downtime & crafting", "dm.party.downtime", false)
 	var dr = UIKit.hbox(4)
 	var ds = UIKit.spin(-365, 365, dm_downtime_days, func(v): dm_downtime_days = int(v))
 	ds.update_on_text_changed = true
@@ -922,8 +1094,7 @@ func _refresh_dm() -> void:
 	fc.tooltip_text = "The Fabricate spell (PHB p.239) turns raw materials into finished items. Off: a caster pays half the item's price for the materials, like crafting. On: the party has the materials to hand (a forest, an ore seam), so it costs nothing."
 	pv.add_child(fc)
 	# Party roster with levels and sheets.
-	pv.add_child(HSeparator.new())
-	pv.add_child(UIKit.lbl("Party", 14, UIKit.GOLD))
+	pv = UIKit.section(ptab, "Party", "dm.party.roster", true)
 	for c in Session.state.combatants.values():
 		if c.kind != "pc" or not Session.sheets.has(c.id):
 			continue
@@ -942,12 +1113,10 @@ func _refresh_dm() -> void:
 		var cid: String = c.id
 		row.add_child(UIKit.btn("Sheet", func(): _open_sheet(cid), "Open %s's character sheet" % c.name))
 		pv.add_child(row)
-	pv.add_child(HSeparator.new())
-	pv.add_child(UIKit.lbl("Connected players", 14, UIKit.GOLD))
+	pv = UIKit.section(ptab, "Connected players", "dm.party.players", true)
 	for pid in Session.players:
 		pv.add_child(UIKit.lbl("• %s%s" % [Session.players[pid].name, "" if int(pid) == 1 else "  (peer %s)" % str(pid)], 14))
-	pv.add_child(HSeparator.new())
-	pv.add_child(UIKit.lbl("Add a character you control:", 13, UIKit.MUTED))
+	pv = UIKit.section(ptab, "Add a character you control", "dm.party.add", false)
 	var chars = CharacterStore.list_characters() + CharacterStore.premades()
 	var items: Array = []
 	for i in chars.size():
@@ -956,7 +1125,7 @@ func _refresh_dm() -> void:
 	if not items.is_empty():
 		pv.add_child(UIKit.option(items, 0, func(id): sel[0] = id))
 		pv.add_child(UIKit.btn("Add to map", func(): Session.request({"type": "dm_place_character", "ch": chars[sel[0]]})))
-	_wrap_texts(pv)
+	_wrap_texts(ptab)
 
 ## A DM request aimed at the selected PCs (none selected: the server uses the whole party).
 func _pc_req(req: Dictionary) -> Dictionary:
@@ -2261,16 +2430,16 @@ func _refresh_inspect() -> void:
 			for t in c.get("traits", []):
 				txt += "[i]%s.[/i] %s\n" % [t.name, t.get("desc", "")]
 			var r = UIKit.rich("[font_size=12]" + txt + "[/font_size]")
-			inspect_box.add_child(r)
+			UIKit.section(inspect_box, "Attacks & traits", "inspect.statblock", true).add_child(r)
 		if _can_control(c) and not _is_hidden(c.id):
 			inspect_box.add_child(UIKit.check("AI plays this creature's turns", c.get("ai", false), func(p): Session.request({"type": "set_ai", "cid": c.id, "on": p})))
 	# Rolls: anyone can roll checks and saves for creatures they control; the DM can add a DC and damage.
 	var rollable: bool = dm or (_can_control(c) and sel.size() == 1)
 	if rollable and not sel.any(func(id): return _is_hidden(id)):
-		_build_roll_box(dm)
+		_build_roll_box(dm, UIKit.section(inspect_box, "Roll a check or save", "inspect.roll", true))
 	if not dm:
 		return
-	inspect_box.add_child(HSeparator.new())
+	var box := UIKit.section(inspect_box, "DM: hit points & conditions", "inspect.dm", true)
 	# Hit points.
 	var h = UIKit.hbox(4)
 	var amt = UIKit.spin(0, 999, dm_amount, func(v): dm_amount = int(v))
@@ -2285,13 +2454,13 @@ func _refresh_inspect() -> void:
 	dto.tooltip_text = "Damage type (resistance, immunity and vulnerability apply). Untyped ignores them."
 	UIKit.expand(dto)
 	h.add_child(dto)
-	inspect_box.add_child(h)
+	box.add_child(h)
 	var h1 = UIKit.hbox(4)
 	h1.add_child(UIKit.expand(UIKit.btn("Damage", func(): Session.request(_sel_req({"type": "dm_hp", "amount": -dm_amount, "dtype": dm_dtype})), "Deal this much damage to the selected creatures")))
 	h1.add_child(UIKit.expand(UIKit.btn("Half", func(): Session.request(_sel_req({"type": "dm_hp", "amount": -(dm_amount / 2), "dtype": dm_dtype})), "Deal half (rounded down), e.g. a successful save")))
 	h1.add_child(UIKit.expand(UIKit.btn("Heal", func(): Session.request(_sel_req({"type": "dm_hp", "amount": dm_amount})), "Heal. Also restores a slain monster.")))
 	h1.add_child(UIKit.expand(UIKit.btn("Set HP", func(): Session.request(_sel_req({"type": "dm_set_hp", "hp": dm_amount})), "Set current HP to this number (above 0 brings the dead back)")))
-	inspect_box.add_child(h1)
+	box.add_child(h1)
 	# Conditions.
 	var h2 = UIKit.hbox(4)
 	var conds: Array = [["", "Toggle condition…"]]
@@ -2309,14 +2478,15 @@ func _refresh_inspect() -> void:
 	rs.tooltip_text = "Rounds the condition lasts (0 = until removed). It ends at the end of the creature's own turn."
 	rs.prefix = "rd"
 	h2.add_child(rs)
-	inspect_box.add_child(h2)
+	box.add_child(h2)
 	var h3 = UIKit.hbox(4)
 	h3.add_child(UIKit.lbl("Exhaustion %d" % eng.exhaustion(c), 13, UIKit.MUTED))
 	h3.add_child(UIKit.btn("＋", func(): Session.request(_sel_req({"type": "dm_exhaustion", "delta": 1})), "Add a level of exhaustion"))
 	h3.add_child(UIKit.btn("－", func(): Session.request(_sel_req({"type": "dm_exhaustion", "delta": -1})), "Remove a level of exhaustion"))
-	inspect_box.add_child(h3)
-	# Single-creature tools: initiative, name, owner.
+	box.add_child(h3)
+	# Single-creature tools: initiative, name, owner (folded away by default: rarely needed mid-fight).
 	if sel.size() == 1 and not _is_hidden(c.id):
+		var more := UIKit.section(inspect_box, "DM: initiative, name & player", "inspect.dm_more", false)
 		if Session.vstate.in_combat and c.id in Session.vstate.order:
 			var hi = UIKit.hbox(4)
 			hi.add_child(UIKit.lbl("Initiative", 13, UIKit.MUTED))
@@ -2324,7 +2494,7 @@ func _refresh_inspect() -> void:
 			isp.update_on_text_changed = true
 			hi.add_child(isp)
 			hi.add_child(UIKit.btn("Set", func(): Session.request({"type": "dm_init", "cid": c.id, "init": int(isp.value)}), "Use a rolled initiative (for players rolling their own dice)"))
-			inspect_box.add_child(hi)
+			more.add_child(hi)
 		var hn = UIKit.hbox(4)
 		var ne = UIKit.line(str(c.name), "Name")
 		UIKit.expand(ne)
@@ -2332,12 +2502,12 @@ func _refresh_inspect() -> void:
 		var do_rename = func(_t = ""): Session.request({"type": "dm_rename", "cid": c.id, "name": ne.text})
 		ne.text_submitted.connect(do_rename)
 		hn.add_child(UIKit.btn("Rename", do_rename))
-		inspect_box.add_child(hn)
+		more.add_child(hn)
 		if c.kind == "pc" and Session.players.size() > 1:
 			var owners: Array = []
 			for pid in Session.players:
 				owners.append([int(pid), "Played by " + str(Session.players[pid].name)])
-			inspect_box.add_child(UIKit.option(owners, int(c.owner), func(id): Session.request({"type": "dm_owner", "cid": c.id, "owner": id})))
+			more.add_child(UIKit.option(owners, int(c.owner), func(id): Session.request({"type": "dm_owner", "cid": c.id, "owner": id})))
 	var h4 = UIKit.hbox(4)
 	var any_pc: bool = sel.any(func(id): return _find(id).kind == "pc")
 	if not any_pc:
@@ -2347,7 +2517,7 @@ func _refresh_inspect() -> void:
 	if not sel.any(func(id): return _is_hidden(id)):
 		h4.add_child(UIKit.expand(UIKit.btn("Switch side", func(): Session.request(_sel_req({"type": "dm_team"})))))
 	h4.add_child(UIKit.expand(UIKit.btn("Remove", func(): _remove_selected(), "Remove from the map (Delete)")))
-	inspect_box.add_child(h4)
+	box.add_child(h4)
 
 ## A short "how to play a turn" card for newer players, with every shortcut. Hidden with tips off.
 func _add_guide(dm: bool) -> void:
@@ -2402,8 +2572,7 @@ func _selection_key() -> String:
 	return ",".join(_selection())
 
 ## Check / save roller under the inspect panel.
-func _build_roll_box(dm: bool) -> void:
-	inspect_box.add_child(HSeparator.new())
+func _build_roll_box(dm: bool, into: VBoxContainer) -> void:
 	var items: Array = []
 	for a in Data.ABILITIES:
 		items.append(["save:" + a, "%s save" % Data.ABILITY_NAMES[a]])
@@ -2429,7 +2598,7 @@ func _build_roll_box(dm: bool) -> void:
 		dcs.tooltip_text = "Difficulty class (0 = just roll and report totals)"
 		r1.add_child(dcs)
 	r1.add_child(UIKit.btn("Roll", func(): _do_roll(), "Roll for the selected creature(s)"))
-	inspect_box.add_child(r1)
+	into.add_child(r1)
 	if dm:
 		var r2 = UIKit.hbox(4)
 		var de = UIKit.line(roll_damage, "Damage on fail, e.g. 4d10")
@@ -2438,7 +2607,7 @@ func _build_roll_box(dm: bool) -> void:
 		UIKit.expand(de)
 		r2.add_child(de)
 		r2.add_child(UIKit.check("half", roll_half, func(p): roll_half = p))
-		inspect_box.add_child(r2)
+		into.add_child(r2)
 
 func _do_roll() -> void:
 	var parts: PackedStringArray = roll_pick.split(":")
@@ -3032,6 +3201,13 @@ func _unhandled_input(event: InputEvent) -> void:
 					selected_cid = ""
 					selected_ids = []
 					_refresh_ui()
+			KEY_F1:
+				if dm_box != null:
+					_set_panel("dm", not dm_shown)
+			KEY_F2:
+				_set_panel("side", not side_shown)
+			KEY_F3:
+				_map_only(side_shown or (dm_box != null and dm_shown))
 			KEY_E:
 				if not end_btn.disabled:
 					Session.request({"type": "end_turn"})
@@ -3449,8 +3625,8 @@ func _refresh_gear_windows() -> void:
 		loot_status.text = ("Open: %s (%d items, %d limited)" % [str(sh.name), sh.get("stock", []).size(), sh.get("qty", {}).size()]) if not sh.is_empty() else "No shop open."
 
 ## The DM's Loot tab: open a shop, choose the encumbrance rule, hand out coins and items.
-func _build_loot(lv: VBoxContainer) -> void:
-	lv.add_child(UIKit.lbl("Shop", 14, UIKit.GOLD))
+func _build_loot(ltab: VBoxContainer) -> void:
+	var lv := UIKit.section(ltab, "Shop", "dm.loot.shop", true, "Open a shop the players can buy from and sell to")
 	var kinds: Array = []
 	for k in Inventory.SHOPS:
 		kinds.append([k, str(Inventory.SHOPS[k].name)])
@@ -3500,7 +3676,7 @@ func _build_loot(lv: VBoxContainer) -> void:
 	loot_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	lv.add_child(loot_status)
 	# The open shop's shelves: add anything (in a limited number, or as many as wanted) or take it off sale.
-	lv.add_child(UIKit.lbl("Shop stock", 13, UIKit.GOLD))
+	lv = UIKit.section(ltab, "Shop stock", "dm.loot.stock", false, "Put particular items on the open shop's shelves, or take them off")
 	stock_picker = ItemPicker.new("magic", false)
 	lv.add_child(stock_picker)
 	var skr = UIKit.hbox(4)
@@ -3514,18 +3690,9 @@ func _build_loot(lv: VBoxContainer) -> void:
 	skr.add_child(UIKit.expand(UIKit.btn("Remove", func():
 		Session.request({"type": "dm_shop_stock", "op": "remove", "id": str(stock_picker.current().id)}), "Take the item off sale.")))
 	lv.add_child(skr)
-	lv.add_child(HSeparator.new())
-	lv.add_child(UIKit.lbl("Encumbrance", 14, UIKit.GOLD))
-	var eo = UIKit.option([["standard", "Standard (only over 15 × STR)"], ["variant", "Variant (5× / 10× STR slow you)"]],
-		str(Session.state.get("encumbrance", "standard")), func(v): Session.request({"type": "dm_encumbrance", "mode": str(v)}))
-	eo.fit_to_longest_item = false
-	eo.tooltip_text = "PHB p.176. Standard: carry up to Strength × 15 lb; more than that and you can only push or drag it at 5 ft. Variant: over 5 × STR, speed -10 ft; over 10 × STR, speed -20 ft and disadvantage on STR, DEX and CON ability checks, attacks and saves."
-	lv.add_child(eo)
-	var ac := UIKit.check("Players attune without a rest", bool(Session.state.get("attune_free", false)), func(on): Session.request({"type": "dm_attune_free", "on": on}))
-	ac.tooltip_text = "DMG p.136-138: attuning to a magic item, or ending an attunement, takes a short rest focused on it, so a player's change waits for the next short or long rest (one item per rest). Tick this to let it happen at once. You can always attune a character yourself from their inventory."
-	lv.add_child(ac)
-	lv.add_child(HSeparator.new())
-	lv.add_child(UIKit.lbl("Give to the selected characters (none selected: the whole party)", 13, UIKit.GOLD))
+	# Give treasure first: it's what the DM reaches for mid-game; the house rules below rarely change.
+	lv = UIKit.section(ltab, "Give treasure", "dm.loot.give", true)
+	lv.add_child(UIKit.lbl("To the selected characters (none selected: the whole party)", 12, UIKit.MUTED))
 	var cr = UIKit.hbox(4)
 	var cs = UIKit.spin(1, 1000000, loot_coins, func(v): loot_coins = int(v))
 	UIKit.expand(cs)
@@ -3538,25 +3705,40 @@ func _build_loot(lv: VBoxContainer) -> void:
 	lv.add_child(cr)
 	lv.add_child(UIKit.btn("⚖ Split coins evenly", func(): Session.request(_pc_req({"type": "dm_split_coins"})),
 		"Pool the coins of the chosen characters (none chosen: the whole party) and share them out evenly, coin by coin. Odd coins go one each around the party."))
-	var to = UIKit.option(Inventory.TREASURE_MODES, str(Session.state.get("treasure", "mindless")), func(v): Session.request({"type": "dm_treasure", "mode": str(v)}))
-	to.fit_to_longest_item = false
-	to.tooltip_text = "Search Body on a slain monster rolls DMG individual treasure for its challenge rating (coins). Choose which monsters carry a purse in your game."
-	lv.add_child(to)
 	loot_picker = ItemPicker.new("magic")
 	lv.add_child(loot_picker)
 	lv.add_child(UIKit.btn("Give item", func():
 		var r: Dictionary = loot_picker.current()
 		r.type = "dm_give"
 		Session.request(_pc_req(r)), "Each chosen character gets the item (a magic weapon or armor is made from the base you pick)."))
+	lv = UIKit.section(ltab, "House rules", "dm.loot.rules", false, "Encumbrance, attunement and which monsters carry treasure")
+	lv.add_child(UIKit.lbl("Encumbrance", 13, UIKit.MUTED))
+	var eo = UIKit.option([["standard", "Standard (only over 15 × STR)"], ["variant", "Variant (5× / 10× STR slow you)"]],
+		str(Session.state.get("encumbrance", "standard")), func(v): Session.request({"type": "dm_encumbrance", "mode": str(v)}))
+	eo.fit_to_longest_item = false
+	eo.tooltip_text = "PHB p.176. Standard: carry up to Strength × 15 lb; more than that and you can only push or drag it at 5 ft. Variant: over 5 × STR, speed -10 ft; over 10 × STR, speed -20 ft and disadvantage on STR, DEX and CON ability checks, attacks and saves."
+	lv.add_child(eo)
+	var ac := UIKit.check("Players attune without a rest", bool(Session.state.get("attune_free", false)), func(on): Session.request({"type": "dm_attune_free", "on": on}))
+	ac.tooltip_text = "DMG p.136-138: attuning to a magic item, or ending an attunement, takes a short rest focused on it, so a player's change waits for the next short or long rest (one item per rest). Tick this to let it happen at once. You can always attune a character yourself from their inventory."
+	lv.add_child(ac)
+	lv.add_child(UIKit.lbl("Treasure on slain monsters", 13, UIKit.MUTED))
+	var to = UIKit.option(Inventory.TREASURE_MODES, str(Session.state.get("treasure", "mindless")), func(v): Session.request({"type": "dm_treasure", "mode": str(v)}))
+	to.fit_to_longest_item = false
+	to.tooltip_text = "Search Body on a slain monster rolls DMG individual treasure for its challenge rating (coins). Choose which monsters carry a purse in your game."
+	lv.add_child(to)
 
 # ================================================================ scenes
 # The DM's Scenes tab (the scene book: Session "scenes") and the 🗺 Places window, where everyone looks at
 # the places they may see (the DM: every scene, monsters and start points included).
 
 func _build_scenes(v: VBoxContainer) -> void:
-	v.add_child(UIKit.lbl("Scenes", 14, UIKit.GOLD))
-	var intro = UIKit.lbl("Prepare several maps for this game and move the party from one to the next. A scene keeps its monsters, chests and explored ground while the party is away. Players see only the scenes you show them. ✏ Edit backstage lets you work on any other scene without the players seeing it.", 12, UIKit.MUTED)
-	v.add_child(intro)
+	var stab: VBoxContainer = v
+	var about := UIKit.section(stab, "How scenes work", "dm.scenes.about", false)
+	var about_txt := UIKit.rich("[color=#a59cb5]Prepare several maps for this game and move the party from one to the next. A scene keeps its monsters, chests and explored ground while the party is away. Players see only the scenes you show them. ✏ Edit backstage lets you work on any other scene without the players seeing it.[/color]")
+	about_txt.add_theme_font_size_override("normal_font_size", 12)
+	about_txt.selection_enabled = false
+	about.add_child(about_txt)
+	v = UIKit.section(stab, "Scene book", "dm.scenes.book", true)
 	scenes_list = ItemList.new()
 	scenes_list.custom_minimum_size = Vector2(0, 150)
 	scenes_list.item_selected.connect(func(i):
@@ -3614,8 +3796,7 @@ func _build_scenes(v: VBoxContainer) -> void:
 	scene_info = UIKit.lbl("", 12, UIKit.MUTED)
 	scene_box.add_child(scene_info)
 	# Adding scenes.
-	v.add_child(HSeparator.new())
-	v.add_child(UIKit.lbl("Add a scene", 14, UIKit.GOLD))
+	v = UIKit.section(stab, "Add a scene", "dm.scenes.add", true)
 	var gb = UIKit.btn("🗺 Generate a map…", _open_map_generator, "Open the map generator and use \"＋ Add as scene\" (light and fog of war are on its Environment tab)")
 	v.add_child(gb)
 	var sr = UIKit.hbox(4)

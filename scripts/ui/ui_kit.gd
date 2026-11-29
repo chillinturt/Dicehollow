@@ -186,6 +186,79 @@ static func scroll(child: Control) -> ScrollContainer:
 	s.add_child(child)
 	return s
 
+## Collapsible sections (see section()): open/closed per key, remembered in user://settings.cfg [sections].
+const SECTIONS_CFG := "user://settings.cfg"
+static var _section_state := {}
+static var _section_loaded := false
+## 1 opens every section whatever was saved (layout tests walk everything); -1 uses the saved state.
+static var sections_override := -1
+
+static func section_open(key: String, default_open := true) -> bool:
+	if sections_override == 1:
+		return true
+	if not _section_loaded:
+		_section_loaded = true
+		var cfg := ConfigFile.new()
+		if cfg.load(SECTIONS_CFG) == OK and cfg.has_section("sections"):
+			for k in cfg.get_section_keys("sections"):
+				_section_state[k] = bool(cfg.get_value("sections", k, true))
+	return bool(_section_state.get(key, default_open))
+
+static func set_section_open(key: String, on: bool) -> void:
+	section_open(key)
+	_section_state[key] = on
+	var cfg := ConfigFile.new()
+	cfg.load(SECTIONS_CFG)
+	cfg.set_value("sections", key, on)
+	cfg.save(SECTIONS_CFG)
+
+## A titled block that folds away: a ▾/▸ header (click to open or close) above a column of controls.
+## Adds both to `parent` and returns the column to fill. `key` remembers the state between games;
+## the header row is the column's "header" meta (add buttons or check boxes to it after the title).
+static func section(parent: Node, title: String, key: String, default_open := true, tip := "") -> VBoxContainer:
+	var head := hbox(4)
+	var b := Button.new()
+	b.flat = true
+	b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	b.add_theme_color_override("font_color", GOLD)
+	b.add_theme_color_override("font_hover_color", INK)
+	b.add_theme_font_size_override("font_size", 14)
+	b.tooltip_text = (tip + "\n" if tip != "" else "") + "Click to show or hide this section"
+	b.set_meta("section_key", key)
+	b.set_meta("section_title", title)
+	expand(b)
+	head.add_child(b)
+	var body := vbox(6)
+	var open := section_open(key, default_open)
+	body.visible = open
+	body.set_meta("header", head)
+	b.set_meta("section_body", body)
+	var paint := func():
+		b.text = ("▾  " if body.visible else "▸  ") + title
+	paint.call()
+	b.pressed.connect(func():
+		body.visible = not body.visible
+		set_section_open(key, body.visible)
+		paint.call())
+	if parent != null:
+		if parent.get_child_count() > 0 and parent is VBoxContainer:
+			parent.add_child(HSeparator.new())
+		parent.add_child(head)
+		parent.add_child(body)
+	return body
+
+## Opens or closes every collapsible section under `root` (without saving), e.g. "expand all".
+static func fold_all(root: Node, open: bool, save := true) -> void:
+	for ch in root.get_children():
+		if ch is Button and ch.has_meta("section_body"):
+			var body: Control = ch.get_meta("section_body")
+			if body.visible != open:
+				body.visible = open
+				ch.text = ("▾  " if open else "▸  ") + str(ch.get_meta("section_title"))
+				if save:
+					set_section_open(str(ch.get_meta("section_key")), open)
+		fold_all(ch, open, save)
+
 static func clear(node: Node) -> void:
 	for ch in node.get_children():
 		node.remove_child(ch)
