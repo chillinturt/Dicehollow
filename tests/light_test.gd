@@ -95,6 +95,9 @@ func _ready() -> void:
 	print("== the light the target carries")
 	torch(gob)
 	check(eng.can_see(guard, gob), "a creature carrying a torch is seen from the dark")
+	# Put it out again: the checks below are about the room's light, not the goblin's own torch.
+	untorch(gob)
+	check(not eng.can_see(guard, gob), "torch out again: the goblin is back in the dark")
 
 	print("== a burning torch on the floor")
 	MapObjects.list(eng.s).append({"id": "o1", "k": "torch", "pos": Vector2i(7, 5), "hp": 1, "max_hp": 1})

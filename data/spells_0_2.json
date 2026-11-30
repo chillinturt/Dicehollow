@@ -807,6 +807,43 @@
   }
  },
  {
+  "id": "vicious_mockery",
+  "name": "Vicious Mockery",
+  "level": 0,
+  "school": "enchantment",
+  "classes": [
+   "bard"
+  ],
+  "source": "PHB",
+  "casting_time": "action",
+  "range": 60,
+  "components": "V",
+  "concentration": false,
+  "ritual": false,
+  "duration_rounds": 0,
+  "summary": "A creature within 60 ft that can hear you makes a WIS save or takes 1d4 psychic and has disadvantage on its next attack roll before the end of its next turn; scales with level.",
+  "combat": {
+   "target": "enemy",
+   "save": "wis",
+   "damage": [
+    {
+     "dice": "1d4",
+     "type": "psychic"
+    }
+   ],
+   "cantrip_scaling": true,
+   "effect": {
+    "name": "Mocked",
+    "mods": {
+     "disadvantage_attack": true
+    },
+    "duration_rounds": 1,
+    "one_own_attack": true,
+    "until_target_turn_end": true
+   }
+  }
+ },
+ {
   "id": "gust",
   "name": "Gust",
   "level": 0,
@@ -1570,6 +1607,7 @@
  },
  {
   "id": "chromatic_orb",
+  "focus_item": "diamond_50",
   "name": "Chromatic Orb",
   "level": 1,
   "school": "evocation",
@@ -2101,8 +2139,17 @@
   "concentration": false,
   "ritual": true,
   "duration_rounds": 0,
-  "summary": "Summon a spirit familiar in a small animal form that can scout, share senses and deliver your touch spells.",
-  "combat": null
+  "summary": "A spirit takes an animal form you choose (owl, cat, bat, hawk... or, in water, an octopus, quipper or sea horse) and serves you: it can't attack, but it scouts, takes the Help action and delivers your touch spells with its reaction (within 100 ft). Uses up 10 gp of materials. Dismiss and recall it with an action.",
+  "cost_gp": 10,
+  "combat": {
+   "target": "point",
+   "special": "summon",
+   "summon": {
+    "role": "familiar",
+    "forms": ["owl", "cat", "bat", "hawk", "raven", "rat", "weasel", "frog", "spider", "lizard", "crab", "poisonous_snake", "octopus", "quipper", "sea_horse"],
+    "spirit": ["fey", "celestial", "fiend"]
+   }
+  }
  },
  {
   "id": "fog_cloud",
@@ -2433,6 +2480,7 @@
  },
  {
   "id": "identify",
+  "focus_item": "pearl_100",
   "name": "Identify",
   "level": 1,
   "school": "divination",
@@ -3230,6 +3278,7 @@
  },
  {
   "id": "ceremony",
+  "cost_gp": 25,
   "name": "Ceremony",
   "level": 1,
   "school": "abjuration",
@@ -3677,6 +3726,7 @@
  },
  {
   "id": "arcane_lock",
+  "cost_gp": 25,
   "name": "Arcane Lock",
   "level": 2,
   "school": "abjuration",
@@ -3904,6 +3954,7 @@
  },
  {
   "id": "continual_flame",
+  "cost_gp": 50,
   "name": "Continual Flame",
   "level": 2,
   "school": "evocation",
@@ -4158,8 +4209,17 @@
   "concentration": false,
   "ritual": false,
   "duration_rounds": 0,
-  "summary": "Summon a loyal spirit steed (warhorse, pony, camel, elk or mastiff) that shares your telepathic bond.",
-  "combat": null
+  "summary": "A loyal spirit steed (warhorse, pony, camel, elk or mastiff) appears and serves you as a mount. While you ride it, spells that target only you can cover it too. It vanishes at 0 HP; cast again to bring it back whole.",
+  "combat": {
+   "target": "point",
+   "special": "summon",
+   "summon": {
+    "role": "steed",
+    "forms": ["warhorse", "pony", "camel", "elk", "mastiff"],
+    "spirit": ["celestial", "fey", "fiend"],
+    "min_int": 6
+   }
+  }
  },
  {
   "id": "find_traps",
@@ -4567,6 +4627,7 @@
  },
  {
   "id": "magic_mouth",
+  "cost_gp": 10,
   "name": "Magic Mouth",
   "level": 2,
   "school": "illusion",
@@ -4804,7 +4865,10 @@
   "ritual": false,
   "duration_rounds": 600,
   "summary": "For 1 hour you and allies within 30 ft gain +10 to Stealth checks and leave no tracks.",
-  "combat": null
+  "combat": {
+   "target": "self",
+   "special": "pass_without_trace"
+  }
  },
  {
   "id": "phantasmal_force",
@@ -5000,7 +5064,16 @@
   "ritual": false,
   "duration_rounds": 600,
   "summary": "For 1 hour you see invisible creatures and objects and into the Ethereal Plane.",
-  "combat": null
+  "combat": {
+   "target": "self",
+   "effect": {
+    "name": "See Invisibility",
+    "mods": {
+     "see_invisible": true
+    },
+    "duration_rounds": 600
+   }
+  }
  },
  {
   "id": "shatter",
@@ -5185,6 +5258,7 @@
  },
  {
   "id": "warding_bond",
+  "focus_item": "platinum_rings",
   "name": "Warding Bond",
   "level": 2,
   "school": "abjuration",
@@ -5719,6 +5793,7 @@
  },
  {
   "id": "summon_beast",
+  "focus_item": "gilded_acorn",
   "name": "Summon Beast",
   "level": 2,
   "school": "conjuration",

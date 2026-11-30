@@ -98,7 +98,7 @@ func names() -> Array:
 		"cast", "heal", "buff", "rage", "teleport", "hit", "crit", "miss", "down", "death", "nat20",
 		"condition", "turn", "step", "click", "dice", "select", "cancel", "error", "danger",
 		"combat_start", "victory", "defeat", "levelup",
-		"smash", "pickup", "chest", "potion", "glass", "unlock"]
+		"smash", "pickup", "chest", "potion", "glass", "unlock", "door", "trap", "ping"]
 
 # ================================================================ internals
 
@@ -288,6 +288,27 @@ func _s_unlock() -> PackedFloat32Array:
 	var b = _ring(0.08, 1800.0, 0.02)
 	b = _mix(b, _ring(0.12, 1300.0, 0.03), 0.09, 1.0)
 	return b
+
+## A door swinging on old hinges, then a soft knock against the frame.
+func _s_door() -> PackedFloat32Array:
+	var b = _tone(0.34, 300.0, 420.0, 0.04, 0.16, "saw", 0.05, 14.0)
+	b = _mix(_buf(0.5), b, 0.0, 0.22)
+	b = _mix(b, _tone(0.14, 120.0, 70.0, 0.002, 0.05), 0.34, 0.9)
+	b = _mix(b, _noise(0.06, 700.0, 300.0, 0.002, 0.02), 0.34, 0.5)
+	return b
+
+## A trap springing: a sharp mechanical snap and a rattle.
+func _s_trap() -> PackedFloat32Array:
+	var b = _noise(0.04, 5000.0, 2500.0, 0.001, 0.012, 1500.0)
+	b = _mix(b, _ring(0.1, 1500.0, 0.03), 0.0, 0.8)
+	b = _mix(b, _tone(0.2, 180.0, 60.0, 0.002, 0.06), 0.02, 1.1)
+	for i in 4:
+		b = _mix(b, _ring(0.06, _rng.randf_range(900.0, 1600.0), 0.02), 0.08 + i * 0.05, 0.3)
+	return b
+
+## A ping on the map: a bright two-note chime.
+func _s_ping() -> PackedFloat32Array:
+	return _arpeggio([1320.0, 1760.0], 0.07, 0.35)
 
 func _s_blunt() -> PackedFloat32Array:
 	var b = _noise(0.15, 500.0, 1500.0, 0.05, 0.04, 200.0)

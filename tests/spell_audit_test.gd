@@ -115,6 +115,7 @@ func _ready() -> void:
 	_tier2_riders_and_heals()
 	_tier3_repeats()
 	_tier4()
+	_small_fixes()
 	print("SPELL AUDIT DONE passed=%d failed=%d" % [passes, fails])
 	get_tree().quit(1 if fails > 0 else 0)
 
@@ -793,3 +794,79 @@ func _tier4() -> void:
 	var before: int = cs[1].hp + cs[2].hp
 	cast(cs[0], "gravity_fissure", {"cell": Vector2i(10, 5), "slot": 6})
 	check(cs[1].hp + cs[2].hp < before, "Gravity Fissure hurts creatures in and beside the line")
+
+# ---------------------------------------------------------------- Pass without Trace, See Invisibility, Remove Curse, Compelled Duel
+func _small_fixes() -> void:
+	# --- Pass without Trace: +10 Stealth for the caster and companions within 30 ft, until concentration ends.
+	var cs = board([["mage", "party", Vector2i(2, 2)], ["knight", "party", Vector2i(6, 2)], ["knight", "party", Vector2i(18, 8)], ["knight", "enemy", Vector2i(4, 4)]])
+	var base_c: int = eng.skill_bonus(cs[0], "stealth")
+	var base_a: int = eng.skill_bonus(cs[1], "stealth")
+	var base_far: int = eng.skill_bonus(cs[2], "stealth")
+	var base_foe: int = eng.skill_bonus(cs[3], "stealth")
+	check(cast(cs[0], "pass_without_trace", {}), "Pass without Trace can be cast")
+	check(eng.skill_bonus(cs[0], "stealth") == base_c + 10, "Pass without Trace: +10 Stealth for the caster")
+	check(eng.skill_bonus(cs[1], "stealth") == base_a + 10, "Pass without Trace: +10 for a companion within 30 ft")
+	check(eng.skill_bonus(cs[2], "stealth") == base_far, "Pass without Trace: nothing beyond 30 ft")
+	check(eng.skill_bonus(cs[3], "stealth") == base_foe, "Pass without Trace: nothing for enemies")
+	check(str(cs[0].conc.get("spell", "")) == "pass_without_trace", "Pass without Trace takes concentration")
+	eng.end_concentration(cs[0], true)
+	check(eng.skill_bonus(cs[1], "stealth") == base_a, "Pass without Trace ends with its concentration")
+	# --- See Invisibility: the caster sees invisible creatures and they lose their edge against it.
+	cs = board([["mage", "party", Vector2i(2, 2)], ["knight", "enemy", Vector2i(5, 2)]])
+	eng.add_effect(cs[1], {"name": "Invisible", "cond": "invisible", "src": cs[1].id, "rounds": 100, "tick_cid": cs[1].id})
+	check(not eng.can_see(cs[0], cs[1]) and eng.attack_advantage(cs[1], cs[0], true) > 0, "an invisible creature is unseen and attacks with advantage")
+	check(cast(cs[0], "see_invisibility", {}), "See Invisibility can be cast")
+	check(eng.can_see(cs[0], cs[1]), "See Invisibility: the caster sees the invisible creature")
+	check(eng.attack_advantage(cs[1], cs[0], true) <= 0, "See Invisibility: no advantage for the invisible attacker")
+	check(eng.attack_advantage(cs[0], cs[1], true) >= 0, "See Invisibility: no disadvantage attacking it")
+	# --- Remove Curse: ends curses on the creature (and the cursing caster's concentration), breaks cursed attunement.
+	cs = board([["priest", "party", Vector2i(5, 5)], ["knight", "party", Vector2i(6, 5)], ["mage", "enemy", Vector2i(9, 5)]])
+	no_counter(cs[2])
+	rig_saves(cs[1], true)
+	cast(cs[2], "bestow_curse", {"targets": [cs[1].id]})
+	if not has_effect(cs[1], "Cursed"):
+		# Bestow Curse is a touch spell: lay the curse directly when the mage couldn't reach.
+		eng.add_effect(cs[1], {"name": "Cursed", "src": cs[2].id, "spell": "bestow_curse", "conc": true, "rounds": 10, "tick_cid": cs[2].id})
+		cs[2].conc = {"spell": "bestow_curse", "name": "Bestow Curse"}
+	eng.add_effect(cs[1], {"name": "Hexblade's Curse", "tag": "hexblade_curse", "src": cs[2].id, "rounds": 10, "tick_cid": cs[2].id})
+	eng.add_effect(cs[1], {"name": "Bless", "src": cs[0].id, "spell": "bless", "rounds": 10, "tick_cid": cs[0].id})
+	cs[1].inventory = [{"uid": "x1", "id": "longsword", "qty": 1, "att": true, "cursed": true}, {"uid": "x2", "id": "longsword", "qty": 1, "att": true}]
+	check(cast(cs[0], "remove_curse", {"targets": [cs[1].id]}), "Remove Curse can be cast")
+	check(not has_effect(cs[1], "Cursed") and not has_effect(cs[1], "Hexblade's Curse"), "Remove Curse ends the curses on the creature")
+	check(has_effect(cs[1], "Bless"), "Remove Curse leaves other effects alone")
+	check(cs[2].conc.is_empty(), "Remove Curse ends the curse for the caster who was concentrating on it")
+	check(not cs[1].inventory[0].get("att", false) and cs[1].inventory[1].get("att", false), "Remove Curse breaks attunement to a cursed item only")
+	# --- Compelled Duel ends: the caster attacks someone else.
+	cs = board([["knight", "party", Vector2i(5, 5)], ["knight", "enemy", Vector2i(6, 5)], ["knight", "enemy", Vector2i(5, 6)], ["knight", "party", Vector2i(7, 5)]])
+	rig_saves(cs[1], true)
+	for o in cs:
+		tough(o)
+	cast(cs[0], "compelled_duel", {"targets": [cs[1].id]})
+	check(eng.duel_target(cs[0]).get("id", "") == cs[1].id, "Compelled Duel: the engine knows who is held in the duel")
+	eng.roll_attack(cs[0], cs[1], melee_of(cs[0]), {"melee": true})
+	check(not eng.duel_target(cs[0]).is_empty(), "Compelled Duel: attacking the target keeps the duel")
+	eng.roll_attack(cs[0], cs[2], melee_of(cs[0]), {"melee": true})
+	check(eng.duel_target(cs[0]).is_empty() and cs[0].conc.is_empty() and not has_effect(cs[1], "Compelled"), "Compelled Duel ends when the caster attacks another creature")
+	# ... an ally damages the target.
+	cast(cs[0], "compelled_duel", {"targets": [cs[1].id]})
+	eng.apply_damage(cs[1], [{"amount": 5, "type": "slashing"}], cs[0], {})
+	check(not eng.duel_target(cs[0]).is_empty(), "Compelled Duel: the caster's own damage keeps the duel")
+	eng.apply_damage(cs[1], [{"amount": 5, "type": "slashing"}], cs[2], {})
+	check(not eng.duel_target(cs[0]).is_empty(), "Compelled Duel: damage from the target's own side keeps the duel")
+	eng.apply_damage(cs[1], [{"amount": 5, "type": "slashing"}], cs[3], {})
+	check(eng.duel_target(cs[0]).is_empty(), "Compelled Duel ends when the caster's ally damages the target")
+	# ... the caster casts a spell at another hostile creature.
+	cast(cs[0], "compelled_duel", {"targets": [cs[1].id]})
+	cast_now(cs[0], "fire_bolt", {"targets": [cs[1].id]})
+	check(not eng.duel_target(cs[0]).is_empty(), "Compelled Duel: a spell at the target keeps the duel")
+	give_turn(cs[0])
+	cast_now(cs[0], "fire_bolt", {"targets": [cs[2].id]})
+	check(eng.duel_target(cs[0]).is_empty(), "Compelled Duel ends when the caster casts a spell at another enemy")
+	# ... the caster ends its turn more than 30 ft away.
+	cast(cs[0], "compelled_duel", {"targets": [cs[1].id]})
+	eng.end_turn()
+	check(not eng.duel_target(cs[0]).is_empty(), "Compelled Duel: ending the turn close by keeps the duel")
+	give_turn(cs[0])
+	cs[0].pos = Vector2i(15, 5)
+	eng.end_turn()
+	check(eng.duel_target(cs[0]).is_empty(), "Compelled Duel ends when the caster ends its turn more than 30 ft away")

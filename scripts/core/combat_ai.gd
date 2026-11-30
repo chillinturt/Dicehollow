@@ -24,6 +24,9 @@ func _costs_resources(a: Dictionary) -> bool:
 func run_turn(c: Dictionary) -> void:
 	if not eng.alive(c) or c.hp <= 0 or eng.is_incapacitated(c):
 		return
+	if c.get("no_attack", false):
+		_familiar_turn(c)
+		return
 	if use_resources:
 		_pre_buffs(c)
 	for a in eng.get_actions(c):
@@ -73,6 +76,41 @@ func run_turn(c: Dictionary) -> void:
 		var bp = _best_plan(c, ["bonus"])
 		if bp.is_empty() or not _do(c, bp):
 			break
+
+## A familiar can't attack. It takes the Help action against an enemy that an ally is fighting hand to hand:
+## an owl (Flyby) flies in and back out again, anything else only helps if it is already beside that enemy.
+## With nobody to help, it Dodges.
+func _familiar_turn(c: Dictionary) -> void:
+	if not eng.can_pay(c, "action"):
+		return
+	var flyby: bool = c.get("tags", {}).has("flyby") and int(c.get("fly", 0)) > 0
+	var reach: Dictionary = eng.reachable(c, eng.move_budget(c)) if allow_move and flyby else {c.pos: {"cost": 0, "from": c.pos, "occupied": false}}
+	var target: Dictionary = {}
+	var spot: Vector2i = c.pos
+	var cost: int = 99999
+	for t in eng.enemies_of(c):
+		if t.hp <= 0 or eng.has_tag(t, "helped"):
+			continue
+		if not eng.allies_of(c, false).any(func(a): return not a.get("no_attack", false) and a.hp > 0 and eng.dist(a, t) <= 5):
+			continue
+		for cell in reach:
+			if reach[cell].get("occupied", false) and cell != c.pos:
+				continue
+			if eng._dist_from(c, cell, t) <= 1 and int(reach[cell].cost) < cost:
+				target = t
+				spot = cell
+				cost = int(reach[cell].cost)
+	if target.is_empty():
+		eng.execute(c.id, "dodge", {})
+		return
+	var home: Vector2i = c.pos
+	if spot != c.pos:
+		eng.move(c, spot)
+		if not eng.alive(c) or c.hp <= 0:
+			return
+	eng.execute(c.id, "help", {"targets": [target.id]})
+	if spot != home and eng.move_budget(c) > 0:
+		eng.move(c, home)
 
 func _do(c: Dictionary, plan: Dictionary) -> bool:
 	if plan.has("cell") and plan.cell != c.pos and plan.get("move", true):

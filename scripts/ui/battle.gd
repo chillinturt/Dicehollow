@@ -63,6 +63,20 @@ var paint_value := 1
 var brush := 1
 var place_obj := "chest"       # DM: object kind placed in "place_object" mode (MapObjects.PLACEABLE)
 var place_obj_locked := false
+var place_trap := "pit"        # DM: the trap preset placed (MapObjects.TRAPS)
+var place_dc := 15             # DM: the lock DC of a locked chest or door
+var place_spot := 15           # DM: the DC to find a secret door
+var sel_obj := Vector2i(-1, -1)   # DM: the door or trap picked to change in the details panel ("pick_object" mode)
+var notes_win: DialogPanel     # the DM's Notes window / a player's Handouts window (NotesPanel)
+var notes_panel: NotesPanel
+var notes_btn: Button
+var handout_win: DialogPanel   # a handout the DM has just shown
+var chat_to: OptionButton      # chat: everyone, or a player to whisper to
+var _chat_to_sig := ""
+var ruler_from := Vector2i(-1, -1)   # the ruler (R): where it started, and whether the mouse is held
+var ruler_drag := false
+var draw_col := 0              # drawing on the map (P): the colour picked (Drawings.COLORS) and whether a line is under way
+var drawing := false
 var stream_chk: CheckBox
 var bg_top_chk: CheckBox
 var place_mid := ""
@@ -80,12 +94,23 @@ var mon_fill: Callable
 var mon_list: ItemList
 var bg_dialog: FileDialog
 var bg_fit := true
+# Background pictures: lining one up with the grid (BgAlignPanel), the library, the grid's look, downloads.
+var bg_align: BgAlignPanel
+var bg_library: BgLibraryPanel
+var align_btn: Button
+var grid_show_chk: CheckBox
+var grid_color_btn: ColorPickerButton
+var grid_alpha_sl: HSlider
+var bg_prog_lbl: Label
+var map_w_spin: SpinBox
+var map_h_spin: SpinBox
 var _last_hit_col := Color("#ffcf8a")   # spark colour for the next damage number, from the last attack's fx
 var shown_hit := ""       # id of the held weapon hit this player was last asked about
 var fix_panel: PanelContainer   # "Use Lucky?" and the like (see EngineBase.FIX_NAMES)
 var fix_title: Label
 var fix_detail: Label
 var fix_for: Label
+var fix_row: HFlowContainer
 var fix_id := ""
 # DM tools: extra selected creatures (Ctrl+click) and the inspect panel's remembered inputs.
 var selected_ids: Array = []
@@ -93,10 +118,20 @@ var place_hidden := false
 var dm_amount := 5
 var dm_dtype := "untyped"
 var dm_cond_rounds := 0
+var dm_fall_ft := 20
 var roll_pick := "save:dex"
 var roll_dc := 15
 var roll_damage := ""
 var roll_half := true
+var roll_adv := 0          # roll box: +1 advantage, -1 disadvantage
+var roll_mod := 0          # roll box: flat bonus or penalty
+var roll_hidden := false   # DM: roll behind the screen
+var roll_group := false    # DM: group check (half or more succeed)
+var roll_helper := ""      # DM: a helper for a called check on one creature
+var contest_pick := "skill:athletics"   # DM: the second creature's check in a contest
+var call_panel: PanelContainer   # called checks: a player's prompt / the DM's tally
+var call_box: VBoxContainer
+var call_sig := ""
 var _inspect_key := ""
 var map_pick: OptionButton
 var map_name_edit: LineEdit
@@ -114,6 +149,9 @@ var sheet_win: CharacterSheet
 var portrait_win: DialogPanel
 var sheet_cid := ""
 var level_win: LevelUpWizard
+var prep_win: PreparePanel
+var prep_btn: Button
+var rest_prep_btn: Button
 var _announced_levels := {}   # cid -> allowed level already announced to this player
 var party_box: VBoxContainer
 # Inventory and shop windows (InventoryPanel, ShopPanel) and the DM's Loot tab.
@@ -145,6 +183,7 @@ var loot_coins := 50
 var loot_coin := "gp"
 var dm_xp_amount := 100
 var dm_xp_split := true
+var dm_away_sel := {}   # character ids ticked on the Party tab's away list: awards go to them too
 # Fog of war: what this screen may show ({} = everything; see Fog.view_for).
 var fog_view := {}
 var fog_preview := false   # DM: look through the party's eyes
@@ -172,6 +211,14 @@ var scene_import_row: HBoxContainer
 var scene_save_note: Label
 var places_btn: Button
 var places_win: DialogPanel
+# Undo (see Session "undo"): the DM's button, a player's "ask the DM" button, and the DM's answer box.
+var undo_btn: Button
+var undo_ask_btn: Button
+var undo_ask_panel: PanelContainer
+var undo_ask_lbl: Label
+# Start Combat: who sneaks, who is surprised (see _open_surprise).
+var surprise_win: DialogPanel
+var surprise_rows := {}   # cid -> {"sneak": CheckBox, "surp": CheckBox, "roll": Label}
 var places_list: ItemList
 var places_preview: Control
 var places_note: Label
@@ -211,14 +258,29 @@ func _ready() -> void:
 	Session.session_ended.connect(_on_session_ended)
 	Session.status.connect(func(t): _flash(t))
 	Session.scene_view_arrived.connect(_on_scene_view)
+	Session.handout_shown.connect(_show_handout)
+	Session.pinged.connect(_on_ping)
+	Session.ruler_shared.connect(func(peer, from, to, who, col): map_view.set_shared_ruler(peer, from, to, who, Color(col) if Color.html_is_valid(col) else UIKit.GOLD))
+	Session.players_changed.connect(_fill_chat_to)
 	Session.scenes_changed.connect(func(): _fill_scene_imports(); _refresh_scenes())
+	Session.campaign_saved.connect(func(_ok): _refresh_dm())
+	Session.roster_changed.connect(_refresh_dm)
+	Session.net_info_changed.connect(_refresh_dm)
 	bg_dialog = FileDialog.new()
 	bg_dialog.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	bg_dialog.access = FileDialog.ACCESS_FILESYSTEM
 	bg_dialog.use_native_dialog = true
-	bg_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp ; Images"])
+	bg_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.dd2vtt, *.uvtt, *.df2vtt ; Images and VTT maps",
+		"*.png, *.jpg, *.jpeg, *.webp, *.bmp ; Images", "*.dd2vtt, *.uvtt, *.df2vtt ; Universal VTT maps (Dungeondraft...)"])
 	bg_dialog.file_selected.connect(_on_bg_file)
 	add_child(bg_dialog)
+	# The DM can drop a picture or a VTT export on the window.
+	if Session.is_dm():
+		get_window().files_dropped.connect(_on_files_dropped)
+		tree_exiting.connect(func():
+			if get_window().files_dropped.is_connected(_on_files_dropped):
+				get_window().files_dropped.disconnect(_on_files_dropped))
+	Session.bg_progress.connect(_on_bg_progress)
 	map_view.set_state(Session.vstate)
 	_update_fog()
 	cam.position = Vector2(Session.vstate.w, Session.vstate.h) * CELL * 0.5
@@ -271,6 +333,14 @@ func _build_hud() -> void:
 	rest_win_btn = UIKit.btn("🌙 Restcasting", func(): _open_restcast(), "A rest is under way: cast spells and rituals, or spend time on downtime tasks, before it ends (less than an hour each)")
 	rest_win_btn.visible = false
 	tbr.add_child(UIKit.expand(rest_win_btn))
+	prep_btn = UIKit.btn("📖 Prepare", func(): _open_prepare(""), "A long rest lets your character change its prepared spells, once. Pick the day's list here.")
+	prep_btn.visible = false
+	tbr.add_child(UIKit.expand(prep_btn))
+	if Session.is_dm():
+		notes_btn = UIKit.btn("📜 Notes", func(): _open_notes(), "Your notes on this scene, the campaign journal, and handouts to show the players")
+	else:
+		notes_btn = UIKit.btn("📜 Handouts", func(): _open_notes(), "Handouts the DM has shown you, and the party journal")
+	tbr.add_child(UIKit.expand(notes_btn))
 	tbr.add_child(_build_view_menu())
 	tb.add_child(tbr)
 	tb.add_child(_build_volume())
@@ -309,9 +379,25 @@ func _build_hud() -> void:
 	log_rt.add_theme_font_size_override("normal_font_size", 14)
 	log_rt.add_theme_font_size_override("bold_font_size", 14)
 	logv.add_child(log_rt)
-	chat_in = UIKit.line("", "Chat, or /roll 2d6+3")
-	chat_in.text_submitted.connect(func(t): Session.send_chat(t); chat_in.clear())
-	rv.add_child(chat_in)
+	# Chat: to everyone, or a whisper to one player (the DM sees every whisper).
+	var crow = UIKit.hbox(4)
+	chat_to = OptionButton.new()
+	chat_to.tooltip_text = "Who reads it: everyone, or a whisper to one player (the DM sees every whisper).\nYou can also type /w Name message."
+	chat_to.custom_minimum_size = Vector2(96, 0)
+	chat_to.fit_to_longest_item = false
+	chat_to.clip_text = true
+	crow.add_child(chat_to)
+	chat_in = UIKit.line("", "Chat, /w Name to whisper, /roll 2d6+3")
+	chat_in.text_submitted.connect(func(t):
+		var to: Array = []
+		if chat_to.selected > 0:
+			to = [int(chat_to.get_item_id(chat_to.selected))]
+		Session.send_chat(t, to)
+		chat_in.clear())
+	UIKit.expand(chat_in)
+	crow.add_child(chat_in)
+	rv.add_child(crow)
+	_fill_chat_to()
 	# Bottom bar: character card, hotbar, economy. It grows upwards if its contents ever need more room.
 	var bottom = UIKit.panel(null, Color("#17131f"))
 	bottom.anchor_top = 1.0
@@ -353,6 +439,11 @@ func _build_hud() -> void:
 	end_btn.custom_minimum_size = Vector2(0, 44)
 	end_btn.add_theme_font_size_override("font_size", 18)
 	ev.add_child(end_btn)
+	# A player's last move can be taken back if the DM agrees (only until anything else happens).
+	undo_ask_btn = UIKit.btn("↶ Ask to undo move", func(): Session.request({"type": "undo_ask"}),
+		"Ask the DM to take back your last move. It only works while nothing else has happened since, and the DM decides.")
+	undo_ask_btn.visible = false
+	ev.add_child(undo_ask_btn)
 	var ar = UIKit.hbox(4)
 	auto_btn = UIKit.btn("⚙ Auto Turn", func(): Session.request({"type": "ai_turn", "cid": control_cid, "resources": auto_use_resources, "move": auto_move}), "Let the AI play this turn: it moves, picks the best attack or spell and ends the turn.")
 	UIKit.expand(auto_btn)
@@ -382,16 +473,22 @@ func _build_hud() -> void:
 	var fix_menu := MenuButton.new()
 	fix_menu.text = "🎲"
 	fix_menu.flat = false
-	fix_menu.tooltip_text = "Lucky, Indomitable and similar abilities: ask me first, or use them automatically"
+	fix_menu.tooltip_text = "Reactions and rerolls (Shield, Counterspell, Silvery Barbs, Lucky...): for each one, ask me first, use it for me, or switch it off. Click an entry to change it."
 	fix_menu.custom_minimum_size = Vector2(30, 0)
 	var fpm: PopupMenu = fix_menu.get_popup()
+	fpm.hide_on_item_selection = false
 	fpm.about_to_popup.connect(func(): _fill_fix_menu(fpm))
 	fpm.id_pressed.connect(func(id):
-		var fid: String = str(fpm.get_item_metadata(fpm.get_item_index(id)))
+		# Each click moves the ability on: ask me -> automatic -> off -> ask me.
+		var idx: int = fpm.get_item_index(id)
+		var meta = fpm.get_item_metadata(idx)
 		var c: Dictionary = _fix_target()
-		if fid != "" and not c.is_empty():
-			var on: bool = not bool(c.get("toggles", {}).get("auto_fix", {}).get(fid, false))
-			Session.request({"type": "set_auto_fix", "cid": c.id, "id": fid, "on": on}))
+		if not meta is Array or c.is_empty():
+			return
+		var next: String = FIX_MODES[(FIX_MODES.find(str(meta[1])) + 1) % FIX_MODES.size()]
+		fpm.set_item_metadata(idx, [meta[0], next])
+		fpm.set_item_text(idx, _fix_item_text(str(meta[0]), next))
+		Session.request({"type": "set_auto_fix", "cid": c.id, "id": str(meta[0]), "mode": next}))
 	ar.add_child(fix_menu)
 	ev.add_child(ar)
 	bh.add_child(ev)
@@ -538,6 +635,11 @@ func _build_view_menu() -> MenuButton:
 	pm.add_separator()
 	pm.add_item("Open every section", 7)
 	pm.add_item("Fold every section", 8)
+	pm.add_separator()
+	pm.add_item("Draw on the map   P", 9)
+	pm.add_item("Clear my drawings", 10)
+	if Session.is_dm():
+		pm.add_item("Clear every drawing", 11)
 	pm.about_to_popup.connect(func():
 		var marks := {0: dm_shown, 1: side_shown, 2: UIKit.section_open("hud.log"), 3: dice_tray != null and dice_tray.visible, 4: _tips_on()}
 		for id in marks:
@@ -563,6 +665,41 @@ func _on_view_menu(id: int) -> void:
 			UIKit.fold_all(ui, id == 7)
 			_inspect_key = "~"
 			_refresh_ui()
+		9: _toggle_draw()
+		10: Session.request({"type": "draw_clear"})
+		11: Session.request({"type": "draw_clear", "all": true})
+
+## Drawing on the map (P): drag to draw a line everyone sees; Shift+click a line to erase it (your own, or as the DM
+## anyone's); [ and ] change the colour.
+func _toggle_draw() -> void:
+	if mode == "draw":
+		_user_cancel()
+		return
+	if mode != "":
+		_cancel_mode()
+	_set_mode("draw")
+
+func _map_point() -> Vector2:
+	return get_global_mouse_position() / CELL
+
+func _draw_erase_at(p: Vector2) -> void:
+	var me: String = "DM" if Session.is_dm() else Session.my_name
+	var l: Dictionary = Drawings.nearest(Session.vstate, p, 0.6, me, Session.is_dm())
+	if l.is_empty():
+		_flash("No drawing of yours there.")
+		return
+	Session.request({"type": "draw_erase", "id": int(l.id)})
+
+func _finish_line() -> void:
+	drawing = false
+	if map_view.draft.size() >= 2:
+		var pts: Array = []
+		for p in map_view.draft:
+			pts.append(p.x)
+			pts.append(p.y)
+		Session.request({"type": "draw", "pts": pts, "col": Drawings.COLORS[draw_col], "w": 3})
+	map_view.draft = PackedVector2Array()
+	map_view.queue_redraw()
 
 ## Opens or folds the combat log under the details panel.
 func _set_log(on: bool) -> void:
@@ -704,15 +841,23 @@ func _build_dm() -> void:
 	dm_tabs.add_child(csc)
 	var turns := UIKit.section(cv, "Fight", "dm.combat.fight", true)
 	var cr1 = UIKit.hbox(4)
-	cr1.add_child(UIKit.expand(UIKit.btn("⚔ Start Combat", func(): Session.request({"type": "dm_start_combat"}), "Roll initiative for everyone on the map and start the fight")))
+	cr1.add_child(UIKit.expand(UIKit.btn("⚔ Start Combat", _open_surprise, "Roll initiative for everyone on the map and start the fight. First you can mark who is surprised (an ambush).")))
 	cr1.add_child(UIKit.expand(UIKit.btn("End Combat", func(): Session.request({"type": "dm_end_combat"}))))
 	turns.add_child(cr1)
 	var cr2 = UIKit.hbox(4)
 	cr2.add_child(UIKit.expand(UIKit.btn("Force next turn", func(): Session.request({"type": "dm_next_turn"}), "End the current turn, whoever's it is")))
 	cr2.add_child(UIKit.expand(UIKit.btn("Run AI turn", func(): Session.request({"type": "ai_turn"}), "Let the AI play the current turn")))
 	turns.add_child(cr2)
+	undo_btn = UIKit.btn("↶ Undo", func(): Session.request({"type": "undo"}),
+		"Take back the last thing that happened (Ctrl+Z): a move, an attack with its rolls, a whole monster turn, a DM change. The last 20 steps can be undone, one at a time.")
+	undo_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	undo_btn.custom_minimum_size.x = 80
+	turns.add_child(undo_btn)
 	turns.add_child(UIKit.check("Monsters play automatically", Session.auto_monsters, func(p): Session.request({"type": "dm_auto_monsters", "on": p})))
 	turns.add_child(UIKit.check("Free-move tokens (ignore movement)", false, func(p): free_move = p))
+	var acv := UIKit.check("Walls give cover automatically", bool(Session.state.get("auto_cover", true)), func(p): Session.request({"type": "dm_auto_cover", "on": p}))
+	acv.tooltip_text = "DMG p.251: walls, closed doors and solid objects between an attacker and its target give half cover (+2 AC and DEX saves) or three-quarters cover (+5). Creatures in the way don't count. Untick to use only the cover you set by hand on a creature."
+	turns.add_child(acv)
 	turns.add_child(UIKit.btn("Remove defeated monsters", func(): Session.request({"type": "dm_clear_dead"})))
 	var ctab: VBoxContainer = cv
 	cv = UIKit.section(ctab, "Rests", "dm.combat.rests", true)
@@ -807,18 +952,46 @@ func _build_dm() -> void:
 	mpv = UIKit.section(mtab, "Size, look & background", "dm.map.setup", false)
 	mpv.add_child(UIKit.option(MapViewScript.THEME_CHOICES, Session.vstate.get("theme", "stone"), func(id): Session.request({"type": "dm_theme", "theme": id})))
 	var rs = UIKit.hbox()
-	var ws = UIKit.spin(8, 80, Session.vstate.w)
-	var hs = UIKit.spin(8, 60, Session.vstate.h)
-	rs.add_child(ws)
-	rs.add_child(hs)
-	rs.add_child(UIKit.btn("Resize", func(): Session.request({"type": "dm_resize", "w": int(ws.value), "h": int(hs.value)})))
+	map_w_spin = UIKit.spin(BgAlign.MIN_MAP, BgAlign.MAX_MAP_W, Session.vstate.w)
+	map_h_spin = UIKit.spin(BgAlign.MIN_MAP, BgAlign.MAX_MAP_H, Session.vstate.h)
+	rs.add_child(map_w_spin)
+	rs.add_child(map_h_spin)
+	rs.add_child(UIKit.btn("Resize", func(): Session.request({"type": "dm_resize", "w": int(map_w_spin.value), "h": int(map_h_spin.value)})))
 	mpv.add_child(rs)
 	mpv.add_child(UIKit.lbl("Background image:", 13, UIKit.MUTED))
-	var bgr = UIKit.hbox()
-	bgr.add_child(UIKit.expand(UIKit.btn("Upload image…", func(): bg_dialog.popup_centered_ratio(0.7))))
+	var bgr = UIKit.hbox(4)
+	bgr.add_child(UIKit.expand(UIKit.btn("Upload…", func(): bg_dialog.popup_centered_ratio(0.7), "A picture, or a .dd2vtt / .uvtt map export (picture, grid and walls). You can also drop one on the window.")))
+	bgr.add_child(UIKit.expand(UIKit.btn("Library…", _open_bg_library, "Pictures you imported before: use one again, or delete it")))
 	bgr.add_child(UIKit.expand(UIKit.btn("Remove", func(): Session.request({"type": "dm_background", "key": ""}))))
 	mpv.add_child(bgr)
+	align_btn = UIKit.btn("📐 Align grid…", _open_bg_align, "Line the game grid up with the grid in the picture: count, box a few squares, or drag and scale by hand")
+	align_btn.disabled = str(Session.vstate.get("bg", "")) == ""
+	mpv.add_child(align_btn)
 	mpv.add_child(UIKit.check("Fit grid height to the image", bg_fit, func(p): bg_fit = p))
+	# The grid lines' look, for everyone (hide them over a picture that has its own grid).
+	var gr = UIKit.hbox(4)
+	grid_show_chk = UIKit.check("Grid", true, func(_p): _send_grid_style())
+	grid_show_chk.tooltip_text = "Show the game's grid lines (players see the same)"
+	gr.add_child(grid_show_chk)
+	grid_color_btn = ColorPickerButton.new()
+	grid_color_btn.color = Color.WHITE
+	grid_color_btn.edit_alpha = false
+	grid_color_btn.custom_minimum_size = Vector2(36, 26)
+	grid_color_btn.tooltip_text = "Grid line colour"
+	grid_color_btn.popup_closed.connect(_send_grid_style)
+	gr.add_child(grid_color_btn)
+	grid_alpha_sl = HSlider.new()
+	grid_alpha_sl.min_value = 0.05
+	grid_alpha_sl.max_value = 1.0
+	grid_alpha_sl.step = 0.05
+	grid_alpha_sl.value = 0.22
+	grid_alpha_sl.tooltip_text = "Grid line opacity"
+	grid_alpha_sl.drag_ended.connect(func(_c): _send_grid_style())
+	UIKit.expand(grid_alpha_sl)
+	gr.add_child(grid_alpha_sl)
+	gr.add_child(UIKit.btn("Default", func(): Session.request({"type": "dm_grid_style", "style": {}}), "The usual faint grid"))
+	mpv.add_child(gr)
+	_sync_grid_controls(Session.vstate)
 	bg_top_chk = UIKit.check("Image on top: hide the terrain", bool(Session.vstate.get("bg_top", false)), func(p): Session.request({"type": "dm_bg_layer", "on": p}))
 	bg_top_chk.tooltip_text = "For an image that already shows walls, water and the like: the picture is drawn instead of the\nterrain, which still blocks, slows and so on exactly as painted. You see it outlined faintly; players don't."
 	mpv.add_child(bg_top_chk)
@@ -841,6 +1014,36 @@ func _build_dm() -> void:
 	orow.add_child(UIKit.expand(UIKit.btn("Place / remove", func(): _set_mode("place_object"), "Click the map to put the chosen object down; click an object to take it away. Chests get loot for the party's level.")))
 	orow.add_child(UIKit.check("Locked", place_obj_locked, func(p): place_obj_locked = p))
 	mpv.add_child(orow)
+	# Doors, secret doors and traps (plan chat 9).
+	var drow = UIKit.hbox(4)
+	drow.add_child(UIKit.expand(UIKit.lbl("Lock DC (chest, door)", 13, UIKit.MUTED)))
+	var dcs = UIKit.spin(5, 30, place_dc, func(v): place_dc = int(v))
+	dcs.tooltip_text = "How hard a locked chest or door is to pick (thieves' tools) or force (Strength)"
+	drow.add_child(dcs)
+	mpv.add_child(drow)
+	var srow = UIKit.hbox(4)
+	srow.add_child(UIKit.expand(UIKit.lbl("Secret door: DC to find", 13, UIKit.MUTED)))
+	var sps = UIKit.spin(1, 30, place_spot, func(v): place_spot = int(v))
+	sps.tooltip_text = "Passive Perception this high spots it on sight; otherwise the Search action (Wisdom (Perception)) against it"
+	srow.add_child(sps)
+	mpv.add_child(srow)
+	var titems: Array = []
+	for tid in MapObjects.TRAPS:
+		titems.append([tid, "Trap: %s" % MapObjects.TRAPS[tid].name])
+	var topt = UIKit.option(titems, place_trap, func(id):
+		place_trap = str(id)
+		place_obj = "trap"
+		_set_mode("place_object"))
+	topt.fit_to_longest_item = false
+	topt.tooltip_text = "\n".join(MapObjects.TRAPS.values().map(func(t): return "%s: %s" % [t.name, t.desc]))
+	var trow = UIKit.hbox(4)
+	trow.add_child(UIKit.expand(topt))
+	trow.add_child(UIKit.btn("Place", func():
+		place_obj = "trap"
+		_set_mode("place_object"), "Click the map to set this trap (hidden until someone spots it)"))
+	mpv.add_child(trow)
+	mpv.add_child(UIKit.btn("🔧 Change a door, trap or light…", func(): _set_mode("pick_object"),
+		"Click a door, secret door, trap or lamp on the map: open, close, lock or reveal it, change a trap's DCs and damage, or a light's reach, in the details panel"))
 	# Place names (taverns, shops, the town...) on the map, renamable.
 	mpv = UIKit.section(mtab, "Place names", "dm.map.labels", false)
 	mpv.get_meta("header").add_child(UIKit.check("Show", map_view.show_labels, func(p):
@@ -1021,11 +1224,105 @@ func _editor_template(mid: String) -> Dictionary:
 	return src
 
 func _on_bg_file(path: String) -> void:
+	if path.get_extension().to_lower() in ["dd2vtt", "uvtt", "df2vtt"]:
+		_import_vtt(path)
+		return
 	var key = CharacterStore.import_background(path)
 	if key == "":
 		_flash("Could not read that image.")
 		return
-	Session.request({"type": "dm_background", "key": key, "fit": bg_fit})
+	# A file name that says its size ("Crypt_30x20.jpg") sizes the map for it straight away; the Align grid
+	# window opens either way to check or fine-tune it.
+	var cnt := BgAlign.parse_count(path.get_file())
+	Session.request({"type": "dm_background", "key": key, "fit": bg_fit and cnt == Vector2i.ZERO})
+	if cnt != Vector2i.ZERO:
+		Session.request({"type": "dm_bg_rect", "rect": BgAlign.rect_from_count(cnt.x, cnt.y), "w": cnt.x, "h": cnt.y})
+		_flash("The file name says %d × %d squares: the map is sized to fit. Fine-tune it in Align grid." % [cnt.x, cnt.y])
+	if is_instance_valid(bg_library):
+		bg_library.refill()
+	_open_bg_align()
+
+## A Universal VTT export (.dd2vtt, .uvtt): a new map with the picture lined up and its walls painted.
+func _import_vtt(path: String) -> void:
+	var p := VttImport.parse(FileAccess.get_file_as_string(path))
+	if not p.ok:
+		_flash("Couldn't import %s: %s." % [path.get_file(), p.error])
+		return
+	var key := CharacterStore.import_background_bytes(p.image, path.get_file().get_basename() + "." + str(p.ext), [0.0, 0.0, p.size.x, p.size.y])
+	if key == "":
+		_flash("Couldn't read the picture inside %s." % path.get_file())
+		return
+	Session.request({"type": "dm_load_map", "map": VttImport.to_map(p, key, path.get_file().get_basename())})
+	var big: String = "" if (p.size.x <= BgAlign.MAX_MAP_W and p.size.y <= BgAlign.MAX_MAP_H) else " (cut to %d × %d: the most a map can be)" % [p.w, p.h]
+	_flash("Imported %s: %d × %d squares%s, %d walls, %d doors and %d lights. The walls follow the picture's lines as whole squares; check them with the terrain outline." % [
+		path.get_file(), int(ceil(p.size.x)), int(ceil(p.size.y)), big, p.walls, p.doors, int(p.get("lights", 0))])
+	if is_instance_valid(bg_library):
+		bg_library.refill()
+
+func _on_files_dropped(files: PackedStringArray) -> void:
+	if not Session.is_dm() or files.is_empty():
+		return
+	var f := str(files[0])
+	var ext := f.get_extension().to_lower()
+	if ext in CharacterStore.BG_EXTS or ext in ["dd2vtt", "uvtt", "df2vtt"]:
+		_on_bg_file(f)
+	else:
+		_flash("Drop a picture (PNG, JPG, WEBP, BMP) or a .dd2vtt / .uvtt map to use it as the background.")
+
+func _open_bg_align() -> void:
+	if str(Session.vstate.get("bg", "")) == "":
+		_flash("Upload a background picture first.")
+		return
+	if is_instance_valid(bg_align) and not bg_align.is_queued_for_deletion():
+		bg_align.sync_from_state()
+		return
+	if mode != "":
+		_user_cancel()
+	bg_align = BgAlignPanel.new(self)
+	ui.add_child(bg_align)
+
+func _open_bg_library() -> void:
+	if is_instance_valid(bg_library) and not bg_library.is_queued_for_deletion():
+		bg_library.refill()
+		return
+	bg_library = BgLibraryPanel.new(self)
+	ui.add_child(bg_library)
+
+func _align_open() -> bool:
+	return is_instance_valid(bg_align) and not bg_align.is_queued_for_deletion()
+
+func _send_grid_style() -> void:
+	Session.request({"type": "dm_grid_style", "style": {"show": grid_show_chk.button_pressed, "color": "#" + grid_color_btn.color.to_html(false), "alpha": grid_alpha_sl.value}})
+
+func _sync_grid_controls(st: Dictionary) -> void:
+	if grid_show_chk == null:
+		return
+	var gs := BgAlign.clean_style(st.get("grid_style", {}))
+	grid_show_chk.set_pressed_no_signal(gs.get("show", true))
+	grid_color_btn.color = Color(gs.get("color", "#ffffff"))
+	grid_alpha_sl.set_value_no_signal(float(gs.get("alpha", 0.22)))
+	if align_btn:
+		align_btn.disabled = str(st.get("bg", "")) == ""
+	# The size boxes follow the map (Count and Crop in Align grid resize it), unless the DM is typing in one.
+	var fo := get_viewport().gui_get_focus_owner() if is_inside_tree() else null
+	for pair in [[map_w_spin, int(st.get("w", 0))], [map_h_spin, int(st.get("h", 0))]]:
+		var sb: SpinBox = pair[0]
+		if sb != null and fo != sb.get_line_edit():
+			sb.set_value_no_signal(pair[1])
+
+## "Receiving map 40%": a picture is downloading from the host.
+func _on_bg_progress(_key: String, frac: float) -> void:
+	if bg_prog_lbl == null:
+		bg_prog_lbl = UIKit.lbl("", 15, Color.WHITE)
+		bg_prog_lbl.add_theme_stylebox_override("normal", UIKit.sb(Color(0.05, 0.03, 0.09, 0.85), UIKit.GOLD_SOFT, 1, 6, 8))
+		bg_prog_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		ui.add_child(bg_prog_lbl)
+	bg_prog_lbl.visible = frac < 1.0
+	bg_prog_lbl.text = "Receiving map %d%%" % roundi(frac * 100.0)
+	bg_prog_lbl.reset_size()
+	var left := _left_edge()
+	var right := _right_edge()
+	bg_prog_lbl.position = Vector2(left + (right - left - bg_prog_lbl.size.x) * 0.5, (top_bar.size.y if top_bar else 0.0) + 64.0)
 
 ## Refill the saved-maps list, selecting `pick` (or the first map).
 func _fill_maps(pick: String) -> void:
@@ -1080,6 +1377,11 @@ func _refresh_dm() -> void:
 	ao.tooltip_text = "Milestones: you decide when the party levels. XP: award experience and characters level when they reach the PHB thresholds."
 	pv.add_child(ao)
 	var who := "selected characters" if _selection().any(func(id): return _find(id).get("kind", "") == "pc") else "the whole party"
+	var away_n: int = _away_picks().size()
+	if away_n > 0:
+		var an = UIKit.lbl("Awards also go to the %d away character%s ticked below." % [away_n, "" if away_n == 1 else "s"], 12, UIKit.GOOD)
+		an.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		pv.add_child(an)
 	if adv == "xp":
 		var xr = UIKit.hbox(4)
 		var xs = UIKit.spin(-100000, 100000, dm_xp_amount, func(v): dm_xp_amount = int(v), 25)
@@ -1131,10 +1433,19 @@ func _refresh_dm() -> void:
 		row.add_child(il)
 		var cid: String = c.id
 		row.add_child(UIKit.btn("Sheet", func(): _open_sheet(cid), "Open %s's character sheet" % c.name))
+		if Session.vengine.prepares_spells(c):
+			row.add_child(UIKit.btn("📖", func(): _open_prepare(cid),
+				"Change %s's prepared spells yourself (the DM can at any time).%s" % [c.name, " Their player may still change them once." if c.get("prep_open", false) else ""]))
+		if Session.campaign_name != "":
+			row.add_child(UIKit.btn("💤", func(): Session.request({"type": "dm_roster", "op": "away", "cid": cid}),
+				"Send %s away: off the map and onto the away list, kept exactly as they are now (with any familiar or steed). For a player who can't make it." % c.name))
 		pv.add_child(row)
-	pv = UIKit.section(ptab, "Connected players", "dm.party.players", true)
-	for pid in Session.players:
-		pv.add_child(UIKit.lbl("• %s%s" % [Session.players[pid].name, "" if int(pid) == 1 else "  (peer %s)" % str(pid)], 14))
+	pv.add_child(UIKit.btn("📖 Let %s re-prepare" % who, func(): Session.request(_pc_req({"type": "dm_prepare"})),
+		"Players change their prepared spells once after each long rest. This gives the selected characters (or the whole party) one more change now."))
+	_build_away(ptab)
+	_build_save_box(ptab)
+	_build_players(ptab)
+	_build_net_help(ptab)
 	pv = UIKit.section(ptab, "Add a character you control", "dm.party.add", false)
 	var chars = CharacterStore.list_characters() + CharacterStore.premades()
 	var items: Array = []
@@ -1146,12 +1457,221 @@ func _refresh_dm() -> void:
 		pv.add_child(UIKit.btn("Add to map", func(): Session.request({"type": "dm_place_character", "ch": chars[sel[0]]})))
 	_wrap_texts(ptab)
 
+## Party tab: who is connected, with Kick and Kick and bar; who is barred; the second-character switch.
+func _build_players(ptab: VBoxContainer) -> void:
+	var pv := UIKit.section(ptab, "Connected players", "dm.party.players", true)
+	for pid in Session.players:
+		var p: Dictionary = Session.players[pid]
+		var row := UIKit.hbox(4)
+		var chars: Array = []
+		for cid in p.get("cids", []):
+			chars.append(str(Session.state.combatants.get(cid, {}).get("name", "?")))
+		var l := UIKit.lbl("• %s%s" % [str(p.name), ("  ·  " + ", ".join(chars)) if not chars.is_empty() else ""], 14)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		UIKit.expand(l)
+		row.add_child(l)
+		if int(pid) != 1 and Session.is_server():
+			var id := int(pid)
+			var nm := str(p.name)
+			row.add_child(UIKit.btn("Kick", func(): Session.request({"type": "dm_kick", "pid": id}),
+				"Disconnect %s. Their character stays on the map under your control, and they can join again." % nm))
+			row.add_child(UIKit.btn("Bar", func(): _confirm_bar(id, nm),
+				"Kick %s and keep them out (that name, and the characters they played) until you close the game." % nm))
+		pv.add_child(row)
+	if not Session.is_server():
+		return
+	for key in Session.barred.names:
+		var nm := str(Session.barred.names[key])
+		var row := UIKit.hbox(4)
+		var l := UIKit.lbl("⛔ %s is barred until the game closes" % nm, 13, UIKit.MUTED)
+		UIKit.expand(l)
+		row.add_child(l)
+		row.add_child(UIKit.btn("Let back in", func(): Session.request({"type": "dm_unbar", "name": nm}), "Allow %s to join again" % nm))
+		pv.add_child(row)
+	var ex := UIKit.check("Players may bring a second character", bool(Session.state.get("allow_extra", false)),
+		func(on): Session.request({"type": "dm_allow_extra", "on": on}))
+	ex.tooltip_text = "Checked when a player joins: their Join screen has an optional second character, which comes along only while this is ticked.\n(You can always hand any creature to a player with the owner picker.)"
+	pv.add_child(ex)
+	if Session.game_password != "":
+		pv.add_child(UIKit.lbl("🔒 Players need the password to join.", 12, UIKit.MUTED))
+
+func _confirm_bar(pid: int, nm: String) -> void:
+	var dlg = ConfirmationDialog.new()
+	dlg.title = "Bar %s?" % nm
+	dlg.dialog_text = "%s is disconnected and can't join again, under that name or with the characters they played, until you close this game. Their character stays on the map under your control.\nYou can let them back in from this tab." % nm
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(460, 0)
+	dlg.ok_button_text = "Kick and bar"
+	dlg.confirmed.connect(func():
+		Session.request({"type": "dm_kick", "pid": pid, "bar": true})
+		dlg.queue_free())
+	dlg.canceled.connect(dlg.queue_free)
+	ui.add_child(dlg)
+	dlg.popup_centered()
+
+## Party tab: how players reach this game: the addresses to hand out, what the router said about UPnP, and
+## what to do when it can't help (port forwarding or Tailscale).
+func _build_net_help(ptab: VBoxContainer) -> void:
+	if not Session.is_server() or Session.net_info.is_empty():
+		return
+	var ni: Dictionary = Session.net_info
+	var port := int(ni.get("port", Session.DEFAULT_PORT))
+	var pv := UIKit.section(ptab, "Players outside your home", "dm.party.net", true)
+	var up := str(ni.get("upnp", "off"))
+	var lines: Array = []
+	match up:
+		"trying":
+			lines.append("⏳ Asking your router to open port %d…" % port)
+		"open":
+			lines.append("✅ Your router opened port %d. Players outside your home join with:" % port)
+		"behind":
+			lines.append("⚠ %s%s." % [str(ni.why).left(1).to_upper(), str(ni.why).substr(1)])
+		"failed":
+			lines.append("⚠ Couldn't open port %d on your router: %s." % [port, str(ni.why)])
+		_:
+			lines.append("Your router wasn't asked to open the port (the Host screen's UPnP box was off).")
+	var l := UIKit.lbl("\n".join(lines), 13, UIKit.GOOD if up == "open" else UIKit.INK)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pv.add_child(l)
+	if up == "open" and str(ni.get("public", "")) != "":
+		_address_row(pv, "%s:%d" % [str(ni.public), port], "Your public address: give it to players outside your home")
+	for ip in ni.get("local", []):
+		_address_row(pv, "%s:%d" % [str(ip), port], ("Tailscale: players on your tailnet use this" if Session.is_tailscale(str(ip)) else "Players on your home network use this"))
+	if up != "open":
+		var help := UIKit.lbl("Players outside your home can still get in two ways:\n• Forward UDP port %d on your router to this computer (search \"port forward\" with your router's make).\n• Or everyone installs Tailscale (free) and joins your tailnet; players then use your 100.x address above." % port, 12, UIKit.MUTED)
+		help.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		pv.add_child(help)
+		if up in ["failed", "behind"]:
+			pv.add_child(UIKit.btn("Try UPnP again", func(): Session.open_port(port), "Ask your router again to open port %d" % port))
+
+func _address_row(parent: Control, addr: String, tip: String) -> void:
+	var row := UIKit.hbox(4)
+	var l := UIKit.lbl(addr, 14, UIKit.GOLD)
+	l.tooltip_text = tip
+	l.mouse_filter = Control.MOUSE_FILTER_PASS
+	UIKit.expand(l)
+	row.add_child(l)
+	row.add_child(UIKit.btn("Copy", func():
+		DisplayServer.clipboard_set(addr)
+		_flash("Copied %s." % addr), "Copy %s (%s)" % [addr, tip.to_lower()]))
+	parent.add_child(row)
+
 ## A DM request aimed at the selected PCs (none selected: the server uses the whole party).
 func _pc_req(req: Dictionary) -> Dictionary:
 	var ids: Array = _selection().filter(func(id): return _find(id).get("kind", "") == "pc")
 	if not ids.is_empty():
 		req.cids = ids
+	var away := _away_picks()
+	if not away.is_empty():
+		req.away = away
 	return req
+
+## The away characters ticked for awards (ids of characters that have since come back are dropped).
+func _away_picks() -> Array:
+	if not Session.is_server() or dm_away_sel.is_empty():
+		return []
+	var away := {}
+	for r in Session.roster_rows():
+		if r.away:
+			away[r.id] = true
+	for id in dm_away_sel.keys():
+		if not away.has(id):
+			dm_away_sel.erase(id)
+	return dm_away_sel.keys()
+
+## Party tab: the characters of this game that aren't on the map (their players haven't joined, or the DM
+## sent them away). Ticked ones are included in XP, level, downtime and loot awards.
+func _build_away(ptab: VBoxContainer) -> void:
+	if not Session.is_server() or Session.campaign_name == "":
+		return
+	var rows: Array = Session.roster_rows().filter(func(r): return r.away)
+	if rows.is_empty():
+		return
+	var pv := UIKit.section(ptab, "Away (%d)" % rows.size(), "dm.party.away", true,
+		"Characters of this game that aren't on the map. Each comes back exactly as it was left when its player joins.")
+	var note = UIKit.lbl("Tick a character to include it in XP, level, downtime and loot awards. Its player gets them on joining.", 12, UIKit.MUTED)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pv.add_child(note)
+	for r in rows:
+		var id: String = r.id
+		var nm: String = r.name
+		var line = UIKit.hbox(4)
+		var info := "%s  L%d  ·  %d/%d HP" % [nm, int(r.level), int(r.hp), int(r.max_hp)]
+		if Session.advancement() == "xp":
+			info += "  ·  %s XP" % CharacterSheet._thousands(int(r.xp))
+		if int(r.pending) > 0:
+			info += "  ·  ⬆%d" % int(r.pending)
+		if int(r.companions) > 0:
+			info += "  ·  +%d companion%s" % [int(r.companions), "" if int(r.companions) == 1 else "s"]
+		info += "\n%s" % (("played by %s" % r.player) if str(r.player) != "" else "the DM's character")
+		var tick = UIKit.check("", dm_away_sel.has(id), func(on):
+			if on: dm_away_sel[id] = true
+			else: dm_away_sel.erase(id)
+			_refresh_dm.call_deferred())
+		tick.tooltip_text = "Include %s in awards (XP, levels, downtime, loot)" % nm
+		line.add_child(tick)
+		var il = UIKit.lbl(info, 13, UIKit.GOOD if int(r.pending) > 0 else UIKit.INK)
+		il.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		UIKit.expand(il)
+		line.add_child(il)
+		line.add_child(UIKit.btn("Bring in", func(): Session.request({"type": "dm_roster", "op": "enter", "id": id}),
+			"Put %s on the map under your control, as they were left. Their player takes over by joining; or hand them to someone with the owner picker." % nm))
+		line.add_child(UIKit.btn("✕", func(): _confirm_forget(id, nm), "Drop %s from this game for good" % nm))
+		pv.add_child(line)
+
+func _confirm_forget(id: String, nm: String) -> void:
+	var dlg = ConfirmationDialog.new()
+	dlg.title = "Drop %s from this game?" % nm
+	dlg.dialog_text = "%s will no longer be part of \"%s\": its hit points, spent slots and place in this game are forgotten.\nThe player's own character file is not touched, so they can join again as a newcomer." % [nm, Session.campaign_name]
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(460, 0)
+	dlg.ok_button_text = "Drop from the game"
+	dlg.confirmed.connect(func():
+		Session.request({"type": "dm_roster", "op": "forget", "id": id})
+		dlg.queue_free())
+	dlg.canceled.connect(dlg.queue_free)
+	ui.add_child(dlg)
+	dlg.popup_centered()
+
+## Party tab: when the game was last saved, and a button to save it now.
+func _build_save_box(ptab: VBoxContainer) -> void:
+	if not Session.is_server():
+		return
+	var pv := UIKit.section(ptab, "Saved game", "dm.party.save", true)
+	var text := "A solo game isn't saved. Host a game to keep it under its name."
+	var col: Color = UIKit.MUTED
+	if Session.campaign_name != "":
+		var ls: Dictionary = Session.last_save
+		if not ls.ok:
+			text = "⚠ Not saved: %s. Retrying every minute; the last good save%s is untouched." % [str(ls.error), (" (%s)" % UIKit.when_text(int(ls.t))) if int(ls.t) > 0 else ""]
+			col = UIKit.BAD
+		elif int(ls.t) > 0:
+			text = "💾 \"%s\" saved %s. Saves itself every minute, after each fight and when you leave." % [Session.campaign_name, UIKit.when_text(int(ls.t))]
+		else:
+			text = "💾 \"%s\" saves itself every minute, after each fight and when you leave." % Session.campaign_name
+	var l = UIKit.lbl(text, 12, col)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pv.add_child(l)
+	if Session.campaign_name != "":
+		var srow = UIKit.hbox(4)
+		srow.add_child(UIKit.expand(UIKit.btn("Save now", func(): Session.request({"type": "dm_save"}),
+			"Write the whole game to disk now: every scene, every character as it stands (on the map or away), the shop and your settings. Host \"%s\" again to carry on from here." % Session.campaign_name)))
+		srow.add_child(UIKit.expand(UIKit.btn("Export…", _export_dialog,
+			"Save the whole game as one .%s file to move it to another computer: scenes, maps, characters, custom monsters, pictures, handouts and notes. Import it from the Host screen there." % CharacterStore.EXPORT_EXT)))
+		pv.add_child(srow)
+
+## Pick where to write the exported game (Session.export_campaign).
+func _export_dialog() -> void:
+	var fd := FileDialog.new()
+	fd.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	fd.access = FileDialog.ACCESS_FILESYSTEM
+	fd.use_native_dialog = true
+	fd.filters = PackedStringArray(["*.%s ; Dicehollow campaign" % CharacterStore.EXPORT_EXT])
+	fd.current_file = "%s.%s" % [Session.campaign_name.validate_filename(), CharacterStore.EXPORT_EXT]
+	fd.file_selected.connect(func(path): Session.export_campaign(path); fd.queue_free())
+	fd.canceled.connect(fd.queue_free)
+	add_child(fd)
+	fd.popup_centered_ratio(0.6)
 
 # ================================================================ character sheets & levelling
 
@@ -1417,6 +1937,7 @@ func _sync_tokens(events: Array) -> void:
 			tokens[c.id] = tk
 			tk.position = _token_pos(c)
 		tk.setup(c)
+		tk.z_index = 1 if c.has("mount") else 0   # a rider is drawn over its mount
 		if _is_hidden(c.id):
 			tk.modulate.a = 0.35
 			tk.visible = not fog_preview
@@ -1447,11 +1968,13 @@ func _update_fog() -> void:
 		fog_view = party if fog_preview else {}
 		map_view.fog = party
 		map_view.fog_dm = not fog_preview
+		map_view.show_secrets = not fog_preview
 		map_view.terrain_hint = not fog_preview
 	else:
 		fog_view = Fog.view_for(eng, Session.my_peer())
 		map_view.fog = fog_view
 		map_view.fog_dm = false
+		map_view.show_secrets = false
 		map_view.terrain_hint = false
 	map_view.queue_redraw()
 	# Players lose sight of (and their selection of) a creature that slips into the fog.
@@ -1503,6 +2026,11 @@ func _play_events() -> void:
 				# Projectiles hold the next event (usually the damage number) until they land.
 				var wait = _spawn_fx(e, snd)
 				await get_tree().create_timer(maxf(0.14, wait)).timeout
+			"undo":
+				# The DM took a step back: rolls still showing were for something that no longer happened.
+				if dice_tray != null:
+					dice_tray.mark_undone()
+				Sfx.play("click", 0.0)
 			"dice":
 				if _show_dice(e):
 					Sfx.play("dice")
@@ -1711,6 +2239,11 @@ func _token_at(p):
 func _token_pos(c: Dictionary) -> Vector2:
 	var base = Vector2(c.pos) * CELL
 	var eng: CombatEngine = Session.vengine
+	# A rider is drawn smaller, sitting on the middle of its mount (see token.gd RIDER_SCALE).
+	if eng != null and c.has("mount"):
+		var m: Dictionary = eng.mount_of(c)
+		if not m.is_empty():
+			return Vector2(m.pos) * CELL + _rider_offset(c, m)
 	if eng == null or not eng.in_rope(c):
 		return base
 	var i: int = 0
@@ -1720,13 +2253,21 @@ func _token_pos(c: Dictionary) -> Vector2:
 		i += 1
 	return base + Vector2((i % 2) * CELL * 0.5, -(i / 2) * CELL * 0.5)
 
-## Whoever the pointer is on: a creature up in a Rope Trick space if it is over that creature's
-## (half-size) token, otherwise whoever stands in `cell`.
+## Where a rider's (smaller) token sits on its mount's: centred, riding high on its top edge so the mount's
+## own picture or initials stay readable underneath.
+func _rider_offset(c: Dictionary, m: Dictionary) -> Vector2:
+	var msz: float = float(m.get("form", {}).get("sz", m.get("sz", 1))) if not m.get("form", {}).is_empty() else float(m.get("sz", 1))
+	var rsz: float = float(c.get("sz", 1)) * TokenScript.RIDER_SCALE
+	return Vector2((msz - rsz) * 0.5, -0.16 * msz) * CELL
+
+## Whoever the pointer is on: a creature up in a Rope Trick space or a rider if it is over that creature's
+## (smaller) token, otherwise whoever stands in `cell` (for a mounted pair, the mount).
 func _creature_at_pointer(cell: Vector2i) -> Dictionary:
 	var eng: CombatEngine = Session.vengine
 	var mp = get_global_mouse_position()
 	for c in Session.vstate.combatants.values():
-		if eng.in_rope(c) and not c.get("dead", false) and tokens.has(c.id):
+		var small: bool = eng.in_rope(c) or (c.has("mount") and not eng.mount_of(c).is_empty())
+		if small and not c.get("dead", false) and tokens.has(c.id):
 			var tk = tokens[c.id]
 			if Rect2(tk.position, Vector2.ONE * tk.cells() * CELL * tk.scale.x).has_point(mp) and _seen(c):
 				return c
@@ -1785,10 +2326,11 @@ func _refresh_ui() -> void:
 		control_cid = cur.id
 	elif not _can_control(eng.C(control_cid)):
 		control_cid = ""
-		for c in st.combatants.values():
-			if int(c.owner) == Session.my_peer() and not c.dead and (Session.role != "dm" or c.kind == "pc"):
-				control_cid = c.id
-				break
+		# Your character first; failing that, a creature you run (a familiar, a steed).
+		for want_pc in [true, false]:
+			for c in st.combatants.values():
+				if control_cid == "" and int(c.owner) == Session.my_peer() and not c.dead and (c.kind == "pc") == want_pc and (Session.role != "dm" or c.kind == "pc"):
+					control_cid = c.id
 	if st.in_combat and not cur.is_empty() and cur.id != last_turn_id:
 		last_turn_id = cur.id
 		if _can_control(cur) and not Session.is_dm() or (Session.is_dm() and cur.kind == "pc" and int(cur.owner) == 1):
@@ -1845,6 +2387,9 @@ func _refresh_ui() -> void:
 			stream_chk.disabled = st.get("stream", {}).is_empty()
 		if bg_top_chk:
 			bg_top_chk.set_pressed_no_signal(bool(st.get("bg_top", false)))
+		_sync_grid_controls(st)
+		if _align_open():
+			bg_align.sync_from_state()
 	title_lbl.text = str(st.get("name", "Dicehollow"))
 	round_lbl.text = ("Round %d — %s's turn" % [st.round, cur.get("name", "")]) if st.in_combat else ("Exploration (no combat)" + ("  •  You are the DM" if Session.is_dm() else ""))
 	_reset_hurt()
@@ -1858,10 +2403,13 @@ func _refresh_ui() -> void:
 		_preview_at(map_view.hover)
 	_check_pending_hit()
 	_check_pending_fix()
+	_refresh_undo()
+	_refresh_calls()
 	if is_instance_valid(sheet_win) and not Session.vengine.C(sheet_cid).is_empty():
 		sheet_win.update_live(Session.vengine.C(sheet_cid), Session.pending_levels(sheet_cid))
 	_refresh_scenes()
 	_refresh_restcast()
+	_refresh_prepare()
 	if places_btn != null:
 		places_btn.visible = not _places().is_empty()
 	if is_instance_valid(places_win) and not places_win.is_queued_for_deletion() and str(_places()) != str(places_win.get_meta("rows", "")):
@@ -1878,8 +2426,15 @@ func _fix_target() -> Dictionary:
 		return sel
 	return Session.vengine.C(control_cid)
 
-## The menu of roll-fixing abilities for the creature this player controls. A tick means "use it
-## automatically"; unticked, the game asks each time.
+const FIX_MODES := ["ask", "auto", "never"]
+const FIX_MODE_TEXT := {"ask": "ask me", "auto": "automatic", "never": "off"}
+
+func _fix_item_text(id: String, mode: String) -> String:
+	return "%s:  %s" % [str(EngineBase.FIX_NAMES.get(id, id)), str(FIX_MODE_TEXT.get(mode, mode))]
+
+## The menu of ask-first abilities (reaction spells, Lucky and the like) for the creature this player controls:
+## each is set to "ask me" (the game asks each time), "automatic" (the game decides) or "off" (never used, no
+## question). Clicking an entry moves it on to the next setting; each entry's metadata is [id, mode].
 func _fill_fix_menu(pm: PopupMenu) -> void:
 	pm.clear()
 	var c: Dictionary = _fix_target()
@@ -1887,14 +2442,14 @@ func _fill_fix_menu(pm: PopupMenu) -> void:
 		pm.add_item("No character selected")
 		pm.set_item_disabled(0, true)
 		return
-	pm.add_separator("Use automatically (otherwise ask first)")
-	var auto: Dictionary = c.get("toggles", {}).get("auto_fix", {})
+	pm.add_separator("%s: click to change (ask me / automatic / off)" % str(c.name))
 	var i := 1
 	for id in EngineBase.fix_owned(c):
-		pm.add_check_item(str(EngineBase.FIX_NAMES[id]), i)
+		var mode: String = EngineBase.fix_mode(c, str(id))
+		pm.add_item(_fix_item_text(str(id), mode), i)
 		var idx := pm.get_item_index(i)
-		pm.set_item_metadata(idx, id)
-		pm.set_item_checked(idx, bool(auto.get(id, false)))
+		pm.set_item_metadata(idx, [str(id), mode])
+		pm.set_item_tooltip(idx, "Ask me: the game stops and asks before using it. Automatic: the game uses it when it judges it worth it. Off: never used and never asked about, until you switch it back.")
 		i += 1
 
 ## A roll-fixing ability a character may use (Lucky...): ask the player who decides.
@@ -1925,12 +2480,27 @@ func _check_pending_fix() -> void:
 		fix_detail.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		fix_detail.custom_minimum_size = Vector2(440, 0)
 		v.add_child(fix_detail)
-		var row := UIKit.hbox(8)
-		row.add_child(UIKit.btn("Yes, use it", func(): _answer_fix(true)))
-		row.add_child(UIKit.btn("No", func(): _answer_fix(false)))
-		v.add_child(row)
+		fix_row = HFlowContainer.new()
+		fix_row.add_theme_constant_override("h_separation", 8)
+		fix_row.add_theme_constant_override("v_separation", 6)
+		v.add_child(fix_row)
 		fix_panel.add_child(v)
 		ui.add_child(fix_panel)
+	if fix_id != str(p.id):
+		# The buttons: yes / no, or one per way to use it (Counterspell's slot levels), and a way to stop the
+		# questions about this ability (it is switched off until turned back on in the 🎲 menu).
+		for b in fix_row.get_children():
+			fix_row.remove_child(b)
+			b.queue_free()
+		if p.has("options"):
+			for o in p.options:
+				var val: int = int(o[1])
+				fix_row.add_child(UIKit.btn(str(o[0]), func(): _answer_fix(true, val)))
+		else:
+			fix_row.add_child(UIKit.btn("Yes, use it", func(): _answer_fix(true)))
+		fix_row.add_child(UIKit.btn("No", func(): _answer_fix(false)))
+		fix_row.add_child(UIKit.btn("No, stop asking", func(): _answer_fix(false, 0, true),
+			"Not now, and don't ask about %s again. It is switched off until you set it back to \"ask me\" in the 🎲 menu beside Auto Turn." % str(EngineBase.FIX_NAMES.get(str(p.key), "this"))))
 	fix_id = str(p.id)
 	fix_title.text = str(p.title)
 	fix_detail.text = str(p.detail)
@@ -1941,10 +2511,214 @@ func _check_pending_fix() -> void:
 	fix_for.visible = owner_name != ""
 	fix_panel.visible = true
 
-func _answer_fix(use: bool) -> void:
+## The Undo button (DM), the "ask to undo my move" button (player) and the DM's box answering such a request.
+func _refresh_undo() -> void:
+	var st: Dictionary = Session.state
+	var u: Dictionary = st.get("undo", {})
+	var ask: Dictionary = st.get("undo_ask", {})
+	if undo_btn != null:
+		undo_btn.disabled = u.is_empty()
+		undo_btn.text = ("↶ Undo: %s" % str(u.label)) if not u.is_empty() else "↶ Undo (nothing yet)"
+		undo_btn.tooltip_text = "Take back the last thing that happened (Ctrl+Z)%s. The last 20 steps can be undone, one at a time." % \
+			((": %s. %d step%s kept" % [str(u.label), int(u.n), "" if int(u.n) == 1 else "s"]) if not u.is_empty() else "")
+	if undo_ask_btn != null:
+		var mine: bool = not Session.is_dm() and not u.is_empty() and str(u.type) == "move" and int(u.peer) == Session.my_peer()
+		undo_ask_btn.visible = mine or (not ask.is_empty() and int(ask.peer) == Session.my_peer())
+		undo_ask_btn.disabled = not ask.is_empty()
+		undo_ask_btn.text = "↶ Waiting for the DM…" if not ask.is_empty() else "↶ Ask to undo move"
+	if not Session.is_dm():
+		return
+	if ask.is_empty():
+		if undo_ask_panel != null:
+			undo_ask_panel.visible = false
+		return
+	if undo_ask_panel == null:
+		undo_ask_panel = UIKit.panel(null, Color("#2a2338"), UIKit.GOLD)
+		undo_ask_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+		undo_ask_panel.offset_top = 150
+		undo_ask_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		var v := UIKit.vbox(6)
+		v.add_child(UIKit.lbl("↶ Undo request", 20, UIKit.GOLD))
+		undo_ask_lbl = UIKit.lbl("", 16)
+		undo_ask_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		undo_ask_lbl.custom_minimum_size = Vector2(420, 0)
+		v.add_child(undo_ask_lbl)
+		var row := UIKit.hbox(8)
+		row.add_child(UIKit.btn("Undo it", func(): Session.request({"type": "undo_answer", "ok": true}), "Take the move back: the character returns to where it was."))
+		row.add_child(UIKit.btn("Keep the move", func(): Session.request({"type": "undo_answer", "ok": false})))
+		v.add_child(row)
+		undo_ask_panel.add_child(v)
+		ui.add_child(undo_ask_panel)
+	undo_ask_lbl.text = "%s asks to undo: %s." % [str(ask.name), str(ask.label)]
+	undo_ask_panel.visible = true
+
+## Called checks (Session "called checks"). A player sees a prompt while any of their creatures still has to
+## roll; the DM sees every open call: who has rolled, each total with ✓ / ✗ against the DC (kept on the host,
+## never sent to players), Roll buttons for anyone (an absent player), "Roll for the rest" and Close.
+func _refresh_calls() -> void:
+	var calls: Array = Session.state.get("check_calls", [])
+	var dm: bool = Session.is_dm()
+	var eng: CombatEngine = Session.engine
+	var shown: Array = []
+	for cl in calls:
+		var waiting: Array = Session.call_waiting(cl)
+		if dm or waiting.any(func(cid): return int(eng.C(str(cid)).get("owner", 0)) == Session.my_peer()):
+			shown.append(cl)
+	# A roll-fixing question (Guidance, Bardic Inspiration) sits in the same spot and comes first.
+	var asking: bool = fix_panel != null and fix_panel.visible
+	var sig: String = str(shown) + str(asking)
+	if dm:
+		for cl in shown:
+			sig += str(Session.call_dc(str(cl.id)))
+	if sig == call_sig and call_panel != null:
+		return
+	call_sig = sig
+	if shown.is_empty() or asking:
+		if call_panel != null:
+			call_panel.visible = false
+		return
+	if call_panel == null:
+		call_panel = UIKit.panel(null, Color("#2a2338"), UIKit.GOLD)
+		call_panel.name = "CallPanel"
+		call_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+		call_panel.offset_top = 150
+		call_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		call_box = UIKit.vbox(6)
+		call_box.custom_minimum_size = Vector2(380, 0)
+		call_panel.add_child(call_box)
+		ui.add_child(call_panel)
+	for ch in call_box.get_children():
+		call_box.remove_child(ch)
+		ch.queue_free()
+	for cl in shown:
+		var cid_call: String = str(cl.id)
+		var dc: int = Session.call_dc(cid_call) if dm else 0
+		var head: String = "📣 %s check%s" % [str(cl.label), " (group)" if cl.get("group", false) else ""]
+		if dm:
+			head += "  ·  DC %d" % dc if dc > 0 else "  ·  no DC"
+		elif int(cl.get("adv", 0)) != 0:
+			head += "  ·  with %s" % ("advantage" if int(cl.adv) > 0 else "disadvantage")
+		call_box.add_child(UIKit.lbl(head, 18, UIKit.GOLD))
+		if not dm:
+			call_box.add_child(UIKit.lbl("The DM asks for this check. Your total goes in the log; the DM tells you how it went.", 13, UIKit.MUTED))
+		var passed := 0
+		for cid in cl.cids:
+			var t: Dictionary = eng.C(str(cid))
+			if t.is_empty():
+				continue
+			if cl.rolled.has(str(cid)):
+				var tot: int = int(cl.rolled[str(cid)])
+				var mark := ""
+				if dm and dc > 0:
+					mark = "   ✓" if tot >= dc else "   ✗"
+					if tot >= dc:
+						passed += 1
+				call_box.add_child(UIKit.lbl("%s: %d%s" % [str(t.name), tot, mark], 15, Color("#9fe39f") if mark == "   ✓" else (Color("#ff9c8f") if mark != "" else UIKit.INK)))
+			elif not eng.alive(t):
+				continue
+			elif dm or int(t.get("owner", 0)) == Session.my_peer():
+				var who_id: String = str(cid)
+				call_box.add_child(UIKit.btn("🎲 Roll %s for %s" % [str(cl.label), str(t.name)], func(): Session.request({"type": "call_roll", "id": cid_call, "cid": who_id}),
+					"Roll it now. Inspiration (if you ticked Use Inspiration), Guidance, Help and Bardic Inspiration all count."))
+			else:
+				call_box.add_child(UIKit.lbl("%s: waiting…" % str(t.name), 15, UIKit.MUTED))
+		if dm:
+			var waiting: Array = Session.call_waiting(cl)
+			if waiting.is_empty() and dc > 0 and cl.get("group", false):
+				var ok: bool = passed * 2 >= cl.rolled.size()
+				call_box.add_child(UIKit.lbl("Group: %d of %d succeed, so the group %s." % [passed, cl.rolled.size(), "succeeds" if ok else "fails"], 15, Color("#9fe39f") if ok else Color("#ff9c8f")))
+			var row := UIKit.hbox(8)
+			if not waiting.is_empty():
+				row.add_child(UIKit.btn("Roll for the rest (%d)" % waiting.size(), func(): Session.request({"type": "call_roll", "id": cid_call, "cid": "*"}),
+					"Roll for everyone who hasn't rolled yet (an absent or slow player)."))
+			row.add_child(UIKit.btn("Close", func(): Session.request({"type": "dm_call_close", "id": cid_call}),
+				"Done with this check. Anyone who hadn't rolled loses the prompt."))
+			call_box.add_child(row)
+	call_panel.visible = true
+
+## Start Combat: a short list of every creature on the map. Tick who is sneaking and press Roll Stealth to have
+## the game work out who is surprised (each sneaker's Stealth against everyone else's passive Perception), or
+## tick the Surprised boxes by hand. Surprised creatures lose their first turn (PHB p.189).
+func _open_surprise() -> void:
+	if is_instance_valid(surprise_win):
+		surprise_win.close()
+	var eng: CombatEngine = Session.engine
+	# Every creature that will take turns (summons and familiars too: each is surprised or not on its own).
+	var who: Array = eng.all_combatants().filter(func(o): return eng.alive(o) and not eng.is_controlled_mount(o))
+	if who.is_empty():
+		Session.request({"type": "dm_start_combat"})
+		return
+	surprise_rows = {}
+	surprise_win = DialogPanel.new("⚔ Start combat: surprise?", Vector2(560, 560))
+	var intro := UIKit.lbl("Anyone caught unaware is surprised: they lose their first turn and can't react until it ends. Tick who is sneaking and roll their Stealth, or tick Surprised yourself. Leave everything unticked for a normal start.", 13, UIKit.MUTED)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	surprise_win.body.add_child(intro)
+	var grid := GridContainer.new()
+	grid.columns = 4
+	grid.add_theme_constant_override("h_separation", 12)
+	for h in ["Creature", "Sneaking", "Surprised", "Stealth"]:
+		grid.add_child(UIKit.lbl(h, 13, UIKit.GOLD))
+	who.sort_custom(func(a, b): return [a.team, str(a.name)] < [b.team, str(b.name)])
+	for o in who:
+		var nl := UIKit.lbl("%s%s" % [str(o.name), "  (party)" if o.team == "party" else ""], 14, UIKit.GOOD if o.team == "party" else UIKit.INK)
+		UIKit.expand(nl)
+		grid.add_child(nl)
+		var sn := CheckBox.new()
+		sn.tooltip_text = "This creature is creeping up: it rolls Stealth"
+		grid.add_child(sn)
+		var sp := CheckBox.new()
+		sp.tooltip_text = "Surprised: loses its first turn"
+		grid.add_child(sp)
+		var rl := UIKit.lbl("", 13, UIKit.MUTED)
+		grid.add_child(rl)
+		surprise_rows[str(o.id)] = {"sneak": sn, "surp": sp, "roll": rl}
+	var sc := UIKit.scroll(grid)
+	UIKit.expand(sc, true, true)
+	surprise_win.body.add_child(sc)
+	var res_lbl := UIKit.lbl("", 13, UIKit.MUTED)
+	res_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	surprise_win.body.add_child(res_lbl)
+	var row := UIKit.hbox(6)
+	row.add_child(UIKit.expand(UIKit.btn("🎲 Roll Stealth", func(): _roll_surprise(res_lbl),
+		"Each creature ticked as sneaking rolls Stealth once. Anyone on the other side whose passive Perception (−5 in dim light) beats none of those rolls, or who can't see them in the dark, is ticked as surprised. Only you see the rolls. Change any tick before starting.")))
+	row.add_child(UIKit.expand(UIKit.btn("⚔ Start combat", func():
+		var caught: Array = []
+		for id in surprise_rows:
+			if surprise_rows[id].surp.button_pressed:
+				caught.append(id)
+		Session.request({"type": "dm_start_combat", "surprised": caught})
+		surprise_win.close(), "Roll initiative and start the fight; the ticked creatures are surprised.")))
+	surprise_win.body.add_child(row)
+	ui.add_child(surprise_win)
+
+func _roll_surprise(res_lbl: Label) -> void:
+	var sneakers: Array = []
+	for id in surprise_rows:
+		if surprise_rows[id].sneak.button_pressed:
+			sneakers.append(id)
+	if sneakers.is_empty():
+		res_lbl.text = "Tick at least one creature as sneaking first."
+		return
+	var r: Dictionary = Session.engine.surprise_check(sneakers)
+	Session.engine.events = []   # the rolls are for the DM's eyes only
+	for id in surprise_rows:
+		var row: Dictionary = surprise_rows[id]
+		row.roll.text = str(r.rolls[id]) if r.rolls.has(id) else ""
+		row.surp.button_pressed = id in r.surprised
+	var names: PackedStringArray = []
+	for id in r.surprised:
+		names.append(str(Session.engine.C(str(id)).get("name", id)))
+	res_lbl.text = ("Surprised: %s." % ", ".join(names)) if not names.is_empty() else "Nobody is surprised: someone on each side noticed the sneakers."
+
+func _answer_fix(use: bool, value := 0, never := false) -> void:
 	if fix_id == "":
 		return
-	Session.request({"type": "fix_choice", "id": fix_id, "use": use})
+	var req := {"type": "fix_choice", "id": fix_id, "use": use}
+	if value > 0:
+		req.value = value
+	if never:
+		req.never = true
+	Session.request(req)
 	fix_id = ""
 	if fix_panel != null:
 		fix_panel.visible = false
@@ -1958,7 +2732,7 @@ func _check_pending_hit() -> void:
 	if not _can_control(Session.vengine.C(str(p.cid))):
 		return
 	shown_hit = str(p.id)
-	_ask_hit(p, {}, ["smite", "stunning", "maneuvers"])
+	_ask_hit(p, {}, ["smite", "eldritch_smite", "stunning", "maneuvers"])
 
 func _ask_hit(p: Dictionary, picks: Dictionary, left: Array) -> void:
 	var ch: Dictionary = p.choices
@@ -1981,6 +2755,9 @@ func _ask_hit(p: Dictionary, picks: Dictionary, left: Array) -> void:
 			for L in ch.smite:
 				var n: int = (mini(5, 1 + int(L)) + extra) * (2 if crit else 1)
 				items.append([L, "Divine Smite with a level %d slot: %dd8 radiant" % [L, n]])
+		"eldritch_smite":
+			items.append([false, "No Eldritch Smite"])
+			items.append([true, "Eldritch Smite (a pact slot): %dd8 force, Huge or smaller knocked prone" % (int(ch.eldritch_smite) * (2 if crit else 1))])
 		"stunning":
 			items.append([false, "No Stunning Strike"])
 			items.append([true, "Stunning Strike (1 ki): CON save or stunned"])
@@ -2222,6 +2999,13 @@ func _refresh_card() -> void:
 	var info_l = UIKit.lbl(info, 13, UIKit.MUTED)
 	info_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(info_l)
+	# In the saddle: whose legs the movement is.
+	var ridden: Dictionary = eng.mount_of(c) if c.has("mount") else {}
+	if not ridden.is_empty():
+		var ctl: bool = str(ridden.get("mount_mode", "controlled")) == "controlled"
+		var ride_l = UIKit.lbl("🐎 Riding %s: %s" % [str(ridden.name), ("it moves where you click, %d ft a turn" % eng.eff_speed(ridden)) if ctl else "it acts on its own turn and carries you"], 12, Color("#ffd166"))
+		ride_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		v.add_child(ride_l)
 	var res_txt = ""
 	if c.slots_max.size() > 0:
 		var parts: PackedStringArray = []
@@ -2413,6 +3197,8 @@ func _refresh_inspect() -> void:
 	var dm = Session.is_dm()
 	var sel := _selection()
 	var c = _find(selected_cid)
+	if c.is_empty() and dm and sel_obj.x >= 0 and _build_object_editor():
+		return
 	if c.is_empty():
 		inspect_box.add_child(UIKit.lbl("Click a token to inspect it." + ("\nCtrl+click to select several." if dm else ""), 14, UIKit.MUTED))
 		_add_guide(dm)
@@ -2444,6 +3230,17 @@ func _refresh_inspect() -> void:
 			if Session.vstate.in_combat and c.id in Session.vstate.order:
 				hp_line += "   Init %d" % int(c.get("init", 0))
 			inspect_box.add_child(UIKit.lbl(hp_line, 14))
+			var marks: PackedStringArray = []
+			if c.get("inspiration", false):
+				marks.append("✨ Inspiration%s" % (" (ready to use)" if c.get("toggles", {}).get("use_insp", false) else ""))
+			if eng.manual_cover(c) > 0:
+				marks.append("🛡 %s" % str(EngineBase.COVER_NAMES[eng.manual_cover(c)]).capitalize())
+			if c.get("surprised", false):
+				marks.append("⚠ Surprised")
+			if c.get("toggles", {}).get("knockout", false):
+				marks.append("👊 Knocks out")
+			if not marks.is_empty():
+				inspect_box.add_child(UIKit.lbl("   ".join(marks), 13, UIKit.GOLD))
 			if c.kind == "pc" and c.hp <= 0 and not c.death.get("dead", false):
 				inspect_box.add_child(UIKit.lbl("Dying: ✓%d  ✗%d%s" % [c.death.s, c.death.f, "  (stable)" if c.death.get("stable", false) else ""], 13, Color("#ff9c8f")))
 		else:
@@ -2454,11 +3251,25 @@ func _refresh_inspect() -> void:
 			ab.append("%s %d" % [a.to_upper(), int(c.scores.get(a, 10))])
 		inspect_box.add_child(UIKit.lbl("  ".join(ab), 11, UIKit.MUTED))
 		if see and int(c.get("passive", 0)) > 0:
-			inspect_box.add_child(UIKit.lbl("Passive Perception %d" % int(c.passive), 11, UIKit.MUTED))
+			inspect_box.add_child(UIKit.lbl("Passive  Perception %d · Investigation %d · Insight %d" % [eng.passive_score(c, "perception"),
+				eng.passive_score(c, "investigation"), eng.passive_score(c, "insight")], 11, UIKit.MUTED))
 		for e in c.effects:
 			if e.get("name", "") != "":
 				inspect_box.add_child(UIKit.lbl("• %s%s" % [e.name, (" (%d rd)" % int(e.rounds)) if int(e.get("rounds", 0)) < 100 else ""], 12, Color("#e0a0ff")))
-		if c.kind == "monster" and see:
+		# Riding, or ridden.
+		var its_mount: Dictionary = eng.mount_of(c) if c.has("mount") else {}
+		var its_rider: Dictionary = eng.rider_of(c) if c.has("rider") else {}
+		if not its_mount.is_empty():
+			var mmode: String = str(its_mount.get("mount_mode", "controlled"))
+			inspect_box.add_child(UIKit.lbl("🐎 Riding %s (%s)" % [str(its_mount.name), mmode], 12, Color("#ffd166")))
+			if dm:
+				var rid: String = c.id
+				var to_mode: String = "independent" if mmode == "controlled" else "controlled"
+				inspect_box.add_child(UIKit.btn("Mount: make it %s" % to_mode, func(): Session.request({"type": "dm_mount_mode", "cid": rid, "mode": to_mode}),
+					"Controlled: the mount moves on its rider's turn and can only Dash, Disengage or Dodge. Independent: it takes its own turn and can attack, but goes where it chooses. The DM can set either for any mount."))
+		elif not its_rider.is_empty():
+			inspect_box.add_child(UIKit.lbl("🐎 Ridden by %s (%s mount)" % [str(its_rider.name), str(c.get("mount_mode", "controlled"))], 12, Color("#ffd166")))
+		if (c.kind == "monster" or (c.kind == "summon" and str(c.get("monster_id", "")) != "")) and see:
 			var txt = ""
 			for a in c.attacks:
 				txt += "[b]%s[/b] %s\n" % [a.name, eng._weapon_desc(a)]
@@ -2474,6 +3285,9 @@ func _refresh_inspect() -> void:
 	var rollable: bool = dm or (_can_control(c) and sel.size() == 1)
 	if rollable and not sel.any(func(id): return _is_hidden(id)):
 		_build_roll_box(dm, UIKit.section(inspect_box, "Roll a check or save", "inspect.roll", true))
+	if not sel.any(func(id): return _is_hidden(id)):
+		_build_cover_row(dm, sel, c)
+		_build_inspiration_row(dm, sel, c)
 	if not dm:
 		return
 	var box := UIKit.section(inspect_box, "DM: hit points & conditions", "inspect.dm", true)
@@ -2521,6 +3335,20 @@ func _refresh_inspect() -> void:
 	h3.add_child(UIKit.btn("＋", func(): Session.request(_sel_req({"type": "dm_exhaustion", "delta": 1})), "Add a level of exhaustion"))
 	h3.add_child(UIKit.btn("－", func(): Session.request(_sel_req({"type": "dm_exhaustion", "delta": -1})), "Remove a level of exhaustion"))
 	box.add_child(h3)
+	# A fall (PHB p.183): 1d6 per 10 ft, prone. Anyone who can cast Feather Fall is asked first.
+	var hfall = UIKit.hbox(4)
+	var fs = UIKit.spin(10, 500, dm_fall_ft, func(v): dm_fall_ft = int(v), 10)
+	fs.update_on_text_changed = true
+	fs.suffix = "ft"
+	fs.tooltip_text = "How far the selected creatures fall"
+	UIKit.expand(fs)
+	hfall.add_child(fs)
+	hfall.add_child(UIKit.expand(UIKit.btn("⬇ Fall", func(): Session.request(_sel_req({"type": "dm_fall", "feet": dm_fall_ft})),
+		"The selected creatures fall this far: 1d6 bludgeoning per 10 ft (20d6 at most) and they land prone. A character with Feather Fall within 60 ft is asked whether to cast it first.")))
+	box.add_child(hfall)
+	# Single creature: fix any number by hand (folded away by default).
+	if sel.size() == 1 and not _is_hidden(c.id):
+		_build_dm_edit(c)
 	# Single-creature tools: initiative, name, owner (folded away by default: rarely needed mid-fight).
 	if sel.size() == 1 and not _is_hidden(c.id):
 		var more := UIKit.section(inspect_box, "DM: initiative, name & player", "inspect.dm_more", false)
@@ -2540,11 +3368,14 @@ func _refresh_inspect() -> void:
 		ne.text_submitted.connect(do_rename)
 		hn.add_child(UIKit.btn("Rename", do_rename))
 		more.add_child(hn)
-		if c.kind == "pc" and Session.players.size() > 1:
+		# Who runs it: a character, or any other creature the DM wants a player to play (a hireling, a pet, a mount).
+		if Session.players.size() > 1:
 			var owners: Array = []
 			for pid in Session.players:
-				owners.append([int(pid), "Played by " + str(Session.players[pid].name)])
-			more.add_child(UIKit.option(owners, int(c.owner), func(id): Session.request({"type": "dm_owner", "cid": c.id, "owner": id})))
+				owners.append([int(pid), ("Played by " if c.kind == "pc" else "Run by ") + str(Session.players[pid].name)])
+			var own_opt = UIKit.option(owners, int(c.owner), func(id): Session.request({"type": "dm_owner", "cid": c.id, "owner": id}))
+			own_opt.tooltip_text = "Hand this creature to a player: they move it and choose its actions on its turn. (Switch side makes it fight for the party.)"
+			more.add_child(own_opt)
 	var h4 = UIKit.hbox(4)
 	var any_pc: bool = sel.any(func(id): return _find(id).kind == "pc")
 	if not any_pc:
@@ -2555,6 +3386,287 @@ func _refresh_inspect() -> void:
 		h4.add_child(UIKit.expand(UIKit.btn("Switch side", func(): Session.request(_sel_req({"type": "dm_team"})))))
 	h4.add_child(UIKit.expand(UIKit.btn("Remove", func(): _remove_selected(), "Remove from the map (Delete)")))
 	box.add_child(h4)
+
+## Cover by hand (PHB p.196): none, half (+2) or three-quarters (+5) to AC and DEX saves, until the creature moves.
+## The DM sets it on any creature; a player on their own.
+## The DM's controls for the door or trap picked with "Change a door or trap" (sel_obj). False when there's none.
+func _build_object_editor() -> bool:
+	var objs: Array = MapObjects.at(Session.vstate, sel_obj).filter(func(ob): return MapObjects.is_door(ob) or MapObjects.is_trap(ob) or MapObjects.is_lamp(ob))
+	if objs.is_empty():
+		sel_obj = Vector2i(-1, -1)
+		return false
+	var o: Dictionary = objs[0]
+	var at := sel_obj
+	inspect_box.add_child(UIKit.lbl(MapObjects.name_of(o), 18, UIKit.GOLD))
+	var info := UIKit.rich(MapObjects.tip(o, true), true)
+	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	inspect_box.add_child(info)
+	var door_req := func(op: String, extra := {}):
+		var r := {"type": "dm_door", "at": at, "op": op}
+		r.merge(extra)
+		Session.request(r)
+	var trap_req := func(op: String, params := {}):
+		Session.request({"type": "dm_trap", "at": at, "op": op, "params": params})
+	if MapObjects.is_door(o):
+		var r1 := UIKit.hbox(4)
+		r1.add_child(UIKit.expand(UIKit.btn("Close" if o.get("open", false) else "Open", func(): door_req.call("close" if o.get("open", false) else "open"))))
+		r1.add_child(UIKit.expand(UIKit.btn("Unlock" if o.get("locked", false) else "Lock", func(): door_req.call("unlock" if o.get("locked", false) else "lock", {"dc": int(o.get("dc", place_dc))}),
+			"A locked door must be picked (thieves' tools), forced (Strength) or broken down")))
+		inspect_box.add_child(r1)
+		var r2 := UIKit.hbox(4)
+		r2.add_child(UIKit.expand(UIKit.lbl("Lock DC", 13, UIKit.MUTED)))
+		r2.add_child(UIKit.spin(5, 30, int(o.get("dc", 15)), func(v): door_req.call("dc", {"value": int(v)})))
+		inspect_box.add_child(r2)
+		if MapObjects.is_secret(o):
+			var r3 := UIKit.hbox(4)
+			r3.add_child(UIKit.expand(UIKit.lbl("DC to find", 13, UIKit.MUTED)))
+			r3.add_child(UIKit.spin(1, 30, int(o.get("spot", 15)), func(v): door_req.call("spot", {"value": int(v)})))
+			inspect_box.add_child(r3)
+			inspect_box.add_child(UIKit.btn("Hide it again" if o.get("found", false) else "Reveal it to the players", func(): door_req.call("hide" if o.get("found", false) else "reveal")))
+	elif MapObjects.is_lamp(o):
+		var lamp_req := func(params: Dictionary):
+			Session.request({"type": "dm_lamp", "at": at, "params": params})
+		inspect_box.add_child(UIKit.check("Lit", not o.get("out", false), func(p): lamp_req.call({"out": not p})))
+		for n in [["bright", "Bright light (ft)"], ["dim", "Dim light beyond (ft)"]]:
+			var row := UIKit.hbox(4)
+			row.add_child(UIKit.expand(UIKit.lbl(str(n[1]), 13, UIKit.MUTED)))
+			var key := str(n[0])
+			row.add_child(UIKit.spin(0, MapObjects.LAMP_MAX_FT, int(o.get(key, 20)), func(v): lamp_req.call({key: int(v)}), 5.0))
+			inspect_box.add_child(row)
+		var pic := UIKit.check("Part of the background picture", bool(o.get("on_picture", false)), func(p): lamp_req.call({"on_picture": p}))
+		pic.tooltip_text = "Players see only its light, not a lamp drawn on top of the picture"
+		inspect_box.add_child(pic)
+	else:
+		var titems: Array = []
+		for tid in MapObjects.TRAPS:
+			titems.append([tid, MapObjects.TRAPS[tid].name])
+		var topt := UIKit.option(titems, str(o.get("trap", "pit")), func(id): trap_req.call("edit", {"trap": str(id)}))
+		topt.fit_to_longest_item = false
+		topt.tooltip_text = "Another kind of trap: its usual settings replace these"
+		inspect_box.add_child(topt)
+		var nums := [["spot", "DC to spot", 1, 30], ["disarm", "Disarm DC (0: can't)", 0, 30]]
+		if int(o.get("attack", 0)) > 0:
+			nums.append(["attack", "Attack bonus", 0, 20])
+		else:
+			nums.append(["dc", "Save DC", 1, 30])
+		nums.append_array([["fall", "Pit depth (ft)", 0, 200], ["area", "Reach around it (ft)", 0, 30]])
+		for n in nums:
+			var row := UIKit.hbox(4)
+			row.add_child(UIKit.expand(UIKit.lbl(str(n[1]), 13, UIKit.MUTED)))
+			var key := str(n[0])
+			row.add_child(UIKit.spin(int(n[2]), int(n[3]), int(o.get(key, 0)), func(v): trap_req.call("edit", {key: int(v)}), 5.0 if key in ["fall", "area"] else 1.0))
+			inspect_box.add_child(row)
+		var drow := UIKit.hbox(4)
+		var dmg := UIKit.line(str(o.get("dmg", "")), "Damage (2d10)")
+		dmg.custom_minimum_size = Vector2(90, 0)
+		dmg.text_submitted.connect(func(t): trap_req.call("edit", {"dmg": str(t)}))
+		dmg.focus_exited.connect(func(): if dmg.text != str(o.get("dmg", "")): trap_req.call("edit", {"dmg": dmg.text}))
+		drow.add_child(dmg)
+		var types: Array = Data.DAMAGE_TYPES.map(func(t): return [t, t])
+		var dto := UIKit.option(types, str(o.get("dtype", "bludgeoning")), func(id): trap_req.call("edit", {"dtype": str(id)}))
+		dto.fit_to_longest_item = false
+		drow.add_child(UIKit.expand(dto))
+		inspect_box.add_child(drow)
+		if int(o.get("attack", 0)) <= 0:
+			var srow := UIKit.hbox(4)
+			var so := UIKit.option([["", "No save"], ["str", "STR save"], ["dex", "DEX save"], ["con", "CON save"], ["int", "INT save"], ["wis", "WIS save"], ["cha", "CHA save"]],
+				str(o.get("save", "")), func(id): trap_req.call("edit", {"save": str(id)}))
+			so.fit_to_longest_item = false
+			srow.add_child(UIKit.expand(so))
+			srow.add_child(UIKit.check("Half on a save", bool(o.get("half", false)), func(p): trap_req.call("edit", {"half": p})))
+			inspect_box.add_child(srow)
+		var co := UIKit.option([["", "No condition"], ["restrained", "Restrained (net)"], ["poisoned", "Poisoned"], ["prone", "Knocked prone"]],
+			str(o.get("cond", "")), func(id): trap_req.call("edit", {"cond": str(id)}))
+		co.fit_to_longest_item = false
+		inspect_box.add_child(co)
+		inspect_box.add_child(UIKit.check("Catches monsters too", bool(o.get("any", false)), func(p): trap_req.call("edit", {"any": p})))
+		var brow := UIKit.hbox(4)
+		brow.add_child(UIKit.expand(UIKit.btn("Hide" if o.get("found", false) else "Reveal", func(): trap_req.call("hide" if o.get("found", false) else "reveal"),
+			"Show the trap to the players (as if spotted), or hide it again")))
+		brow.add_child(UIKit.expand(UIKit.btn("Disarm" if o.get("armed", true) else "Re-arm", func(): trap_req.call("disarm" if o.get("armed", true) else "arm"),
+			"A disarmed trap stays on the map but does nothing; re-arming closes a pit's lid again")))
+		inspect_box.add_child(brow)
+		var spring := UIKit.btn("Set it off now", func(): trap_req.call("spring"), "Spring it on whoever is standing on it")
+		spring.disabled = not o.get("armed", true) or Session.vengine.creature_at(at).is_empty()
+		inspect_box.add_child(spring)
+	inspect_box.add_child(UIKit.btn("Remove from the map", func():
+		Session.request({"type": "dm_object", "at": at})
+		sel_obj = Vector2i(-1, -1), "Take it off the map"))
+	var hint := UIKit.lbl("Esc to put it down.", 12, UIKit.MUTED)
+	inspect_box.add_child(hint)
+	return true
+
+## Chat's "to" picker: everyone, then each other player.
+func _fill_chat_to() -> void:
+	if chat_to == null:
+		return
+	var sig := str(Session.players)
+	if sig == _chat_to_sig:
+		return
+	_chat_to_sig = sig
+	var keep := int(chat_to.get_item_id(chat_to.selected)) if chat_to.selected > 0 else 0
+	chat_to.clear()
+	chat_to.add_item("Everyone", 0)
+	var pick := 0
+	for pid in Session.players:
+		if int(pid) == Session.my_peer():
+			continue
+		chat_to.add_item("🤫 " + str(Session.players[pid].get("name", "?")), int(pid))
+		if int(pid) == keep:
+			pick = chat_to.item_count - 1
+	chat_to.select(pick)
+
+# ================================================================ handouts, notes, pings
+
+## The DM's Notes window, or a player's Handouts window.
+func _open_notes(show_id := "") -> void:
+	if not is_instance_valid(notes_win):
+		notes_win = DialogPanel.new("📜 Notes" if Session.is_dm() else "📜 Handouts", Vector2(940, 640))
+		notes_panel = NotesPanel.new(Session.is_dm())
+		notes_win.body.add_child(notes_panel)
+		ui.add_child(notes_win)
+	elif show_id == "":
+		notes_win.close()
+		return
+	if notes_win.minimized:
+		notes_win.set_minimized(false)
+	if show_id != "":
+		notes_panel.show_handout(show_id)
+
+## The DM has just shown a handout: it pops up (players keep it in their Handouts list).
+func _show_handout(h: Dictionary) -> void:
+	if is_instance_valid(handout_win):
+		handout_win.close()
+	handout_win = DialogPanel.new("📜 A handout from the DM", Vector2(720, 620))
+	var box := UIKit.vbox(8)
+	box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	NotesPanel.fill_view(box, h)
+	var sc := UIKit.scroll(box)
+	UIKit.expand(sc, true, true)
+	handout_win.body.add_child(sc)
+	handout_win.body.add_child(UIKit.lbl("It stays in your 📜 Handouts window to read again.", 12, UIKit.MUTED))
+	ui.add_child(handout_win)
+	Sfx.play("chest", 0.0)
+	var key := str(h.get("image", ""))
+	if key != "" and CharacterStore.bg_texture(key) == null:
+		# The picture is still on its way: fill the window again once it arrives.
+		var redo := func(k):
+			if k == key and is_instance_valid(handout_win):
+				UIKit.clear(box)
+				NotesPanel.fill_view(box, h)
+		Session.bg_arrived.connect(redo, CONNECT_ONE_SHOT)
+
+## Someone pinged a square: a ring there for a moment, and a chime.
+func _on_ping(cell: Vector2i, who: String, col: String) -> void:
+	map_view.add_ping(cell, Color(col) if Color.html_is_valid(col) else UIKit.GOLD, who)
+	Sfx.play("ping", 0.0)
+
+func _build_cover_row(dm: bool, sel: Array, c: Dictionary) -> void:
+	if not dm and not (sel.size() == 1 and _can_control(c)):
+		return
+	var eng: CombatEngine = Session.vengine
+	var cur: int = eng.manual_cover(c) if sel.size() == 1 else -1
+	var row := UIKit.hbox(4)
+	row.add_child(UIKit.lbl("Cover", 13, UIKit.MUTED))
+	for opt in [[0, "None"], [2, "Half +2"], [5, "¾ +5"]]:
+		var v: int = int(opt[0])
+		var b := UIKit.btn(("✓ " if cur == v else "") + str(opt[1]), func(): Session.request(_sel_req({"type": "cover", "value": v})),
+			"%s: %s to AC and DEX saving throws until the creature moves." % [str(EngineBase.COVER_NAMES[v]).capitalize(), ("+%d" % v) if v > 0 else "nothing"] if v > 0 else "No cover (clears cover set by hand).")
+		row.add_child(UIKit.expand(b))
+	inspect_box.add_child(row)
+
+## Inspiration (PHB p.125): the DM grants or takes it; a player who has it can hand it to another character.
+## Spending it is the "Use Inspiration" switch on the action bar.
+func _build_inspiration_row(dm: bool, sel: Array, c: Dictionary) -> void:
+	var pcs: Array = sel.filter(func(id): return _find(id).get("kind", "") == "pc")
+	if pcs.is_empty():
+		return
+	var have: bool = pcs.all(func(id): return _find(id).get("inspiration", false))
+	if dm:
+		inspect_box.add_child(UIKit.btn("✨ Take back Inspiration" if have else "✨ Grant Inspiration", func(): Session.request({"type": "dm_inspiration", "cids": pcs, "on": not have}),
+			"Inspiration: the player spends it for advantage on one attack, save or check (the Use Inspiration switch on their action bar). A character has it or not; it doesn't stack."))
+		return
+	if sel.size() != 1 or not _can_control(c) or not c.get("inspiration", false):
+		return
+	var others: Array = [["", "✨ Give Inspiration to…"]]
+	for o in Session.vengine.all_combatants():
+		if o.get("kind", "") == "pc" and o.id != c.id and not o.get("inspiration", false):
+			others.append([str(o.id), str(o.name)])
+	if others.size() == 1:
+		return
+	var from_id: String = c.id
+	var gi := UIKit.option(others, "", func(id):
+		if id != "":
+			Session.request({"type": "give_inspiration", "cid": from_id, "to": id}))
+	gi.fit_to_longest_item = false
+	gi.tooltip_text = "Hand your Inspiration to another player character who has none (a reward for good play at the table)."
+	inspect_box.add_child(gi)
+
+## The DM fixes one creature by hand: temporary HP, the HP maximum, spell slots, class resources, hit dice, death
+## saves, concentration and any effect on it (request dm_edit). Each number has its own Set button.
+func _build_dm_edit(c: Dictionary) -> void:
+	var box := UIKit.section(inspect_box, "DM: fix numbers & effects", "inspect.dm_edit", false)
+	var cid: String = c.id
+	var add_row = func(label: String, val: int, lo: int, hi: int, key: String, sub = null, tip := "") -> void:
+		var r := UIKit.hbox(4)
+		var l := UIKit.lbl(label, 13, UIKit.MUTED)
+		UIKit.expand(l)
+		r.add_child(l)
+		var sp = UIKit.spin(lo, hi, val)
+		sp.update_on_text_changed = true
+		r.add_child(sp)
+		r.add_child(UIKit.btn("Set", func():
+			var q := {"type": "dm_edit", "cid": cid}
+			if sub == null:
+				q[key] = int(sp.value)
+			else:
+				q[key] = {sub: int(sp.value)}
+			Session.request(q), tip))
+		box.add_child(r)
+	add_row.call("Temporary HP", int(c.temp_hp), 0, 999, "temp_hp", null, "Set temporary hit points (0 removes them)")
+	add_row.call("Hit point maximum", int(c.max_hp), 1, 9999, "max_hp", null, "Change the maximum (current HP is cut down to it). It stays changed through level-ups until set back.")
+	for i in c.get("slots_max", []).size():
+		var mx: int = int(c.slots_max[i])
+		if mx > 0:
+			add_row.call("Level %d slots (of %d)" % [i + 1, mx], mx - int(c.slots_used[i]), 0, mx, "slots", i + 1, "Spell slots of this level left")
+	if int(c.get("pact_max", 0)) > 0:
+		add_row.call("Pact slots, level %d (of %d)" % [int(c.pact_level), int(c.pact_max)], int(c.pact_max) - int(c.pact_used), 0, int(c.pact_max), "pact", null, "Warlock pact slots left")
+	for rid in c.get("resources", {}):
+		var r: Dictionary = c.resources[rid]
+		if int(r.get("max", 0)) > 0:
+			add_row.call("%s (of %d)" % [str(r.get("name", rid)), int(r.max)], int(r.get("cur", 0)), 0, int(r.max), "res", str(rid), "Uses left")
+	if c.get("hd_max", null) is Dictionary:
+		for die in c.hd_max:
+			var mxd: int = int(c.hd_max[die])
+			add_row.call("Hit dice %s (of %d)" % [str(die), mxd], mxd - int(c.get("hd_used", {}).get(die, 0)), 0, mxd, "hd", str(die), "Hit dice left to spend on a short rest")
+	if c.kind == "pc" and int(c.hp) <= 0 and not c.death.get("dead", false):
+		var dr := UIKit.hbox(4)
+		dr.add_child(UIKit.lbl("Death saves", 13, UIKit.MUTED))
+		var ss = UIKit.spin(0, 2, int(c.death.s))
+		ss.prefix = "✓"
+		dr.add_child(ss)
+		var fs = UIKit.spin(0, 2, int(c.death.f))
+		fs.prefix = "✗"
+		dr.add_child(fs)
+		var stc := UIKit.check("stable", bool(c.death.get("stable", false)), func(_p): pass)
+		dr.add_child(stc)
+		dr.add_child(UIKit.btn("Set", func(): Session.request({"type": "dm_edit", "cid": cid, "death": {"s": int(ss.value), "f": int(fs.value), "stable": stc.button_pressed}}),
+			"Successes and failures so far (three of either ends it: use Set HP or Heal to bring the character round)"))
+		box.add_child(dr)
+	if not c.get("conc", {}).is_empty():
+		box.add_child(UIKit.btn("End concentration (%s)" % str(c.conc.get("name", c.conc.get("spell", "spell"))), func(): Session.request({"type": "dm_edit", "cid": cid, "end_conc": true}),
+			"The spell it is concentrating on ends, with everything that depends on it"))
+	var effs: Array = c.effects.filter(func(e): return str(e.get("name", "")) != "" and str(e.get("eid", "")) != "")
+	if not effs.is_empty():
+		box.add_child(UIKit.lbl("Effects (✕ removes one)", 13, UIKit.MUTED))
+		for e in effs:
+			var er := UIKit.hbox(4)
+			var el := UIKit.lbl("• %s%s" % [str(e.name), (" (%d rd)" % int(e.rounds)) if int(e.get("rounds", 0)) < 100 else ""], 12, Color("#e0a0ff"))
+			UIKit.expand(el)
+			er.add_child(el)
+			var eid: String = str(e.eid)
+			er.add_child(UIKit.btn("✕", func(): Session.request({"type": "dm_edit", "cid": cid, "remove_effect": eid}), "Remove this effect"))
+			box.add_child(er)
 
 ## A short "how to play a turn" card for newer players, with every shortcut. Hidden with tips off.
 func _add_guide(dm: bool) -> void:
@@ -2571,9 +3683,10 @@ func _add_guide(dm: bool) -> void:
 		"[color=#5cc892]2. Act:[/color] click an action (or its number key), then a target. Hover a target for your odds.\n" + \
 		"[color=#ffb347]3. Per turn:[/color] one action, one bonus action (◐), your movement. One reaction a round.\n" + \
 		"[color=#ffd166]4. End Turn[/color] (E). Right-click or Esc cancels.\n" + \
-		"[color=#a59cb5]C sheet · Enter confirm · WASD pan · wheel zoom[/color]"
+		"[color=#a59cb5]C sheet · Enter confirm · WASD pan · wheel zoom[/color]\n" + \
+		"[color=#a59cb5]Alt+click pings a square for everyone · R ruler · P draw · pick a name beside the chat to whisper[/color]"
 	if dm:
-		txt += "\n[color=#a59cb5]DM: Shift+click moves freely · H hides · Del removes[/color]"
+		txt += "\n[color=#a59cb5]DM: Shift+click moves freely · H hides · Del removes · 📜 Notes for handouts[/color]"
 	var r := UIKit.rich(txt)
 	r.add_theme_font_size_override("normal_font_size", 13)
 	r.selection_enabled = false
@@ -2606,7 +3719,7 @@ func _set_tips(on: bool) -> void:
 	_refresh_ui()
 
 func _selection_key() -> String:
-	return ",".join(_selection())
+	return ",".join(_selection()) + ("|o%d,%d" % [sel_obj.x, sel_obj.y] if sel_obj.x >= 0 else "")
 
 ## Check / save roller under the inspect panel.
 func _build_roll_box(dm: bool, into: VBoxContainer) -> void:
@@ -2634,17 +3747,96 @@ func _build_roll_box(dm: bool, into: VBoxContainer) -> void:
 		dcs.prefix = "DC"
 		dcs.tooltip_text = "Difficulty class (0 = just roll and report totals)"
 		r1.add_child(dcs)
-	r1.add_child(UIKit.btn("Roll", func(): _do_roll(), "Roll for the selected creature(s)"))
+	r1.add_child(UIKit.btn("Roll", func(): _do_roll(), "Roll for the selected creature(s) now"))
 	into.add_child(r1)
+	# Advantage / disadvantage and a flat modifier (a ruling: +2 for a clever plan); the DM can roll in secret.
+	var ra = UIKit.hbox(4)
+	var ao = UIKit.option([[0, "Normal"], [1, "Advantage"], [-1, "Disadvantage"]], roll_adv, func(id): roll_adv = int(id))
+	ao.tooltip_text = "Roll with advantage or disadvantage on top of whatever the creature already has (they cancel out, PHB p.173)."
+	UIKit.expand(ao)
+	ra.add_child(ao)
+	var ms = UIKit.spin(-20, 20, roll_mod, func(v): roll_mod = int(v))
+	ms.update_on_text_changed = true
+	ms.prefix = "±"
+	ms.tooltip_text = "A flat bonus or penalty added to the roll (0 = none)"
+	ra.add_child(ms)
 	if dm:
-		var r2 = UIKit.hbox(4)
-		var de = UIKit.line(roll_damage, "Damage on fail, e.g. 4d10")
-		de.text_changed.connect(func(t): roll_damage = t)
-		de.tooltip_text = "Optional. Rolled once; each creature that fails takes it all, and with 'half' a success takes half (Evasion applies to DEX saves)."
-		UIKit.expand(de)
-		r2.add_child(de)
-		r2.add_child(UIKit.check("half", roll_half, func(p): roll_half = p))
-		into.add_child(r2)
+		var hc = UIKit.check("Secret", roll_hidden, func(p): roll_hidden = p)
+		hc.tooltip_text = "Roll behind the screen: the results go to your chat panel only, players just see that the DM rolled. Nothing of theirs is spent (Inspiration, Guidance)."
+		ra.add_child(hc)
+	into.add_child(ra)
+	if not dm:
+		return
+	var r2 = UIKit.hbox(4)
+	var de = UIKit.line(roll_damage, "Damage on fail, e.g. 4d10")
+	de.text_changed.connect(func(t): roll_damage = t)
+	de.tooltip_text = "Optional. Rolled once; each creature that fails takes it all, and with 'half' a success takes half (Evasion applies to DEX saves)."
+	UIKit.expand(de)
+	r2.add_child(de)
+	r2.add_child(UIKit.check("half", roll_half, func(p): roll_half = p))
+	into.add_child(r2)
+	var sel := _selection()
+	var eng: CombatEngine = Session.vengine
+	# Call for a check: each player rolls their own; the DC stays hidden.
+	var r3 = UIKit.hbox(4)
+	r3.add_child(UIKit.expand(UIKit.btn("📣 Call for this check", func(): _call_check(),
+		"Ask the selected creatures' players to roll this check themselves. They see a prompt and their own total; the DC and who passed stay with you. Saves can't be called: use Roll.")))
+	if sel.size() > 1:
+		var gc = UIKit.check("Group", roll_group, func(p): roll_group = p)
+		gc.tooltip_text = "Group check (PHB p.175): with a DC, the group succeeds if at least half succeed. Works for Roll and for a called check."
+		r3.add_child(gc)
+	into.add_child(r3)
+	if sel.size() == 1:
+		# A helper for the called check (PHB p.175): advantage on the roll.
+		var helpers: Array = [["", "No helper"]]
+		for o in eng.all_combatants():
+			if o.id != sel[0] and eng.conscious(o) and not _is_hidden(o.id) and not eng.hostile(o, eng.C(sel[0])):
+				helpers.append([str(o.id), "Helped by %s" % o.name])
+		if not helpers.any(func(h): return h[0] == roll_helper):
+			roll_helper = ""
+		var ho = UIKit.option(helpers, roll_helper, func(id): roll_helper = str(id))
+		ho.fit_to_longest_item = false
+		ho.tooltip_text = "Someone helping with the task (the Help action): the called check is rolled with advantage. You decide whether they could really help."
+		UIKit.expand(ho)
+		into.add_child(ho)
+	elif sel.size() == 2:
+		# A contest (PHB p.174): the first creature rolls the check picked above, the second this one.
+		var a: Dictionary = eng.C(sel[0])
+		var b: Dictionary = eng.C(sel[1])
+		var rc = UIKit.hbox(4)
+		var items2: Array = []
+		for a2 in Data.ABILITIES:
+			items2.append(["check:" + a2, "%s check" % Data.ABILITY_NAMES[a2]])
+		var sk2: Array = Data.SKILLS.keys()
+		sk2.sort()
+		for s2 in sk2:
+			items2.append(["skill:" + s2, str(s2).replace("_", " ").capitalize()])
+		var co = UIKit.option(items2, contest_pick, func(id): contest_pick = str(id))
+		co.fit_to_longest_item = false
+		co.tooltip_text = "%s's check in the contest (%s rolls the check picked above)." % [str(b.get("name", "")), str(a.get("name", ""))]
+		UIKit.expand(co)
+		rc.add_child(co)
+		rc.add_child(UIKit.btn("⚔ Contest", func(): _contest(),
+			"%s (the check above) against %s (this check). The higher total wins; a tie leaves things as they were." % [str(a.get("name", "")), str(b.get("name", ""))]))
+		into.add_child(rc)
+
+## The DM's 📣 Call: the roll-box pick, DC and options go to every selected creature's player.
+func _call_check() -> void:
+	var parts: PackedStringArray = roll_pick.split(":")
+	if parts[0] == "save":
+		_flash("Saves can't be called for: use Roll. Pick a check, skill or tool to call for.")
+		return
+	var req := {"type": "dm_call_check", "pick": roll_pick, "dc": roll_dc, "adv": roll_adv, "mod": roll_mod, "group": roll_group}
+	if roll_helper != "":
+		req.helper = roll_helper
+	Session.request(_sel_req(req))
+
+func _contest() -> void:
+	var sel := _selection()
+	if sel.size() != 2:
+		return
+	var a_pick: String = roll_pick if not roll_pick.begins_with("save:") else "skill:athletics"
+	Session.request({"type": "dm_contest", "a": sel[0], "b": sel[1], "a_pick": a_pick, "b_pick": contest_pick, "hidden": roll_hidden, "adv_a": roll_adv})
 
 func _do_roll() -> void:
 	var parts: PackedStringArray = roll_pick.split(":")
@@ -2657,7 +3849,11 @@ func _do_roll() -> void:
 		req.ability = Data.SKILLS[parts[1]]
 	else:
 		req.ability = parts[1]
+	req.adv = roll_adv
+	req.mod = roll_mod
 	if Session.is_dm():
+		req.hidden = roll_hidden
+		req.group = roll_group
 		req.dc = roll_dc
 		if roll_damage.strip_edges() != "" and roll_dc > 0:
 			req.damage = roll_damage.strip_edges()
@@ -2728,7 +3924,8 @@ func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 		_:
 			return false
 	if int(a.range) > 0 and eng.dist(c, o) > int(a.range):
-		return false
+		# A touch spell can go through the caster's familiar, if it is beside the target.
+		return not eng.touch_courier(c, a, o).is_empty()
 	if o.id != c.id and eng.sight_needed(a) and not eng.can_see(c, o):
 		return false
 	return o.id == c.id or eng.los(c, o)
@@ -2803,6 +4000,8 @@ func _preview_at(cell: Vector2i) -> void:
 		var o2 = _creature_at_pointer(cell)
 		var reach: Dictionary = map_view.reach_cells
 		var obj_here: Array = MapObjects.at(Session.vstate, cell) if Fog.cell_visible(fog_view, eng, cell) else []
+		# Traps and secret doors nobody has found stay secret (the DM sees them unless previewing the party's view).
+		obj_here = obj_here.filter(func(ob): return not MapObjects.hidden(ob) or (Session.is_dm() and not fog_preview))
 		if not o2.is_empty():
 			_show_tip(_creature_tip(o2))
 		elif not obj_here.is_empty() and not (Session.vstate.in_combat and reach.has(cell)):
@@ -2822,8 +4021,13 @@ func _preview_at(cell: Vector2i) -> void:
 				if _tips_on():
 					txt += "\n[color=#a59cb5]Leaving an enemy's reach lets it strike you.\nDisengage first to move away safely.[/color]"
 				map_view.path_danger = true
+			# A trap the party knows about on the square: say so (the move would set it off).
+			if MapObjects.avoids(eng, c, cell):
+				txt += "\n[color=#ff9c8f]⚠ A known trap is on that square: stepping there sets it off.[/color]"
+				map_view.path_danger = true
+				threats.append(c)
 			_show_tip(txt, UIKit.BAD if not threats.is_empty() else UIKit.GOLD)
-	elif mode == "paint" or mode == "spawn" or mode == "place_monster" or mode == "place_object":
+	elif mode == "paint" or mode == "spawn" or mode == "place_monster" or mode == "place_object" or mode == "pick_object":
 		map_view.area_cells = _brush_cells(cell) if mode == "paint" else [cell]
 		map_view.area_color = Color(0.6, 0.8, 1.0)
 	map_view.queue_redraw()
@@ -2916,6 +4120,10 @@ func _creature_tip(o: Dictionary) -> String:
 		conds.append("concentrating on %s" % _bb(str(o.conc.name)))
 	if not conds.is_empty():
 		txt += "\n[color=#e0a0ff]%s[/color]" % ", ".join(conds)
+	if o.has("mount") and not eng.mount_of(o).is_empty():
+		txt += "\n[color=#ffd166]Riding %s[/color]" % _bb(str(eng.mount_of(o).name))
+	elif o.has("rider") and not eng.rider_of(o).is_empty():
+		txt += "\n[color=#ffd166]Ridden by %s[/color] [color=#a59cb5](the small token on top)[/color]" % _bb(str(eng.rider_of(o).name))
 	if Session.vstate.in_combat and o.id in Session.vstate.order:
 		var cur: Dictionary = eng.current()
 		if not cur.is_empty() and cur.id == o.id:
@@ -3024,9 +4232,22 @@ func _on_action_pressed(a: Dictionary) -> void:
 	# Features that ask for one pick first (Knowledge of the Ages: which skill): a.choices [[key, label]...].
 	if a.get("choices", []).size() > 0 and str(a.get("choice_key", "")) != "":
 		if not pending.has("choice"):
-			UIKit.popup_choice(ui, str(a.get("choice_title", a.name)), a.choices, func(k): _resume_action(a, {"choice": k}))
+			# What was already chosen (a spell's slot) is carried along.
+			var kept: Dictionary = pending.duplicate()
+			UIKit.popup_choice(ui, str(a.get("choice_title", a.name)), a.choices, func(k):
+				kept.choice = k
+				_resume_action(a, kept))
 			return
 		opts[str(a.choice_key)] = pending.choice
+	# ...and a second pick (Find Familiar: the form, then what kind of spirit it is): a.choices2.
+	if a.get("choices2", []).size() > 0 and str(a.get("choice_key2", "")) != "":
+		if not pending.has("choice2"):
+			var kept2: Dictionary = pending.duplicate()
+			UIKit.popup_choice(ui, str(a.get("choice_title2", a.name)), a.choices2, func(k):
+				kept2.choice2 = k
+				_resume_action(a, kept2))
+			return
+		opts[str(a.choice_key2)] = pending.choice2
 	var area: Dictionary = a.get("area", {})
 	if a.target == "self" and (area.is_empty() or area.get("shape", "") == "emanation"):
 		_send_action(a, {"slot": slot, "opts": opts, "targets": [c.id]})
@@ -3153,7 +4374,15 @@ func _set_mode(m: String) -> void:
 		"place_monster":
 			mode_lbl.text = "Click to place %s" % Data.monster(place_mid).get("name", "")
 		"place_object":
-			mode_lbl.text = "Click to place: %s%s (click an object to remove it)" % [MapObjects.KINDS[place_obj].name.to_lower(), " (locked)" if place_obj_locked and place_obj == "chest" else ""]
+			var what_obj: String = MapObjects.TRAPS[place_trap].name.to_lower() + " trap" if place_obj == "trap" else MapObjects.KINDS[place_obj].name.to_lower()
+			mode_lbl.text = "Click to place: %s%s (click an object to remove it)" % [what_obj, (" (locked, DC %d)" % place_dc) if place_obj_locked and (place_obj == "chest" or MapObjects.KINDS[place_obj].get("door", false)) else ""]
+		"pick_object":
+			mode_lbl.text = "Click a door, secret door, trap or lamp to change it in the details panel"
+		"ruler":
+			mode_lbl.text = "Ruler: drag on the map to measure (R or Esc to stop)"
+		"draw":
+			mode_lbl.text = "Drawing in %s: drag to draw · Shift+click a line to erase it · [ ] colour (P or Esc to stop)" % Drawings.COLOR_NAMES[draw_col]
+			map_view.draft_color = Color(Drawings.COLORS[draw_col])
 	cancel_btn.text = "✕ Cancel" if m in ["target", "aim_light"] else "✕ Stop"
 	_place_prompt.call_deferred()
 	_refresh_highlights()
@@ -3182,10 +4411,33 @@ func _press_hotkey(slot: int) -> void:
 func _cancel_mode() -> void:
 	mode = ""
 	pending = {}
+	ruler_drag = false
+	if drawing or not map_view.draft.is_empty():
+		drawing = false
+		map_view.draft = PackedVector2Array()
+		map_view.queue_redraw()
+	if not map_view.ruler.is_empty():
+		map_view.ruler = []
+		map_view.queue_redraw()
+		Session.share_ruler(Vector2i(-1, -1), Vector2i(-1, -1))   # put it away on everyone's screen too
 	prompt_box.visible = false
 	confirm_btn.visible = false
 	tip.visible = false
 	_refresh_highlights()
+
+## Show the ruler to everyone else: at most every RULER_SEND_MS while it moves (now = true sends at once), and
+## again every second or so while it stays out, so other screens keep it (see MapView.set_shared_ruler).
+const RULER_SEND_MS := 60
+var _ruler_sent_ms := -100000
+
+func _share_ruler(now: bool) -> void:
+	if map_view.ruler.size() < 2:
+		return
+	var t := Time.get_ticks_msec()
+	if not now and t - _ruler_sent_ms < RULER_SEND_MS:
+		return
+	_ruler_sent_ms = t
+	Session.share_ruler(map_view.ruler[0], map_view.ruler[1])
 
 func _brush_cells(cell: Vector2i) -> Array:
 	var out: Array = []
@@ -3201,6 +4453,10 @@ func _cell_under_mouse() -> Vector2i:
 	return Vector2i(floori(p.x / CELL), floori(p.y / CELL))
 
 func _unhandled_input(event: InputEvent) -> void:
+	# Lining up the background: the map's clicks, Ctrl+wheel and arrow keys move the picture, not tokens.
+	if _align_open() and not (event is InputEventKey and _typing()) and bg_align.map_input(event):
+		get_viewport().set_input_as_handled()
+		return
 	if event is InputEventMouseButton:
 		var mb = event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -3217,11 +4473,19 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and not mb.pressed:
 			panning = false
 		elif mb.button_index == MOUSE_BUTTON_LEFT:
-			if mb.pressed:
+			if mb.pressed and mb.alt_pressed:
+				# Alt+click: ping the square for everyone.
+				Session.ping(_cell_under_mouse())
+			elif mb.pressed:
 				_on_left_click(_cell_under_mouse(), mb.shift_pressed, mb.ctrl_pressed or mb.meta_pressed)
 			elif painting:
 				painting = false
 				_flush_paint()
+			elif ruler_drag:
+				ruler_drag = false
+				_share_ruler(true)   # where it ended up
+			elif drawing:
+				_finish_line()
 	elif event is InputEventMouseMotion:
 		var mm = event as InputEventMouseMotion
 		if panning:
@@ -3231,6 +4495,16 @@ func _unhandled_input(event: InputEvent) -> void:
 			for p in _brush_cells(cell):
 				if not p in paint_buffer:
 					paint_buffer.append(p)
+		if drawing and mode == "draw":
+			var mp := _map_point()
+			if map_view.draft.is_empty() or mp.distance_to(map_view.draft[map_view.draft.size() - 1]) >= 0.15:
+				if map_view.draft.size() < Drawings.MAX_POINTS:
+					map_view.draft.append(mp)
+				map_view.queue_redraw()
+		if ruler_drag and mode == "ruler" and (map_view.ruler.size() < 2 or map_view.ruler[1] != cell):
+			map_view.ruler = [ruler_from, cell]
+			_share_ruler(false)
+			map_view.queue_redraw()
 		if cell != map_view.hover or mode == "target":
 			_preview_at(cell)
 	elif event is InputEventKey and event.pressed and not event.echo:
@@ -3240,6 +4514,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if mode != "":
 					_user_cancel()
+				elif Session.is_dm() and sel_obj.x >= 0:
+					sel_obj = Vector2i(-1, -1)
+					_inspect_key = "~"
+					_refresh_ui()
 				elif Session.is_dm() and selected_cid != "":
 					selected_cid = ""
 					selected_ids = []
@@ -3260,6 +4538,20 @@ func _unhandled_input(event: InputEvent) -> void:
 				# Hotbar shortcuts: the number on each of the first ten buttons, in the order shown.
 				var slot: int = 9 if event.keycode == KEY_0 else int(event.keycode - KEY_1)
 				_press_hotkey(slot)
+			KEY_R:
+				# The ruler: measure in feet (diagonals count 5 ft, as the game moves).
+				if mode == "ruler":
+					_user_cancel()
+				else:
+					if mode != "":
+						_cancel_mode()
+					_set_mode("ruler")
+			KEY_P:
+				_toggle_draw()
+			KEY_BRACKETLEFT, KEY_BRACKETRIGHT:
+				if mode == "draw":
+					draw_col = posmod(draw_col + (1 if event.keycode == KEY_BRACKETRIGHT else -1), Drawings.COLORS.size())
+					_set_mode("draw")
 			KEY_L:
 				if mode == "aim_light":
 					_user_cancel()
@@ -3268,6 +4560,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_DELETE:
 				if Session.is_dm() and mode == "":
 					_remove_selected()
+			KEY_Z:
+				# Ctrl+Z: the DM takes back the last step (see Session "undo").
+				if Session.is_dm() and (event.ctrl_pressed or event.meta_pressed) and mode == "":
+					Session.request({"type": "undo"})
 			KEY_I:
 				# Inventory of your character (or the selected party member).
 				var want_i: String = control_cid if control_cid != "" else selected_cid
@@ -3300,16 +4596,26 @@ func _typing() -> bool:
 	return false
 
 func _process(delta: float) -> void:
+	# A ruler left out stays on the other screens (they drop one that hasn't been heard of in 4 s).
+	if map_view.ruler.size() >= 2 and Time.get_ticks_msec() - _ruler_sent_ms > 1500:
+		_share_ruler(true)
 	# The map's hover tip goes away while the pointer is over the HUD.
 	if tip.visible and get_viewport().gui_get_hovered_control() != null:
 		tip.visible = false
+	# A rider's token stays on its mount's while the mount is moving.
+	for id in tokens:
+		var rtk = tokens[id]
+		if rtk.data.has("mount") and tokens.has(str(rtk.data.mount)):
+			var mtk = tokens[str(rtk.data.mount)]
+			rtk.position = mtk.position + _rider_offset(rtk.data, mtk.data)
 	if _typing():
 		return
 	var dir = Vector2.ZERO
-	if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): dir.x -= 1
-	if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): dir.x += 1
-	if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): dir.y -= 1
-	if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): dir.y += 1
+	var arrows: bool = not (_align_open() and bg_align.wants_arrows())   # the arrows nudge the picture then
+	if Input.is_key_pressed(KEY_A) or (arrows and Input.is_key_pressed(KEY_LEFT)): dir.x -= 1
+	if Input.is_key_pressed(KEY_D) or (arrows and Input.is_key_pressed(KEY_RIGHT)): dir.x += 1
+	if Input.is_key_pressed(KEY_W) or (arrows and Input.is_key_pressed(KEY_UP)): dir.y -= 1
+	if Input.is_key_pressed(KEY_S) or (arrows and Input.is_key_pressed(KEY_DOWN)): dir.y += 1
 	if dir != Vector2.ZERO:
 		cam.position += dir * 700.0 * delta / cam.zoom.x
 
@@ -3342,7 +4648,32 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			return
 		"place_object":
 			if eng.in_bounds(cell):
-				Session.request({"type": "dm_object", "k": place_obj, "at": cell, "locked": place_obj_locked})
+				Session.request({"type": "dm_object", "k": place_obj, "at": cell, "locked": place_obj_locked, "dc": place_dc, "spot": place_spot, "trap": place_trap})
+			return
+		"pick_object":
+			var picked: Array = MapObjects.at(Session.vstate, cell).filter(func(ob): return MapObjects.is_door(ob) or MapObjects.is_trap(ob) or MapObjects.is_lamp(ob))
+			if picked.is_empty():
+				_flash("No door, trap or lamp there.")
+				return
+			sel_obj = cell
+			selected_cid = ""
+			selected_ids = []
+			_inspect_key = "~"
+			_refresh_ui()
+			return
+		"draw":
+			if shift:
+				_draw_erase_at(_map_point())
+			else:
+				drawing = true
+				map_view.draft = PackedVector2Array([_map_point()])
+			return
+		"ruler":
+			ruler_from = cell
+			ruler_drag = true
+			map_view.ruler = [cell, cell]
+			_share_ruler(true)
+			map_view.queue_redraw()
 			return
 		"target":
 			_target_click(cell)
@@ -3373,6 +4704,7 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			return
 		selected_cid = o.id
 		selected_ids = []
+		sel_obj = Vector2i(-1, -1)
 		if _can_control(o) and not _is_hidden(o.id) and (not Session.vstate.in_combat or eng.is_turn_of(o)):
 			control_cid = o.id
 		_refresh_ui()
@@ -3769,6 +5101,9 @@ func _build_loot(ltab: VBoxContainer) -> void:
 	to.fit_to_longest_item = false
 	to.tooltip_text = "Search Body on a slain monster rolls DMG individual treasure for its challenge rating (coins). Choose which monsters carry a purse in your game."
 	lv.add_child(to)
+	var sbk := UIKit.check("Spellcasters carry spellbooks", bool(Session.state.get("loot_spellbooks", false)), func(on): Session.request({"type": "dm_loot_spellbooks", "on": on}))
+	sbk.tooltip_text = "Not a 5e rule, so off by default: searching a slain mage, archmage or other caster with wizard spell slots finds a spellbook with its spells, which a wizard can copy. Otherwise spellbooks turn up only where you put them (Give treasure: Spellbook)."
+	lv.add_child(sbk)
 
 # ================================================================ scenes
 # The DM's Scenes tab (the scene book: Session "scenes") and the 🗺 Places window, where everyone looks at
@@ -3930,7 +5265,7 @@ func _refresh_scenes() -> void:
 		scenes_list.set_item_metadata(i, "")
 		scenes_list.set_item_disabled(i, true)
 	if scene_save_note:
-		scene_save_note.text = ("Saved automatically with the game \"%s\": host it again under that name to carry on." % Session.campaign_name) if Session.campaign_name != "" \
+		scene_save_note.text = ("Saved automatically with the game \"%s\" (every minute; see the Party tab): host it again under that name to carry on." % Session.campaign_name) if Session.campaign_name != "" \
 			else "A solo game keeps its scenes until you leave. Host a game to have them saved under its name."
 	if row.is_empty():
 		return
@@ -4047,6 +5382,50 @@ func _on_scene_view(view: Dictionary, shown: bool) -> void:
 		notes.append("Your view: start points in blue, monsters in red (outlined: hidden). Players never see monsters here.")
 	places_note.text = " ".join(notes)
 
+# ---------------------------------------------------------------- preparing spells
+# After a long rest (from the moment it begins, so during the restcasting pause too) a character that prepares
+# spells may change its list once (combatant prep_open; Session request "prepare"). The DM can do it for
+# anyone at any time.
+
+## The characters this screen may prepare spells for right now.
+func _prep_mine() -> Array:
+	var out: Array = []
+	for c in Session.vstate.combatants.values():
+		if c.kind == "pc" and c.get("prep_open", false) and _can_control(c) and Session.sheets.has(c.id) \
+				and (int(c.owner) == Session.my_peer() or not Session.is_dm()) and Session.vengine.prepares_spells(c):
+			out.append(c)
+	return out
+
+## Open the Prepare spells window for `cid` (or, with "", for the first of your characters that may prepare).
+func _open_prepare(cid: String) -> PreparePanel:
+	if cid == "":
+		var mine := _prep_mine()
+		var pick: Array = mine.filter(func(o): return o.id == control_cid)
+		cid = str((pick[0] if not pick.is_empty() else mine[0]).id) if not mine.is_empty() else ""
+	var c: Dictionary = Session.vengine.C(cid)
+	if c.is_empty() or not _can_control(c) or not Session.sheets.has(cid):
+		return null
+	if not Session.vengine.prepares_spells(c):
+		_flash("%s doesn't prepare spells." % c.name)
+		return null
+	if Session.vstate.in_combat:
+		_flash("Spells are prepared outside a fight.")
+		return null
+	if not c.get("prep_open", false) and not Session.is_dm():
+		_flash("%s has already prepared spells since the last long rest." % c.name)
+		return null
+	if is_instance_valid(prep_win) and not prep_win.is_queued_for_deletion():
+		prep_win.close()
+	var note: String = "You can do this once after each long rest." if c.get("prep_open", false) else "As the DM you can change this list at any time."
+	prep_win = PreparePanel.new(Session.sheets[cid].duplicate(true), str(c.name), note)
+	prep_win.confirmed.connect(func(lists): Session.request({"type": "prepare", "cid": cid, "spells": lists}))
+	ui.add_child(prep_win)
+	return prep_win
+
+func _refresh_prepare() -> void:
+	if prep_btn != null:
+		prep_btn.visible = not Session.vstate.in_combat and not _prep_mine().is_empty()
+
 # ---------------------------------------------------------------- the Restcasting window
 # While a rest waits for the DM to finish it (Session state.resting), each resting character may spend up to
 # 59 minutes 59 seconds on strenuous activity (PHB p.186: an hour of it interrupts the rest): casting spells
@@ -4085,6 +5464,10 @@ func _open_restcast() -> void:
 	v.add_child(rest_status)
 	rest_bar = UIKit.bar(0, CombatEngine.REST_CAST_CAP - 1, UIKit.ACCENT, 12)
 	v.add_child(rest_bar)
+	rest_prep_btn = UIKit.btn("📖 Prepare spells for the new day", func(): _open_prepare(_rest_sel()),
+		"Change this character's prepared spells: once per long rest, now or after the rest ends.")
+	rest_prep_btn.visible = false
+	v.add_child(rest_prep_btn)
 	v.add_child(UIKit.lbl("Spells you can cast now", 14))
 	rest_spells = UIKit.vbox(3)
 	var sc = UIKit.scroll(rest_spells)
@@ -4156,6 +5539,7 @@ func _fill_restcast() -> void:
 		rest_log.text = ""
 		return
 	var c: Dictionary = eng.C(want)
+	rest_prep_btn.visible = bool(c.get("prep_open", false)) and Session.sheets.has(want) and eng.prepares_spells(c)
 	var used: int = eng.rest_spent(want)
 	rest_status.text = "%s rest  •  %s used  •  %s left" % ["Long" if str(rs.get("kind", "")) == "long" else "Short", CombatEngine.fmt_mmss(used), CombatEngine.fmt_mmss(eng.rest_time_left(want))]
 	rest_bar.value = used
@@ -4195,6 +5579,9 @@ func _refresh_restcast() -> void:
 	var mine := _rest_mine()
 	if rest_win_btn != null:
 		rest_win_btn.visible = on and (not mine.is_empty() or Session.is_dm())
+	# The window closes when its character's one change is used up or a fight starts.
+	if is_instance_valid(prep_win) and not prep_win.is_queued_for_deletion() and Session.vstate.in_combat:
+		prep_win.close()
 	if on and not rest_was_on and not mine.is_empty():
 		_open_restcast()
 	elif not on and rest_was_on and is_instance_valid(rest_win) and not rest_win.is_queued_for_deletion():

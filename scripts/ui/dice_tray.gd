@@ -23,7 +23,7 @@ const MAX_DICE := 6       # dice drawn per card; more show as "+N"
 const CARD_W := 330.0
 const CARD_H := 60.0
 const DIE := 30.0
-const RESULT_COLORS := {"HIT": "#7fdc7f", "CRIT": "#ffd166", "MISS": "#aaaaaa", "SUCCESS": "#7fdc7f", "FAIL": "#ff7f7f"}
+const RESULT_COLORS := {"HIT": "#7fdc7f", "CRIT": "#ffd166", "MISS": "#aaaaaa", "SUCCESS": "#7fdc7f", "FAIL": "#ff7f7f", "UNDONE": "#a59cb5"}
 
 static var _mode := ""
 
@@ -71,6 +71,14 @@ func add_roll(e: Dictionary, who: String, color: Color) -> void:
 	while cards.size() > MAX_CARDS:
 		cards.pop_front()
 	set_process(true)
+	queue_redraw()
+
+## An undo took back what these rolls were for: the cards still on screen say so (the log keeps the lines).
+func mark_undone() -> void:
+	for c in cards:
+		c.e = (c.e as Dictionary).duplicate()
+		c.e.result = "UNDONE"
+		c.life = maxf(c.life, c.t + 1.2)
 	queue_redraw()
 
 func clear() -> void:

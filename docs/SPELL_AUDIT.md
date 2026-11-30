@@ -24,7 +24,10 @@ Legend: ✅ fixed and tested · ✔ fixed (covered by the Sweep / indirectly) ·
 | ✅ temporal_shunt | never triggered | Reaction: an enemy attacking or casting fails a WIS save and vanishes until the end of the shunter's next turn (used only for a leveled spell or an attack on an ally at half HP or less) |
 | ✅ gust | nothing happened | Push 5 ft (Medium or smaller) on a failed STR save |
 | ✅ vortex_warp | nothing happened | Teleports the target to the chosen point (or as far from the caster as range allows); allies may fail willingly |
-| ✅ summon_beast | nothing summoned | Bestial spirit (TCoE statistics by slot; air, land or water via `opts.beast`), acts after the caster, gone when concentration ends |
+| ✅ summon_beast | nothing summoned | Bestial spirit (TCoE statistics by slot; air, land or water via `opts.beast`), acts after the caster, gone when concentration ends (it now lasts its hour, not just the fight it was cast in) |
+| ✅ find_familiar | log line only | `special: summon`, role familiar: 12 forms and a spirit type to pick, 10 gp used up (`cost_gp`), ritual. The familiar rolls its own initiative, can't attack, takes Help, delivers the caster's touch spells with its reaction (within 100 ft), is dismissed to a pocket dimension and recalled (an action each), and vanishes at 0 HP |
+| ✅ find_steed / find_greater_steed | log line only | `special: summon`, role steed: a warhorse, pony, camel, elk or mastiff (greater: griffon or dire wolf) with INT 6 that the paladin can ride, controlled or independent. Mounted on it, a spell that targets only the paladin covers the steed too. Vanishes at 0 HP; cast again to bring it back whole |
+| ✅ phantom_steed | log line only | `special: summon`, role phantom: a Large riding horse with speed 100 for 1 hour (ritual), ridden by the caster or anyone on their side. Any damage, or the caster's action, ends the spell: in a fight a ridden steed fades over ten rounds, otherwise the rider is set down at once |
 | ✅ warding_wind / investiture_of_ice | aura difficult terrain ignored | `is_difficult()` honours auras; Warding Wind also gives ranged weapon attacks against the caster disadvantage. (Warding Wind's own effect was also being overwritten by its aura marker: fixed.) |
 
 ## Tier 2: wrong mechanics
@@ -127,7 +130,7 @@ All now use the generic `repeat` mechanism (an action shown while the spell last
 
 | Spell | Decision |
 |---|---|
-| ⚖ alter_self, enthrall, feather_fall, fortunes_favor, gift_of_alacrity, jump, spider_climb | `combat` set to `null`: nothing in the engine models what they do (falling, jumping, climbing, initiative, appearance), so they now show "[Not automated in combat]" and the DM resolves them rather than appearing to work |
+| ⚖ alter_self, enthrall, fortunes_favor, gift_of_alacrity, jump, spider_climb | `combat` set to `null`: nothing in the engine models what they do (falling, jumping, climbing, initiative, appearance), so they now show "[Not automated in combat]" and the DM resolves them rather than appearing to work |
 | ✅ calm_emotions | Allies lose charmed/frightened; hostile humanoids that fail a CHA save won't harm the caster's side until harmed |
 | ✅ earthbind | Grounds fliers (`no_fly`) |
 | ✅ elemental_bane | Chosen type ignores resistance and adds 2d6 once a turn |
@@ -153,7 +156,7 @@ Things the original list got wrong, found while fixing:
 ## Still approximate (deliberately)
 
 - Crown of Madness doesn't make the caster spend an action each turn to maintain it.
-- Compelled Duel doesn't end when the caster attacks someone else.
+- Compelled Duel: an ally's harmful spell that deals no damage does not end it (the other endings work, see "Small fixes").
 - Mind Whip always leaves the action (the target can't choose movement or bonus action instead).
 - Wind Wall doesn't block arrows; Wall of Water doesn't halve fire; Wall of Ice leaves no frigid air.
 - Walls have no "hot side"; Incendiary Cloud doesn't drift; Melf's meteors fired together land on one point.
@@ -161,5 +164,41 @@ Things the original list got wrong, found while fixing:
 - Zephyr Strike's +30 ft speed on the charged attack isn't applied.
 - Branding Smite doesn't stop invisibility.
 - Blade of Disaster crits on 20 only.
-- Temporal Shunt and Silvery Barbs use simple rules for when to spend the reaction.
+- Temporal Shunt and Silvery Barbs use simple rules for when an automatic caster spends the reaction (players are asked, see "Reaction spells ask first").
 - Meteor Swarm's extra points need `opts.cells`; the UI picks one point.
+
+---------------------------------------------------------------------------------------------------
+## Reaction spells ask first (2026-11-29)
+
+A player's own slot and reaction are theirs to spend. Shield, Absorb Elements, Silvery Barbs, Counterspell,
+Feather Fall, Hellish Rebuke and Temporal Shunt now go through the ask-first system (`EngineBase.FIX_NAMES`,
+`FIX_SPELLS`): the game stops and asks the player. Each one has a per-character setting in the 🎲 menu:
+**ask me** (the default), **automatic** (the old rules below) or **off**. The question has a third button,
+"No, stop asking", which switches that spell off until the player turns it back on. Monsters, AI-run
+characters and the tests keep the automatic rules. Checks: `tests/fix_test.gd` ("reaction spells") and the
+two-process `tests/net_prepare_test.gd`.
+
+| Spell | A player is asked when | Automatic rule (monsters, "automatic") |
+|---|---|---|
+| ✅ shield | a hit would miss with +5 AC; a Magic Missile is aimed at them (one question per volley) | always in those cases |
+| ✅ absorb_elements | they are about to take any acid, cold, fire, lightning or thunder damage, from any source | 6 or more such damage from an enemy |
+| ✅ silvery_barbs | an enemy they can see within 60 ft hits anyone (critical hits included) or passes any save | any enemy hit; an enemy's save against a spell |
+| ✅ counterspell | an enemy they can see within 60 ft casts a leveled spell. The spell and its level are not shown (PHB); the player picks the slot | every leveled spell, with the lowest slot that stops it outright |
+| ✅ feather_fall | they, or someone on their side within 60 ft, fall (`CombatEngine.fall`, DM request `dm_fall`: 1d6 per 10 ft, 20d6 at most, prone) | always; up to five fallers per casting |
+| ✅ hellish_rebuke | a creature they can see within 60 ft damages them | always |
+| ✅ temporal_shunt | an enemy they can see within 120 ft attacks or casts | a leveled spell, or an attack on an ally at half HP or less |
+
+Counterspell's ability check (a slot lower than the spell) now uses the caster's own casting ability, not
+always the wizard entry. A reaction used outside a fight is back at once (nobody counts rounds there).
+
+## Small fixes (2026-11-29)
+
+| Spell | Was | Now |
+|---|---|---|
+| ✅ pass_without_trace | log line only | +10 to Stealth checks (Hide, the DM's and players' Stealth rolls) for the caster and its side within 30 ft, while concentration lasts |
+| ✅ see_invisibility | log line only | For an hour the caster sees invisible creatures: it can target them, they get no advantage against it and it has no disadvantage against them |
+| ✅ remove_curse | log line only | Ends Bestow Curse, Hex, Hexblade's Curse, Eyebite and Geas effects on the touched creature (and the cursing caster's concentration), and breaks its attunement to any item marked `"cursed": true` |
+| ✅ compelled_duel | never ended early | Ends when the caster attacks another creature, casts a spell at another hostile creature, ends its turn more than 30 ft from the target, or when one of the caster's allies damages the target |
+
+No item in `data/items_magic.json` is cursed yet, so Remove Curse's item half only matters for custom items.
+An ally's harmful spell that deals no damage does not end Compelled Duel.

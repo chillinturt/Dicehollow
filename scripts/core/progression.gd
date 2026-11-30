@@ -208,6 +208,43 @@ static func multiclass_unmet(ch: Dictionary, class_id: String) -> Array:
 			out.append(t)
 	return out
 
+## Every multiclass prerequisite a character with more than one class fails (empty for a single class): each
+## of its classes asks for 13 in its key abilities (PHB p.163).
+static func multiclass_unmet_all(ch: Dictionary) -> Array:
+	var out: Array = []
+	if ch.get("classes", []).size() < 2:
+		return out
+	var scores := Rules.final_scores(ch)
+	for c in ch.classes:
+		var t := prereq_unmet(str(c.id), scores)
+		if t != "" and not t in out:
+			out.append(t)
+	return out
+
+## "" when the character may have its mix of classes (or the DM approved it: ch.mc_ok), else what stands in the way.
+static func multiclass_problem(ch: Dictionary) -> String:
+	if ch.get("mc_ok", false):
+		return ""
+	var unmet := multiclass_unmet_all(ch)
+	return "" if unmet.is_empty() else "Multiclass prerequisites not met: %s. Raise those scores, or tick \"My DM approved this multiclass\"." % "; ".join(unmet)
+
+## The class the builder's "Add a class" starts on: the first the character doesn't have whose prerequisite
+## its scores meet (any new class if none).
+static func multiclass_default(ch: Dictionary) -> String:
+	var scores := Rules.final_scores(ch)
+	var ids: Array = Data.classes.keys()
+	ids.sort_custom(func(a, b): return str(Data.cls(a).name) < str(Data.cls(b).name))
+	var have: Array = ch.get("classes", []).map(func(c): return str(c.id))
+	var fallback := ""
+	for id in ids:
+		if id in have:
+			continue
+		if fallback == "":
+			fallback = str(id)
+		if prereq_unmet(str(id), scores) == "":
+			return str(id)
+	return fallback if fallback != "" else "fighter"
+
 ## "" if the scores meet the class's multiclass prerequisite, else e.g. "Paladin: STR 13 and CHA 13".
 static func prereq_unmet(class_id: String, scores: Dictionary) -> String:
 	var prim: Array = Data.cls(class_id).get("primary", [])
@@ -320,12 +357,50 @@ static func option_limits(ch: Dictionary) -> Array:
 	if "eldritch_adept" in feats:
 		inv += 1
 	if inv > 0:
-		out.append({"key": "invocations", "title": "Eldritch Invocations", "options": Data.INVOCATIONS, "limit": inv})
+		# Only the invocations whose prerequisites (warlock level, pact boon) are met, plus any already picked.
+		var opts := {}
+		var boon := pact_boon_of(ch, f)
+		for k in Data.INVOCATIONS:
+			if invocation_unmet(k, int(cl.get("warlock", 0)), boon) == "" or k in ch.get("invocations", []):
+				opts[k] = Data.INVOCATIONS[k]
+		out.append({"key": "invocations", "title": "Eldritch Invocations", "options": opts, "limit": inv})
 	if f.has("infuse_item"):
 		out.append({"key": "infusions", "title": "Infusions (active)", "options": Data.INFUSIONS, "limit": table_count(INFUSIONS_ACTIVE, int(cl.get("artificer", 0)))})
 	for o in out:
 		o["chosen"] = ch.get(o.key, []).size()
 	return out
+
+## Ranged forms a pact weapon may take with Improved Pact Weapon (XGtE p.57).
+const PACT_RANGED := ["shortbow", "longbow", "light_crossbow", "heavy_crossbow"]
+
+## Eldritch Invocation prerequisites: warlock level and pact boon (PHB p.110, XGtE p.56, TCoE p.70).
+const INVOCATION_PREREQ := {
+	"thirsting_blade": {"level": 5, "pact": "blade"}, "lifedrinker": {"level": 12, "pact": "blade"},
+	"improved_pact_weapon": {"pact": "blade"}, "eldritch_smite": {"level": 5, "pact": "blade"},
+	"voice_of_the_chain_master": {"pact": "chain"}, "investiture_of_the_chain_master": {"level": 5, "pact": "chain"},
+	"gift_of_the_ever_living_ones": {"pact": "chain"}, "chains_of_carceri": {"level": 15, "pact": "chain"},
+	"book_of_ancient_secrets": {"pact": "tome"}, "gift_of_the_protectors": {"level": 9, "pact": "tome"},
+	"aspect_of_the_moon": {"pact": "tome"}, "far_scribe": {"level": 5, "pact": "tome"},
+	"protection_of_the_talisman": {"level": 7, "pact": "talisman"}, "rebuke_of_the_talisman": {"pact": "talisman"},
+	"bond_of_the_talisman": {"level": 12, "pact": "talisman"},
+}
+
+## What invocation `id` still needs ("" when a warlock of `level` with pact boon `boon` may take it).
+static func invocation_unmet(id: String, level: int, boon: String) -> String:
+	var p: Dictionary = INVOCATION_PREREQ.get(id, {})
+	if level < int(p.get("level", 0)):
+		return "warlock level %d" % int(p.level)
+	if str(p.get("pact", "")) != "" and boon != str(p.pact):
+		return "Pact of the %s" % str(p.pact).capitalize()
+	return ""
+
+## The pact boon a character has ("" before warlock 3rd). Pact of the Tome until another is picked.
+static func pact_boon_of(ch: Dictionary, features: Dictionary = {}) -> String:
+	var f: Dictionary = features if not features.is_empty() else Rules.derive(ch).features
+	if not f.has("pact_boon"):
+		return ""
+	var b := str(ch.get("choices", {}).get("pact_boon", "tome"))
+	return b if Data.PACT_BOONS.has(b) else "tome"
 
 ## Fighting styles each class may pick from (PHB, plus the Tasha's styles the game has). The fighter (and the
 ## Fighting Initiate feat) can take any; the College of Swords bard only Dueling or Two-Weapon Fighting.
@@ -500,6 +575,14 @@ static func feature_choices(features: Array) -> Array:
 		out.append({"key": "superior_hunters_defense", "title": "Hunter: Superior Hunter's Defense", "items": [["evasion", "Evasion"], ["stand_against_the_tide", "Stand Against the Tide (a missed melee attack hits another creature)"], ["uncanny_dodge", "Uncanny Dodge (halve an attack's damage)"]], "default": "uncanny_dodge"})
 	if "transmuters_stone" in features:
 		out.append({"key": "transmuters_stone", "title": "Transmuter's Stone benefit", "items": [["darkvision", "Darkvision 60 ft"], ["speed", "+10 ft speed"], ["con_save", "Constitution save proficiency"], ["resist_fire", "Fire resistance"], ["resist_cold", "Cold resistance"], ["resist_acid", "Acid resistance"], ["resist_lightning", "Lightning resistance"], ["resist_thunder", "Thunder resistance"]], "default": "speed"})
+	if "pact_boon" in features:
+		out.append({"key": "pact_boon", "title": "Pact Boon", "items": Data.PACT_BOONS.keys().map(func(k): return [k, str(Data.PACT_BOONS[k])]), "default": "tome"})
+		var wpn: Array = []
+		for w in Data.items.values():
+			if str(w.get("kind", "")) == "weapon" and (bool(w.get("melee", false)) or str(w.id) in PACT_RANGED):
+				wpn.append([str(w.id), str(w.name) + ("" if bool(w.get("melee", false)) else " (needs Improved Pact Weapon)")])
+		wpn.sort_custom(func(a, b): return a[1] < b[1])
+		out.append({"key": "pact_weapon", "title": "Pact weapon form (Pact of the Blade)", "items": wpn, "default": "longsword"})
 	if "fiendish_resilience" in features:
 		var ft: Array = []
 		for typ in Data.DAMAGE_TYPES:

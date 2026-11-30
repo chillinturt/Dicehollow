@@ -1,0 +1,279 @@
+[
+ {"id":"mimic","name":"Mimic","size":"medium","type":"monstrosity","alignment":"neutral","cr":2,"xp":450,"ac":12,"ac_note":"natural armor","hp":58,"hit_dice":"9d8+18","speed":15,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":17,"dex":12,"con":15,"int":5,"wis":13,"cha":8},"prof":2,"saves":{},"skills":{"stealth":5},"resist":[],"immune":["acid"],"vulnerable":[],"condition_immune":["prone"],
+  "senses":"darkvision 60 ft., passive Perception 11","languages":"—",
+  "traits":[
+   {"name":"Shapechanger","desc":"Can turn into an object (a chest, a door) or back into its true gluey form as an action. Its stats stay the same."},
+   {"name":"Adhesive (Object Form)","desc":"While in object form, anything that touches it sticks to it. A creature it hits with a pseudopod is grappled (escape DC 13); Strength checks to escape or free another are made at disadvantage."},
+   {"name":"False Appearance","desc":"While motionless in object form, it is indistinguishable from an ordinary object.","tag":"false_appearance"},
+   {"name":"Grappler","desc":"Advantage on attack rolls against any creature grappled by it."}],
+  "actions":[
+   {"name":"Pseudopod","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d8+3","type":"bludgeoning"}],"desc":"In object form the target is also subjected to its Adhesive trait."},
+   {"name":"Bite","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d8+3","type":"piercing"},{"dice":"1d8","type":"acid"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#8a6a3a"},
+
+ {"id":"stirge","name":"Stirge","size":"tiny","type":"beast","alignment":"unaligned","cr":0.125,"xp":25,"ac":14,"ac_note":"natural armor","hp":2,"hit_dice":"1d4","speed":10,"fly":40,"swim":0,"climb":0,
+  "scores":{"str":4,"dex":16,"con":11,"int":2,"wis":8,"cha":6},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 9","languages":"—","traits":[],
+  "actions":[
+   {"name":"Blood Drain","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d4+3","type":"piercing"}],"desc":"On a hit it attaches to the target and doesn't attack again. While attached, at the start of each of its turns the target loses 1d4+3 hit points to blood loss. It detaches when full (after draining 10 hit points), when the target dies, or when it is killed or pulled off (an action)."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#a05a4a"},
+
+ {"id":"giant_wolf_spider","name":"Giant Wolf Spider","size":"medium","type":"beast","alignment":"unaligned","cr":0.25,"xp":50,"ac":13,"ac_note":"natural armor","hp":11,"hit_dice":"2d8+2","speed":40,"fly":0,"swim":0,"climb":40,
+  "scores":{"str":12,"dex":16,"con":13,"int":3,"wis":12,"cha":4},"prof":2,"saves":{},"skills":{"perception":3,"stealth":7},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"blindsight 10 ft., darkvision 60 ft., passive Perception 13","languages":"—",
+  "traits":[
+   {"name":"Spider Climb","desc":"Can climb difficult surfaces, including ceilings, without a check.","tag":"spider_climb"},
+   {"name":"Web Sense","desc":"Knows the location of anything touching its web."},
+   {"name":"Web Walker","desc":"Ignores movement restrictions caused by webbing."}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":3,"reach":5,"damage":[{"dice":"1d6+1","type":"piercing"}],"on_hit":{"save":"con","dc":11,"damage":[{"dice":"2d6","type":"poison"}],"half_on_save":true,"desc":"If the poison takes the target to 0 hit points, it is stable but poisoned for 1 hour and paralyzed while poisoned."}}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"spider","token_color":"#4a3a2a"},
+
+ {"id":"twig_blight","name":"Twig Blight","size":"small","type":"plant","alignment":"neutral evil","cr":0.125,"xp":25,"ac":13,"ac_note":"natural armor","hp":4,"hit_dice":"1d6+1","speed":20,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":6,"dex":13,"con":12,"int":4,"wis":8,"cha":3},"prof":2,"saves":{},"skills":{"stealth":3},"resist":[],"immune":[],"vulnerable":["fire"],"condition_immune":["blinded","deafened"],
+  "senses":"blindsight 60 ft. (blind beyond this radius), passive Perception 9","languages":"understands Common but can't speak",
+  "traits":[{"name":"False Appearance","desc":"While motionless, it is indistinguishable from a dead shrub.","tag":"false_appearance"}],
+  "actions":[{"name":"Claws","kind":"melee","to_hit":3,"reach":5,"damage":[{"dice":"1d4+1","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#5a6a2a"},
+
+ {"id":"rust_monster","name":"Rust Monster","size":"medium","type":"monstrosity","alignment":"unaligned","cr":1,"xp":200,"ac":14,"ac_note":"natural armor","hp":27,"hit_dice":"5d8+5","speed":40,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":13,"dex":12,"con":13,"int":2,"wis":13,"cha":6},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 11","languages":"—",
+  "traits":[
+   {"name":"Iron Scent","desc":"Can pinpoint, by scent, the location of ferrous metal within 30 ft."},
+   {"name":"Rust Metal","desc":"Any nonmagical weapon made of metal that hits it corrodes: after dealing damage the weapon takes a permanent -1 penalty to damage rolls, and is destroyed at -5. Nonmagical metal ammunition that hits is destroyed."}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":3,"reach":5,"damage":[{"dice":"1d8+1","type":"piercing"}]},
+   {"name":"Antennae","kind":"special","desc":"Corrodes a nonmagical ferrous metal object it can touch within 5 ft. Worn or carried armor or a held weapon takes a permanent -1 penalty (armor to AC, weapon to damage) and is destroyed at -5. A loose object up to 1 ft square is destroyed."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#a0603a"},
+
+ {"id":"ochre_jelly","name":"Ochre Jelly","size":"large","type":"ooze","alignment":"unaligned","cr":2,"xp":450,"ac":8,"ac_note":"","hp":45,"hit_dice":"6d10+12","speed":10,"fly":0,"swim":0,"climb":10,
+  "scores":{"str":15,"dex":6,"con":14,"int":2,"wis":6,"cha":1},"prof":2,"saves":{},"skills":{},"resist":["acid"],"immune":["lightning","slashing"],"vulnerable":[],"condition_immune":["blinded","charmed","deafened","exhaustion","frightened","prone"],
+  "senses":"blindsight 60 ft. (blind beyond this radius), passive Perception 8","languages":"—",
+  "traits":[
+   {"name":"Amorphous","desc":"Can move through a space as narrow as 1 inch wide without squeezing."},
+   {"name":"Spider Climb","desc":"Can climb difficult surfaces, including ceilings, without a check.","tag":"spider_climb"}],
+  "actions":[{"name":"Pseudopod","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"2d6+2","type":"bludgeoning"},{"dice":"1d6","type":"acid"}]}],
+  "bonus_actions":[],"reactions":[{"name":"Split","kind":"special","desc":"When it takes lightning or slashing damage while it has at least 10 hit points, it splits into two oozes of the same size. Each new jelly has half its current hit points (rounded down), and the original keeps the other half."}],
+  "legendary_actions":[],"token_color":"#c0a030"},
+
+ {"id":"black_pudding","name":"Black Pudding","size":"large","type":"ooze","alignment":"unaligned","cr":4,"xp":1100,"ac":7,"ac_note":"","hp":85,"hit_dice":"10d10+30","speed":20,"fly":0,"swim":0,"climb":20,
+  "scores":{"str":16,"dex":5,"con":16,"int":1,"wis":6,"cha":1},"prof":2,"saves":{},"skills":{},"resist":[],"immune":["acid","cold","lightning","slashing"],"vulnerable":[],"condition_immune":["blinded","charmed","deafened","exhaustion","frightened","prone"],
+  "senses":"blindsight 60 ft. (blind beyond this radius), passive Perception 8","languages":"—",
+  "traits":[
+   {"name":"Amorphous","desc":"Can move through a space as narrow as 1 inch wide without squeezing."},
+   {"name":"Corrosive Form","desc":"A creature that touches it or hits it with a melee attack within 5 ft takes 1d8 acid damage. A nonmagical weapon of metal or wood that hits it corrodes (-1 to damage, destroyed at -5). Nonmagical ammunition that hits is destroyed. It can eat through 2 inches of nonmagical wood or metal in a round."},
+   {"name":"Spider Climb","desc":"Can climb difficult surfaces, including ceilings, without a check.","tag":"spider_climb"}],
+  "actions":[{"name":"Pseudopod","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d6+3","type":"bludgeoning"},{"dice":"4d8","type":"acid"}],"desc":"Nonmagical armor the target wears is partly dissolved and takes a permanent -1 penalty to AC (destroyed at -5)."}],
+  "bonus_actions":[],"reactions":[{"name":"Split","kind":"special","desc":"When it takes lightning or slashing damage while it has at least 10 hit points, it splits into two puddings of the same size. Each new pudding has half its current hit points (rounded down), and the original keeps the other half."}],
+  "legendary_actions":[],"token_color":"#1a1a1a"},
+
+ {"id":"gargoyle","name":"Gargoyle","size":"medium","type":"elemental","alignment":"chaotic evil","cr":2,"xp":450,"ac":15,"ac_note":"natural armor","hp":52,"hit_dice":"7d8+21","speed":30,"fly":60,"swim":0,"climb":0,
+  "scores":{"str":15,"dex":11,"con":16,"int":6,"wis":11,"cha":7},"prof":2,"saves":{},"skills":{},"resist":["bludgeoning","piercing","slashing"],"immune":["poison"],"vulnerable":[],"condition_immune":["exhaustion","petrified","poisoned"],
+  "senses":"darkvision 60 ft., passive Perception 10","languages":"Terran",
+  "traits":[
+   {"name":"Mundane Weapon Resistance","desc":"Its resistance to bludgeoning, piercing and slashing applies only to nonmagical attacks that are not adamantine."},
+   {"name":"False Appearance","desc":"While motionless, it is indistinguishable from an inanimate statue.","tag":"false_appearance"}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Bite","Claws"],"desc":"One bite and one claws attack."},
+   {"name":"Bite","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]},
+   {"name":"Claws","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"slashing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#7a7a80"},
+
+ {"id":"grick","name":"Grick","size":"medium","type":"monstrosity","alignment":"unaligned","cr":2,"xp":450,"ac":14,"ac_note":"natural armor","hp":27,"hit_dice":"6d8","speed":30,"fly":0,"swim":0,"climb":30,
+  "scores":{"str":14,"dex":14,"con":11,"int":3,"wis":14,"cha":5},"prof":2,"saves":{},"skills":{},"resist":["bludgeoning","piercing","slashing"],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 12","languages":"—",
+  "traits":[
+   {"name":"Mundane Weapon Resistance","desc":"Its resistance to bludgeoning, piercing and slashing applies only to nonmagical attacks."},
+   {"name":"Stone Camouflage","desc":"Advantage on Dexterity (Stealth) checks made to hide in rocky terrain."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Tentacles","Beak"],"desc":"One attack with its tentacles; if that hits, one beak attack against the same target."},
+   {"name":"Tentacles","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"2d6+2","type":"slashing"}]},
+   {"name":"Beak","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#6a5a5a"},
+
+ {"id":"carrion_crawler","name":"Carrion Crawler","size":"large","type":"monstrosity","alignment":"unaligned","cr":2,"xp":450,"ac":13,"ac_note":"natural armor","hp":51,"hit_dice":"6d10+18","speed":30,"fly":0,"swim":0,"climb":30,
+  "scores":{"str":14,"dex":13,"con":16,"int":1,"wis":12,"cha":5},"prof":2,"saves":{},"skills":{"perception":3},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 13","languages":"—",
+  "traits":[
+   {"name":"Keen Smell","desc":"Advantage on Perception checks that rely on smell.","tag":"keen_senses"},
+   {"name":"Spider Climb","desc":"Can climb difficult surfaces, including ceilings, without a check.","tag":"spider_climb"}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Tentacles","Bite"],"desc":"One tentacles attack and one bite attack."},
+   {"name":"Tentacles","kind":"melee","to_hit":8,"reach":10,"damage":[{"dice":"1d4+2","type":"poison"}],"on_hit":{"save":"con","dc":13,"condition":"paralyzed","duration_rounds":10,"save_ends":true,"desc":"The target is poisoned for 1 minute and paralyzed while poisoned; it repeats the save at the end of each of its turns."}},
+   {"name":"Bite","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"2d4+2","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#5a6a3a"},
+
+ {"id":"phase_spider","name":"Phase Spider","size":"large","type":"monstrosity","alignment":"unaligned","cr":3,"xp":700,"ac":13,"ac_note":"natural armor","hp":32,"hit_dice":"5d10+5","speed":30,"fly":0,"swim":0,"climb":30,
+  "scores":{"str":15,"dex":15,"con":12,"int":6,"wis":10,"cha":6},"prof":2,"saves":{},"skills":{"stealth":6},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 10","languages":"—",
+  "traits":[
+   {"name":"Ethereal Jaunt","desc":"As a bonus action, can magically shift from the Material Plane to the Ethereal Plane, or back."},
+   {"name":"Spider Climb","desc":"Can climb difficult surfaces, including ceilings, without a check.","tag":"spider_climb"},
+   {"name":"Web Walker","desc":"Ignores movement restrictions caused by webbing."}],
+  "actions":[{"name":"Bite","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d10+2","type":"piercing"}],"on_hit":{"save":"con","dc":11,"damage":[{"dice":"4d8","type":"poison"}],"half_on_save":true}}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"spider","token_color":"#4a5a8a"},
+
+ {"id":"displacer_beast","name":"Displacer Beast","size":"large","type":"monstrosity","alignment":"lawful evil","cr":3,"xp":700,"ac":13,"ac_note":"natural armor","hp":85,"hit_dice":"10d10+30","speed":40,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":18,"dex":15,"con":16,"int":6,"wis":12,"cha":8},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 11","languages":"—",
+  "traits":[
+   {"name":"Avoidance","desc":"If an effect lets it make a Dexterity save for half damage, it takes none on a success and half on a failure (not while incapacitated).","tag":"avoidance"},
+   {"name":"Displacement","desc":"It projects an illusion that makes it appear near its true position: attack rolls against it have disadvantage. The effect ends for the rest of its next turn after it takes damage, and while it is incapacitated or its speed is 0."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Tentacle","Tentacle"],"desc":"Two tentacle attacks."},
+   {"name":"Tentacle","kind":"melee","to_hit":6,"reach":10,"damage":[{"dice":"1d6+4","type":"bludgeoning"},{"dice":"1d6","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#3a4a6a"},
+
+ {"id":"bulette","name":"Bulette","size":"large","type":"monstrosity","alignment":"unaligned","cr":5,"xp":1800,"ac":17,"ac_note":"natural armor","hp":94,"hit_dice":"9d10+45","speed":40,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":19,"dex":11,"con":21,"int":2,"wis":10,"cha":5},"prof":3,"saves":{},"skills":{"perception":6},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., tremorsense 60 ft., passive Perception 16","languages":"—",
+  "traits":[
+   {"name":"Burrow","desc":"Tunnels through earth at 40 ft. (not yet automated)."},
+   {"name":"Standing Leap","desc":"Its long jump is up to 30 ft and its high jump up to 15 ft, with or without a running start."}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":7,"reach":5,"damage":[{"dice":"4d12+4","type":"piercing"}]},
+   {"name":"Deadly Leap","kind":"special","desc":"If it jumps at least 15 ft as part of its move, it can land in the space of other creatures. Each must make a DC 16 Strength or Dexterity save (its choice), taking 3d6 bludgeoning and 3d6 slashing damage and being knocked prone on a failure, or half damage, not prone and pushed 5 ft on a success."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#6a6a7a"},
+
+ {"id":"ankheg","name":"Ankheg","size":"large","type":"monstrosity","alignment":"unaligned","cr":2,"xp":450,"ac":14,"ac_note":"natural armor (11 while prone)","hp":39,"hit_dice":"6d10+6","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":17,"dex":11,"con":13,"int":1,"wis":13,"cha":6},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., tremorsense 60 ft., passive Perception 11","languages":"—",
+  "traits":[{"name":"Burrow","desc":"Tunnels through earth at 10 ft. (not yet automated)."}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"2d6+3","type":"slashing"},{"dice":"1d6","type":"acid"}],"on_hit":{"condition":"grappled","escape_dc":13,"desc":"Only a Large or smaller target is grappled. While it grapples, the ankheg can bite only that creature and has advantage on the attacks."}},
+   {"name":"Acid Spray","kind":"save","save":"dex","dc":13,"area":{"shape":"line","size":30},"damage":[{"dice":"3d6","type":"acid"}],"half_on_save":true,"recharge":6,"desc":"A line 30 ft long and 5 ft wide. Recharge 6."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#6a4a2a"},
+
+ {"id":"green_hag","name":"Green Hag","size":"medium","type":"fey","alignment":"neutral evil","cr":3,"xp":700,"ac":17,"ac_note":"natural armor","hp":82,"hit_dice":"11d8+33","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":18,"dex":12,"con":16,"int":13,"wis":14,"cha":14},"prof":2,"saves":{},"skills":{"arcana":3,"deception":4,"perception":4,"stealth":3},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 14","languages":"Common, Draconic, Sylvan",
+  "traits":[
+   {"name":"Amphibious","desc":"Can breathe air and water.","tag":"amphibious"},
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 12). At will: dancing lights, minor illusion, vicious mockery (the game has no Vicious Mockery cantrip yet, so it is not cast automatically)."},
+   {"name":"Mimicry","desc":"Can mimic animal sounds and humanoid voices. A creature that hears them can tell they're imitations with a DC 14 Insight check."}],
+  "actions":[
+   {"name":"Claws","kind":"melee","to_hit":6,"reach":5,"damage":[{"dice":"2d8+4","type":"slashing"}]},
+   {"name":"Illusory Appearance","kind":"special","desc":"Covers itself and what it wears in a magical illusion of a humanoid of its size, until it ends the effect or dies. A creature can see through it with a DC 20 Investigation check."},
+   {"name":"Invisible Passage","kind":"special","desc":"Turns invisible until it attacks or casts a spell, or concentration ends; it leaves no tracks while it moves."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"cha","dc":12,"attack":4,"slots":[],"at_will":["dancing_lights","minor_illusion"],"spells":[]},
+  "token_color":"#3a6a3a"},
+
+ {"id":"wererat","name":"Wererat","size":"medium","type":"humanoid","alignment":"lawful evil","cr":2,"xp":450,"ac":12,"ac_note":"","hp":60,"hit_dice":"11d8+11","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":10,"dex":15,"con":12,"int":11,"wis":10,"cha":8},"prof":2,"saves":{},"skills":{"perception":2,"stealth":4},"resist":[],"immune":["bludgeoning","piercing","slashing"],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft. (rat or hybrid form), passive Perception 12","languages":"Common (can't speak in rat form)",
+  "traits":[
+   {"name":"Mundane Weapon Resistance","desc":"Its immunity to bludgeoning, piercing and slashing applies only to nonmagical attacks that are not silvered."},
+   {"name":"Shapechanger","desc":"Can turn into a Small rat, a rat-humanoid hybrid or its humanoid form, as an action. Stats are the same except size and speed. Stats shown are for hybrid form."},
+   {"name":"Keen Smell","desc":"Advantage on Perception checks that rely on smell.","tag":"keen_senses"}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Shortsword","Bite"],"desc":"Two attacks, only one of which can be a bite (hybrid or humanoid form)."},
+   {"name":"Bite","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d4+2","type":"piercing"}],"on_hit":{"save":"con","dc":11,"desc":"Humanoids that fail are cursed with wererat lycanthropy."}},
+   {"name":"Shortsword","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]},
+   {"name":"Hand Crossbow","kind":"ranged","to_hit":4,"range":30,"long_range":120,"damage":[{"dice":"1d6+2","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"rat","token_color":"#6a5a4a"},
+
+ {"id":"nothic","name":"Nothic","size":"medium","type":"aberration","alignment":"neutral evil","cr":2,"xp":450,"ac":15,"ac_note":"natural armor","hp":45,"hit_dice":"6d8+18","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":14,"dex":16,"con":16,"int":13,"wis":10,"cha":8},"prof":2,"saves":{},"skills":{"arcana":3,"insight":4,"perception":2,"stealth":5},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"truesight 120 ft., passive Perception 12","languages":"Undercommon",
+  "traits":[{"name":"Keen Sight","desc":"Advantage on Perception checks that rely on sight.","tag":"keen_senses"}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Claws","Claws"],"desc":"Two claw attacks."},
+   {"name":"Claws","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+3","type":"slashing"}]},
+   {"name":"Rotting Gaze","kind":"save","save":"con","dc":12,"range":30,"damage":[{"dice":"3d6","type":"necrotic"}],"desc":"One creature it can see within 30 ft takes 3d6 necrotic damage on a failed save, none on a success."},
+   {"name":"Weird Insight","kind":"special","desc":"Picks a creature it can see within 30 ft. They make a contested Charisma (Deception) check against the nothic's Wisdom (Insight). If the nothic wins, it magically learns one fact or secret about the target."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#7a6a50"},
+
+ {"id":"flameskull","name":"Flameskull","size":"tiny","type":"undead","alignment":"neutral evil","cr":4,"xp":1100,"ac":13,"ac_note":"","hp":40,"hit_dice":"9d4+18","speed":0,"fly":40,"swim":0,"climb":0,
+  "scores":{"str":1,"dex":17,"con":14,"int":16,"wis":10,"cha":11},"prof":2,"saves":{"int":5,"wis":2},"skills":{"arcana":5,"perception":2},"resist":["lightning","necrotic","piercing"],"immune":["cold","fire","poison"],"vulnerable":[],"condition_immune":["charmed","frightened","paralyzed","poisoned","prone","exhaustion"],
+  "senses":"darkvision 60 ft., passive Perception 12","languages":"Common",
+  "traits":[
+   {"name":"Illumination","desc":"Sheds bright light in a 15-ft radius and dim light for an additional 15 ft."},
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"},
+   {"name":"Rejuvenation","desc":"If destroyed, it regains all its hit points in 1 hour unless holy water is sprinkled on its remains or a Dispel Magic or Remove Curse is cast on them."},
+   {"name":"Spellcasting","desc":"5th-level Intelligence caster (save DC 13, +5 to hit). Cantrip: mage hand. 1st: magic missile, shield. 2nd: blur, flaming sphere. 3rd: fireball."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Fire Ray","Fire Ray"],"desc":"Two fire ray attacks."},
+   {"name":"Fire Ray","kind":"ranged","to_hit":5,"range":30,"long_range":30,"damage":[{"dice":"1d6","type":"fire"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"int","dc":13,"attack":5,"slots":[3,2,1],"at_will":["mage_hand"],"spells":["magic_missile","shield","blur","flaming_sphere","fireball"]},
+  "icon":"skull","token_color":"#d06a20"},
+
+ {"id":"spectator","name":"Spectator","size":"medium","type":"aberration","alignment":"lawful neutral","cr":3,"xp":700,"ac":14,"ac_note":"natural armor","hp":39,"hit_dice":"6d8+12","speed":0,"fly":30,"swim":0,"climb":0,
+  "scores":{"str":8,"dex":14,"con":14,"int":13,"wis":14,"cha":11},"prof":2,"saves":{},"skills":{"perception":6},"resist":[],"immune":[],"vulnerable":[],"condition_immune":["prone"],
+  "senses":"darkvision 120 ft., passive Perception 16","languages":"Deep Speech, Undercommon, telepathy 120 ft.",
+  "traits":[{"name":"Hover","desc":"Flies by hovering; it doesn't walk."}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":1,"reach":5,"damage":[{"dice":"1d6-1","type":"piercing"}]},
+   {"name":"Eye Rays","kind":"special","desc":"Shoots up to two of the following rays at random (rerolling duplicates), each at a different creature it can see within 90 ft: 1 Confusion, 2 Paralyzing, 3 Fear, 4 Wounding. Each is listed as its own action so the DM can pick."},
+   {"name":"Paralyzing Ray","kind":"save","save":"con","dc":13,"range":90,"condition":"paralyzed","save_ends":true,"duration_rounds":10,"desc":"Paralyzed for 1 minute; repeats the save at the end of each of its turns."},
+   {"name":"Fear Ray","kind":"save","save":"wis","dc":13,"range":90,"condition":"frightened","save_ends":true,"duration_rounds":10,"desc":"Frightened for 1 minute; repeats the save at the end of each of its turns."},
+   {"name":"Wounding Ray","kind":"save","save":"con","dc":13,"range":90,"damage":[{"dice":"3d10","type":"necrotic"}],"half_on_save":true},
+   {"name":"Confusion Ray","kind":"special","desc":"One creature within 90 ft makes a DC 13 Wisdom save or can't take reactions, and uses its action to move in a random direction, make no attack, or attack a random creature for 1 minute (the DM rolls). It repeats the save at the end of each of its turns."}],
+  "bonus_actions":[],"reactions":[{"name":"Spell Reflection","kind":"special","desc":"If it makes a successful saving throw against a spell, or a spell attack misses it, it can choose another creature (including the caster) in line of sight and make that creature the spell's target."}],
+  "legendary_actions":[],"token_color":"#6a3a7a"},
+
+ {"id":"drow","name":"Drow","size":"medium","type":"humanoid","alignment":"neutral evil","cr":0.25,"xp":50,"ac":15,"ac_note":"chain shirt","hp":13,"hit_dice":"3d8","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":10,"dex":14,"con":10,"int":11,"wis":11,"cha":12},"prof":2,"saves":{},"skills":{"perception":2,"stealth":4},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 120 ft., passive Perception 12","languages":"Elvish, Undercommon",
+  "traits":[
+   {"name":"Fey Ancestry","desc":"Advantage on saves against being charmed, and magic can't put it to sleep."},
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 11). At will: dancing lights. 1/day each: darkness, faerie fire."},
+   {"name":"Sunlight Sensitivity","desc":"Disadvantage on attacks and sight-based Perception while in sunlight.","tag":"sunlight_sensitivity"}],
+  "actions":[
+   {"name":"Shortsword","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]},
+   {"name":"Hand Crossbow","kind":"ranged","to_hit":4,"range":30,"long_range":120,"damage":[{"dice":"1d6+2","type":"piercing"}],"on_hit":{"save":"con","dc":13,"condition":"poisoned","duration_rounds":600,"desc":"Poisoned for 1 hour. If it fails by 5 or more, the target is also unconscious while poisoned; it wakes if it takes damage or another creature uses an action to shake it."}}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"cha","dc":11,"attack":3,"slots":[1,1],"at_will":["dancing_lights"],"spells":["faerie_fire","darkness"]},
+  "icon":"hood","token_color":"#3a2a5a"},
+
+ {"id":"duergar","name":"Duergar","size":"medium","type":"humanoid","alignment":"lawful evil","cr":1,"xp":200,"ac":16,"ac_note":"scale mail, shield","hp":26,"hit_dice":"4d8+8","speed":25,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":14,"dex":11,"con":14,"int":11,"wis":10,"cha":9},"prof":2,"saves":{},"skills":{},"resist":["poison"],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 120 ft., passive Perception 10","languages":"Dwarvish, Undercommon",
+  "traits":[
+   {"name":"Duergar Resilience","desc":"Advantage on saves against poison, spells and illusions, and to resist being charmed or paralyzed."},
+   {"name":"Sunlight Sensitivity","desc":"Disadvantage on attacks and sight-based Perception while in sunlight.","tag":"sunlight_sensitivity"}],
+  "actions":[
+   {"name":"Enlarge","kind":"special","desc":"Recharges after a short or long rest. For 1 minute it magically becomes Large, with advantage on Strength checks and saves, and its weapon attacks deal an extra 1d4 damage. If there isn't room to grow, it reaches the largest size it can."},
+   {"name":"War Pick","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d8+2","type":"piercing"}]},
+   {"name":"Javelin","kind":"ranged","to_hit":4,"range":30,"long_range":120,"damage":[{"dice":"1d6+2","type":"piercing"}],"desc":"Can also be used as a melee attack (reach 5 ft)."},
+   {"name":"Invisibility","kind":"special","desc":"Recharges after a short or long rest. It magically turns invisible for up to 1 hour or until it attacks, casts a spell, uses Enlarge, or loses concentration. Its gear is invisible with it."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"helm","token_color":"#6a5a5a"},
+
+ {"id":"berserker","name":"Berserker","size":"medium","type":"humanoid","alignment":"any chaotic alignment","cr":2,"xp":450,"ac":13,"ac_note":"hide armor","hp":67,"hit_dice":"9d8+27","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":16,"dex":12,"con":17,"int":9,"wis":11,"cha":9},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 10","languages":"any one language (usually Common)",
+  "traits":[{"name":"Reckless","desc":"At the start of its turn it can gain advantage on all melee weapon attack rolls that turn, but attack rolls against it have advantage until its next turn.","tag":"reckless"}],
+  "actions":[{"name":"Greataxe","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d12+3","type":"slashing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"helm","token_color":"#a04a3a"},
+
+ {"id":"spy","name":"Spy","size":"medium","type":"humanoid","alignment":"any alignment","cr":1,"xp":200,"ac":12,"ac_note":"","hp":27,"hit_dice":"6d8","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":10,"dex":15,"con":10,"int":12,"wis":14,"cha":16},"prof":2,"saves":{},"skills":{"deception":5,"insight":4,"investigation":5,"perception":6,"persuasion":5,"sleight_of_hand":4,"stealth":4},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 16","languages":"any two languages",
+  "traits":[{"name":"Sneak Attack (1/Turn)","desc":"Deals an extra 2d6 damage when it hits a target with a weapon attack and has advantage on the roll, or when the target is within 5 ft of an ally of the spy that isn't incapacitated and the spy doesn't have disadvantage."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Shortsword","Shortsword"],"desc":"Two melee attacks."},
+   {"name":"Shortsword","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]},
+   {"name":"Hand Crossbow","kind":"ranged","to_hit":4,"range":30,"long_range":120,"damage":[{"dice":"1d6+2","type":"piercing"}]}],
+  "bonus_actions":[{"name":"Cunning Action","kind":"special","desc":"Can Dash, Disengage or Hide as a bonus action."}],"reactions":[],"legendary_actions":[],"icon":"hood","token_color":"#4a4a5a"},
+
+ {"id":"noble","name":"Noble","size":"medium","type":"humanoid","alignment":"any alignment","cr":0.125,"xp":25,"ac":15,"ac_note":"breastplate","hp":9,"hit_dice":"2d8","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":11,"dex":12,"con":11,"int":12,"wis":14,"cha":16},"prof":2,"saves":{},"skills":{"deception":5,"insight":4,"persuasion":5},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 12","languages":"any two languages","traits":[],
+  "actions":[{"name":"Rapier","kind":"melee","to_hit":3,"reach":5,"damage":[{"dice":"1d8+1","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[{"name":"Parry","kind":"special","desc":"Adds 2 to its AC against one melee attack that would hit it. It must see the attacker and be wielding a melee weapon."}],
+  "legendary_actions":[],"icon":"hat","token_color":"#a07ab0"},
+
+ {"id":"young_blue_dragon","name":"Young Blue Dragon","size":"large","type":"dragon","alignment":"lawful evil","cr":9,"xp":5000,"ac":18,"ac_note":"natural armor","hp":152,"hit_dice":"16d10+64","speed":40,"fly":80,"swim":0,"climb":0,
+  "scores":{"str":21,"dex":10,"con":19,"int":14,"wis":13,"cha":17},"prof":4,"saves":{"dex":4,"con":8,"wis":5,"cha":7},"skills":{"perception":9,"stealth":4},"resist":[],"immune":["lightning"],"vulnerable":[],"condition_immune":[],
+  "senses":"blindsight 30 ft., darkvision 120 ft., passive Perception 19","languages":"Common, Draconic",
+  "traits":[{"name":"Burrow","desc":"Tunnels through earth at 20 ft. (not yet automated)."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Bite","Claw","Claw"],"desc":"One bite and two claw attacks."},
+   {"name":"Bite","kind":"melee","to_hit":9,"reach":10,"damage":[{"dice":"2d10+5","type":"piercing"},{"dice":"1d10","type":"lightning"}]},
+   {"name":"Claw","kind":"melee","to_hit":9,"reach":5,"damage":[{"dice":"2d6+5","type":"slashing"}]},
+   {"name":"Lightning Breath","kind":"save","save":"dex","dc":16,"area":{"shape":"line","size":60},"damage":[{"dice":"10d10","type":"lightning"}],"half_on_save":true,"recharge":5,"desc":"A line 60 ft long and 5 ft wide."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"dragon","token_color":"#2a5aa0"}
+]

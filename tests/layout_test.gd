@@ -6,6 +6,7 @@ extends Node
 var issues := 0
 var checked := 0
 var verbose := false
+const SAVE_GAME := "zz layout_test (delete me)"
 
 func _ready() -> void:
 	verbose = "verbose" in OS.get_cmdline_user_args()
@@ -42,6 +43,25 @@ func _menu() -> void:
 	for f in ["_show_host", "_show_join", "_show_solo"]:
 		m.call(f)
 		await audit(m, "menu/" + f.trim_prefix("_show_"))
+	# The host screen with a saved game under the name typed in: its summary and the "start rested" tick box.
+	var chars := {}
+	for p in CharacterStore.premades():
+		chars[CharacterStore.new_id()] = {"sheet": p, "player": "Bartholomew the Long-Named Player", "c": {}}
+	CharacterStore.save_campaign(SAVE_GAME, {"version": 2, "saved": 1795000000, "scenes": {"s1": {"id": "s1", "name": "The Whispering Wood beyond the Old King's Road", "map": {"w": 8, "h": 8}, "live": {}},
+		"s2": {"id": "s2", "name": "Two", "map": {"w": 8, "h": 8}, "live": {}}}, "order": ["s1", "s2"], "active": "s1", "roster": chars})
+	m._show_host()
+	for n in m.right.find_children("*", "LineEdit", true, false):
+		if n.text == "The Sunless Citadel":
+			n.text = SAVE_GAME
+			n.text_changed.emit(SAVE_GAME)
+	await audit(m, "menu/host-saved-game")
+	var found := false
+	for n in m.right.find_children("*", "CheckBox", true, false):
+		found = found or (n.visible and str(n.text).begins_with("Start everyone rested"))
+	if not found:
+		print("FAIL menu/host-saved-game: no 'Start everyone rested' tick box for a saved game")
+		issues += 1
+	CharacterStore.delete_campaign(SAVE_GAME)
 	m._show_changelog()
 	await _frames()
 	await audit(m, "menu/changelog")
@@ -96,6 +116,74 @@ func _battle() -> void:
 	for t in b.dm_tabs.get_tab_count():
 		b.dm_tabs.current_tab = t
 		await audit(b.ui, "battle/setup/dm-" + b.dm_tabs.get_tab_title(t), b)
+	# A saved game's Party tab: two characters on the away list (one ticked for awards) and the save status.
+	Session.campaign_name = SAVE_GAME
+	var pcs: Array = Session.state.combatants.values().filter(func(o): return o.kind == "pc")
+	pcs[-1].player = "Bartholomew the Long-Named Player"
+	for i in 2:
+		Session.request({"type": "dm_roster", "op": "away", "cid": pcs[-1 - i].id})
+	b.dm_away_sel[str(pcs[-1].char_id)] = true
+	Session.last_save = {"t": int(Time.get_unix_time_from_system()), "ok": true, "error": ""}
+	for t in b.dm_tabs.get_tab_count():
+		if b.dm_tabs.get_tab_title(t) == "Party":
+			b.dm_tabs.current_tab = t
+	b._refresh_dm()
+	await audit(b.ui, "battle/setup/dm-Party-away", b)
+	if Session.roster_rows().filter(func(r): return r.away).size() != 2:
+		print("FAIL battle/setup/dm-Party-away: the away list should hold two characters")
+		issues += 1
+	Session.last_save = {"t": 0, "ok": false, "error": "can't write to C:/Users/someone/AppData/Roaming/Godot/app_userdata/Dicehollow/campaigns (error 12)"}
+	b._refresh_dm()
+	await audit(b.ui, "battle/setup/dm-Party-save-failed", b)
+	await _frames(2)
+	if b.dm_box.get_combined_minimum_size().x > b.DM_W + 1:
+		print("FAIL DM tools Party tab with an away list needs %d px (column is %d)" % [int(b.dm_box.get_combined_minimum_size().x), b.DM_W])
+		issues += 1
+	b._confirm_forget(str(pcs[-1].char_id), str(pcs[-1].name))
+	await audit(b.ui, "battle/setup/forget-dialog", b)
+	for n in b.ui.get_children():
+		if n is ConfirmationDialog:
+			n.queue_free()
+	# Connected players with Kick / Bar, a barred player, the second-character switch, a password, and the
+	# "Players outside your home" box as UPnP fails, then works.
+	var keep_players: Dictionary = Session.players.duplicate(true)
+	Session.players[41] = {"name": "Bartholomew the Long-Named", "cids": [pcs[0].id]}
+	Session.players[42] = {"name": "Sam", "cids": [pcs[1].id, pcs[2].id] if pcs.size() > 2 else []}
+	Session.barred.names["mallory"] = "Mallory the Troublesome"
+	Session.game_password = "owlbear"
+	Session.net_info = {"port": 7777, "upnp": "failed", "why": "no router on this network answered (UPnP is switched off on the router, or the network doesn't allow it)",
+		"public": "", "local": ["192.168.1.23", "100.101.102.103"]}
+	b._refresh_dm()
+	await audit(b.ui, "battle/setup/dm-Party-players-upnp-failed", b)
+	await _frames(2)
+	if b.dm_box.get_combined_minimum_size().x > b.DM_W + 1:
+		print("FAIL DM tools Party tab with players and UPnP help needs %d px (column is %d)" % [int(b.dm_box.get_combined_minimum_size().x), b.DM_W])
+		issues += 1
+	Session.net_info.upnp = "behind"
+	Session.net_info.why = "your router opened the port, but it sits behind another router (often your internet provider's), so players outside still can't reach you"
+	b._refresh_dm()
+	await audit(b.ui, "battle/setup/dm-Party-upnp-behind", b)
+	Session.net_info.upnp = "open"
+	Session.net_info.public = "81.2.69.160"
+	b._refresh_dm()
+	await audit(b.ui, "battle/setup/dm-Party-upnp-open", b)
+	b._confirm_bar(41, "Bartholomew the Long-Named")
+	await audit(b.ui, "battle/setup/bar-dialog", b)
+	for n in b.ui.get_children():
+		if n is ConfirmationDialog:
+			n.queue_free()
+	Session.players = keep_players
+	Session.barred = {"names": {}, "ids": {}}
+	Session.game_password = ""
+	Session.net_info = {}
+	for i in 2:
+		Session.request({"type": "dm_roster", "op": "enter", "id": str(pcs[-1 - i].char_id)})
+	Session.campaign_name = ""   # the rest of the audit is a solo game again: nothing is written to disk
+	Session.roster = {}
+	Session.last_save = {"t": 0, "ok": true, "error": ""}
+	b.dm_away_sel.clear()
+	b._refresh_dm()
+	await _frames(1)
 	# Scenes: a book with a long-named hidden scene, then the Places window (the DM's view of a scene).
 	var sm := MapGenerator.generate(MapGenerator.defaults_for("forest"))
 	sm.name = "The Whispering Wood beyond the Old King's Road"
@@ -120,14 +208,192 @@ func _battle() -> void:
 	await audit(b.ui, "battle/places-restored", b)
 	b.places_win.close()
 	await _frames(1)
+	# A background picture: the Map tab with it, the Align grid window and the background library.
+	var bimg := Image.create(1400, 1000, false, Image.FORMAT_RGB8)
+	bimg.fill(Color(0.4, 0.35, 0.3))
+	var bpath := OS.get_temp_dir().path_join("zz layout test map with a long file name_20x14.png")
+	bimg.save_png(bpath)
+	var bkey := CharacterStore.import_background(bpath)
+	DirAccess.remove_absolute(bpath)
+	var bid := CharacterStore.bg_original_of(bkey)
+	Session.request({"type": "dm_background", "key": bkey})
+	for t in b.dm_tabs.get_tab_count():
+		if b.dm_tabs.get_tab_title(t) == "Map":
+			b.dm_tabs.current_tab = t
+	await audit(b.ui, "battle/setup/dm-Map-with-picture", b)
+	if b.dm_box.get_combined_minimum_size().x > b.DM_W + 1:
+		print("FAIL Map tab with the background controls needs %d px (column is %d)" % [int(b.dm_box.get_combined_minimum_size().x), b.DM_W])
+		issues += 1
+	b._open_bg_align()
+	await audit(b.ui, "battle/align-grid", b)
+	b.bg_align.close()
+	await _frames(1)
+	b._open_bg_library()
+	await audit(b.ui, "battle/background-library", b)
+	b.bg_library._delete(bid)
+	await audit(b.ui, "battle/background-library-confirm-delete", b)
+	b.bg_library.close()
+	Session.request({"type": "dm_background", "key": ""})
+	CharacterStore.delete_bg(bid)
+	await _frames(1)
+	# Plan chat 9: the DM's 📜 Notes window (scene notes, journal, handouts), a handout popping up, a player's
+	# 📜 Handouts window, and a door and a trap in the details panel.
+	var himg := Image.create(900, 600, false, Image.FORMAT_RGB8)
+	himg.fill(Color(0.5, 0.45, 0.3))
+	var hkey := CharacterStore.handout_image_from(himg)
+	Session.request({"type": "dm_journal", "op": "add", "title": "Session one: the long road to the Sunless Citadel and what the party found there", "text": "A long entry. ".repeat(60), "on": true})
+	Session.request({"type": "dm_note", "text": "Read aloud: ".repeat(80)})
+	Session.request({"type": "dm_handout", "op": "add", "title": "A letter sealed with black wax, found on the body of the goblin chief", "text": "Meet me at midnight. ".repeat(40), "image": hkey, "on": false})
+	b._open_notes()
+	await _frames(2)
+	for tab in b.notes_panel.tabs.get_tab_count():
+		b.notes_panel.tabs.current_tab = tab
+		if tab == 2:
+			b.notes_panel.show_handout(str(Session.handout_order[-1]))
+			b.notes_panel._h_everyone.button_pressed = false
+		await audit(b.ui, "battle/notes/%s" % b.notes_panel.tabs.get_tab_title(tab), b)
+	b.notes_win.close()
+	await _frames(1)
+	b._show_handout(Session.handouts[Session.handout_order[-1]])
+	await audit(b.ui, "battle/handout-popup", b)
+	b.handout_win.close()
+	await _frames(1)
+	var pwin := DialogPanel.new("📜 Handouts", Vector2(940, 640))
+	var ppanel := NotesPanel.new(false)
+	pwin.body.add_child(ppanel)
+	b.ui.add_child(pwin)
+	Session.my_handouts = Session.handouts_for(1)
+	ppanel.refresh()
+	for tab in ppanel.tabs.get_tab_count():
+		ppanel.tabs.current_tab = tab
+		await audit(b.ui, "battle/player-handouts/%s" % ppanel.tabs.get_tab_title(tab), b)
+	pwin.close()
+	await _frames(1)
+	var spot_d := Vector2i(1, 1)
+	var spot_t := Vector2i(2, 1)
+	Session.request({"type": "dm_object", "at": spot_d, "k": "secret_door", "spot": 14})
+	Session.request({"type": "dm_object", "at": spot_t, "k": "trap", "trap": "darts"})
+	b.selected_cid = ""
+	b.selected_ids = []
+	for pick in [spot_d, spot_t]:
+		b.sel_obj = pick
+		b._inspect_key = "~"
+		b._refresh_ui()
+		await audit(b.ui, "battle/object-editor/%s" % ("door" if pick == spot_d else "trap"), b)
+	b.sel_obj = Vector2i(-1, -1)
+	Session.request({"type": "dm_object", "at": spot_d})
+	Session.request({"type": "dm_object", "at": spot_t})
+	DirAccess.remove_absolute(CharacterStore.BG_DIR + "/" + hkey + ".jpg")
+	await _frames(1)
 	# The 🌙 Restcasting window during a long rest that waits for the DM.
 	Session.request({"type": "dm_long_rest", "window": true})
 	b._refresh_ui()
 	b._open_restcast()
 	await audit(b.ui, "battle/restcasting", b)
 	b.rest_win.close()
+	# The 📖 Prepare spells window the long rest opens, for every character that prepares spells.
+	var asked_pc := ""
+	for pc in Session.state.combatants.values():
+		if pc.kind != "pc":
+			continue
+		asked_pc = str(pc.id)
+		if Session.engine.prepares_spells(pc):
+			var pw = b._open_prepare(str(pc.id))
+			if pw != null:
+				await audit(b.ui, "battle/prepare-spells/%s" % str(pc.name), b)
+				pw.close()
+				await _frames(1)
 	Session.request({"type": "dm_finish_rest"})
 	await _frames(1)
+	# A reaction question with choices (Counterspell's slot levels), No, and "No, stop asking".
+	if asked_pc != "":
+		var slot_choices: Array = []
+		for l in range(3, 10):
+			slot_choices.append(["Level %d slot" % l, l])
+		Session.state.pending_fix = {"id": "fix_layout", "cid": asked_pc, "key": "counterspell", "title": "%s: use Counterspell?" % str(Session.engine.C(asked_pc).name),
+			"detail": "An Archmage With A Long Name is casting a spell. Counterspell it? A slot of the spell's level or higher stops it; a lower one needs an ability check (DC 10 + the spell's level). You can't tell which spell it is.",
+			"options": slot_choices}
+		b._refresh_ui()
+		await audit(b.ui, "battle/reaction-question", b)
+		Session.state.erase("pending_fix")
+		b._refresh_ui()
+		await _frames(1)
+	# Start Combat's surprise list, after a Stealth roll, and a player's request to undo a move.
+	b._open_surprise()
+	if is_instance_valid(b.surprise_win):
+		for id in b.surprise_rows:
+			if Session.engine.C(id).get("team", "") == "enemy":
+				b.surprise_rows[id].sneak.button_pressed = true
+		var sl := Label.new()
+		b._roll_surprise(sl)
+		await audit(b.ui, "battle/surprise", b)
+		b.surprise_win.close()
+		await _frames(1)
+	else:
+		print("FAIL layout: Start Combat opened no surprise window")
+		issues += 1
+	Session.state.undo_ask = {"id": 1, "peer": 2, "name": "A Player With A Long Name", "label": "Sir Reginald the Unnecessarily Long-Named moves"}
+	b._refresh_ui()
+	await audit(b.ui, "battle/undo-request", b)
+	Session.state.erase("undo_ask")
+	b._refresh_ui()
+	await _frames(1)
+	# Skill checks (chat 6): the DM's tally of a called group check (one rolled, the rest waiting), then the roll
+	# box with one creature selected (helper pick) and with two (the contest row).
+	var callees: Array = []
+	var mons_n := 0
+	for o in Session.state.combatants.values():
+		if o.kind == "pc":
+			callees.push_front(str(o.id))
+		elif o.kind == "monster" and mons_n < 2:
+			callees.append(str(o.id))
+			mons_n += 1
+	if not callees.is_empty():
+		Session.request({"type": "dm_call_check", "cids": callees, "pick": "tool:thieves_tools", "dc": 15, "group": true})
+		var lcl: Dictionary = Session.state.check_calls[-1]
+		Session.request({"type": "call_roll", "id": lcl.id, "cid": callees[0]})
+		b._refresh_ui()
+		await audit(b.ui, "battle/called-check", b)
+		Session.request({"type": "dm_call_close", "id": lcl.id})
+		b.selected_cid = callees[0]
+		b.selected_ids = []
+		b._inspect_key = "~"
+		b._refresh_ui()
+		await audit(b.ui, "battle/roll-box-one", b)
+		var others: Array = []
+		for k in Session.state.combatants.keys():
+			if str(k) != callees[0]:
+				others.append(str(k))
+		if not others.is_empty():
+			b.selected_ids = [str(others[0])]
+			b._inspect_key = "~"
+			b._refresh_ui()
+			await audit(b.ui, "battle/roll-box-contest", b)
+		b.selected_ids = []
+		b._refresh_ui()
+		await _frames(1)
+	# Familiars and mounts: a character riding a Phantom Steed with a familiar out (the card's riding line, the
+	# mount's actions on the hotbar, the DM's mount switch in the inspect panel), then the steed and the owl inspected.
+	if asked_pc != "":
+		var rider: Dictionary = Session.engine.C(asked_pc)
+		var steed: Dictionary = Session.engine.summon_creature(rider, "riding_horse", rider.pos + Vector2i(1, 0), {"name": "Phantom Steed", "role": "phantom", "speed": 100})
+		var owl: Dictionary = Session.engine.summon_creature(rider, "owl", rider.pos + Vector2i(0, 2), {"role": "familiar", "spirit": "fey"})
+		if not steed.is_empty() and not owl.is_empty():
+			rider.pos = steed.pos + Vector2i(-1, 0)
+			if not Session.engine.mount_up(rider, steed):
+				print("FAIL layout: the character could not mount the Phantom Steed")
+				issues += 1
+			b.control_cid = asked_pc
+			for pick in [asked_pc, str(steed.id), str(owl.id)]:
+				b.selected_cid = pick
+				b._refresh_ui()
+				await audit(b.ui, "battle/riding/inspect-%s" % str(Session.engine.C(pick).name), b)
+			Session.engine.dismount(rider)
+			for o in [steed, owl]:
+				Session.state.combatants.erase(o.id)
+			b.selected_cid = ""
+			b._refresh_ui()
+			await _frames(1)
 	# The DM toolbox keeps to its column on every tab (a wide row would push it over the map).
 	for t in b.dm_tabs.get_tab_count():
 		b.dm_tabs.current_tab = t
@@ -169,6 +435,10 @@ func _battle() -> void:
 	for cond in ["poisoned", "frightened", "restrained", "prone", "blinded"]:
 		Session.request({"type": "dm_condition", "cid": pc.id, "cond": cond})
 	Session.request({"type": "dm_exhaustion", "cid": pc.id, "delta": 1})
+	# Inspiration, cover and Knock Out showing on the inspect panel; the DM's fix-numbers section lists it all.
+	Session.request({"type": "dm_inspiration", "cids": [pc.id], "on": true})
+	Session.request({"type": "cover", "cids": [pc.id], "value": 5})
+	pc.toggles["knockout"] = true
 	b.control_cid = pc.id
 	b.selected_cid = pc.id
 	b._refresh_ui()
@@ -199,6 +469,13 @@ func _battle() -> void:
 			n.close()
 	b._open_monster_editor({})
 	await audit(b.ui, "battle/monster-editor", b)
+	for n in b.ui.get_children():
+		if n is MonsterEditor:
+			n.queue_free()
+	await _frames(1)
+	# A copied dragon fills the editor's new blocks: saves, skills, traits and a save ability.
+	b._open_monster_editor(b._editor_template("young_green_dragon"))
+	await audit(b.ui, "battle/monster-editor/dragon", b)
 	for n in b.ui.get_children():
 		if n is MonsterEditor:
 			n.queue_free()

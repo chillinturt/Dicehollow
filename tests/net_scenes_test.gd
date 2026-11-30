@@ -6,6 +6,7 @@ extends Node
 ## (paint, monsters, rename, a generated map, light): nothing of it may reach the player, while the next live change does.
 
 const PORT := 7798
+const GAME := "zz net_scenes_test (delete me)"
 
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
@@ -25,7 +26,9 @@ func _gen(terrain: String, nm: String) -> Dictionary:
 	return m
 
 func _server() -> void:
-	Session.host("DM", "ScenesNetTest", PORT, 20, 12)
+	CharacterStore.delete_campaign(GAME)
+	Session.host("DM", GAME, PORT, 20, 12)
+	Session.open_campaign(GAME)
 	Session.state.name = "Camp"
 	Session.add_monster("goblin", Vector2i(15, 6))
 	Session.request({"type": "dm_scene_add", "map": _gen("forest", "Secret Lair")})
@@ -42,6 +45,15 @@ func _server() -> void:
 	await get_tree().create_timer(1.5).timeout
 	Session.request({"type": "dm_scene_go", "id": mine})
 	await get_tree().create_timer(2.5).timeout
+	# The game is saved (campaign roster): the player's character goes to the roster with the scene it is in,
+	# the camp keeps its goblin and no player character, and none of it is sent to the player.
+	Session.request({"type": "dm_save"})
+	var book: Dictionary = CharacterStore.load_campaign(GAME)
+	var ros: Array = book.get("roster", {}).values()
+	var camp_live: Array = book.get("scenes", {}).get(Session.scene_order[0], {}).get("live", {}).get("creatures", [])
+	var saved_ok: bool = ros.size() == 1 and str(ros[0].scene) == mine and str(ros[0].player) == "Player" \
+		and camp_live.size() == 1 and camp_live.all(func(c): return c.kind == "monster") and book.order.size() == 3
+	print("[server] saved game: the player's character is in the roster at the mine, the camp keeps only its goblin=%s" % saved_ok)
 	# Backstage: the DM works on the hidden lair while the player is in the mine. None of it may reach them.
 	Session.request({"type": "dm_scene_edit", "id": lair})
 	Session.request({"type": "dm_cells", "cells": [Vector2i(4, 4), Vector2i(5, 4)], "value": EngineBase.FLOOR})
@@ -56,6 +68,8 @@ func _server() -> void:
 	Session.request({"type": "dm_place_monster", "mid": "goblin", "at": Session.engine._free_cell_near(Vector2i(10, 6))})
 	await get_tree().create_timer(2.5).timeout
 	print("[server] done (lair %s kept hidden)" % lair)
+	Session.campaign_name = ""   # the test game isn't kept
+	CharacterStore.delete_campaign(GAME)
 
 func _client() -> void:
 	await get_tree().create_timer(0.5).timeout
@@ -121,5 +135,15 @@ func _client() -> void:
 			break
 	print("[client] DM's backstage edits stayed hidden=%s; live change afterwards arrived=%s" % [not leak, got_live])
 	fails += int(leak) + int(not got_live)
+	# A saved game hands each player its copy of their character to keep (a premade is saved for the first
+	# time): nothing else of the DM's records may come with it. The copy is removed again: this is a test.
+	var mine_now: Array = Session.engine.all_combatants().filter(func(c): return int(c.owner) == Session.my_peer())
+	var sid: String = Session.sheets.get(mine_now[0].id, {}).get("id", "") if not mine_now.is_empty() else ""
+	var kept: bool = sid != "" and not CharacterStore.get_character(sid).is_empty()
+	var private: bool = Session.roster.is_empty() and Session.scenes.is_empty() and not Session.state.has("roster")
+	print("[client] my character was saved on this machine=%s; the DM's roster and scene book stayed with the DM=%s" % [kept, private])
+	fails += int(not kept) + int(not private)
+	if sid != "":
+		CharacterStore.delete_character(sid)
 	print("NET SCENES DONE failed=%d" % fails)
 	Session.leave()

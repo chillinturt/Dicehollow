@@ -80,7 +80,10 @@ func _fit() -> void:
 		size = Vector2(size.x, get_combined_minimum_size().y)
 		_clamp()
 		return
-	var s := Vector2(minf(want_size.x, vp.x - 32), minf(want_size.y, vp.y - 32))
+	# Wide enough for the whole title (a long character name in "Portrait — …"), where the screen allows.
+	var tfont: Font = title_lbl.get_theme_font("font")
+	var need: float = tfont.get_string_size(title_lbl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, title_lbl.get_theme_font_size("font_size")).x + 140.0
+	var s := Vector2(minf(maxf(want_size.x, need), vp.x - 32), minf(want_size.y, vp.y - 32))
 	size = s
 	if not _moved:
 		position = ((vp - size) * 0.5).floor()

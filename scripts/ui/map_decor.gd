@@ -6,7 +6,7 @@ extends RefCounted
 
 ## Props that hang on a wall: the wall is drawn under them. Every other prop on a wall cell is free-standing
 ## (a forge, a tree, a tent): the floor is drawn under it instead.
-const WALL_MOUNTED := ["hearth", "keg", "wallshelf", "oven", "rack", "trophy", "dartboard", "shrine", "banner", "door", "weak_wall", "cracked_wall"]
+const WALL_MOUNTED := ["hearth", "keg", "wallshelf", "oven", "rack", "trophy", "dartboard", "shrine", "banner", "door", "weak_wall", "cracked_wall", "secret_door"]
 
 const FLOORS := {
 	1: Color("#6b4a2f"), 2: Color("#5d5a58"), 3: Color("#6e5a3e"), 4: Color("#55525a"), 5: Color("#3f5e34"), 6: Color("#7a2630"),
@@ -143,6 +143,84 @@ static func draw_props(ci: CanvasItem, props: Array, off: Vector2, cs: float, sh
 			continue
 		draw_prop(ci, p, off, cs)
 
+## A door object (MapObjects "doors"): a slab across the doorway when closed, swung against the frame when open.
+## Secret doors nobody has found are only drawn on the DM's screen: a dashed outline over the wall.
+static func _draw_door(ci: CanvasItem, p: Dictionary, r: Rect2, s: float, lw: float) -> void:
+	var vert: bool = p.get("vert", false)
+	var c := r.get_center()
+	var wood := Color("#7a7e86") if p.get("iron", false) else Color("#7a4f2a")
+	var dark := Color("#2b2d33") if p.get("iron", false) else Color("#2e1d0f")
+	if str(p.k) == "secret_door":
+		var col := Color(0.78, 0.6, 1.0, 0.9)
+		var g := r.grow(-s * 0.1)
+		var corners := [g.position, Vector2(g.end.x, g.position.y), g.end, Vector2(g.position.x, g.end.y), g.position]
+		for i in 4:
+			var a: Vector2 = corners[i]
+			var b: Vector2 = corners[i + 1]
+			for k in 4:
+				ci.draw_line(a.lerp(b, k / 4.0), a.lerp(b, k / 4.0 + 0.14), col, lw * 2.0)
+		ci.draw_string(ThemeDB.fallback_font, c + Vector2(-s * 0.09, s * 0.12), "S", HORIZONTAL_ALIGNMENT_LEFT, -1, int(s * 0.34), col)
+		return
+	# Door posts at both ends of the doorway.
+	var post := s * 0.12
+	var posts := [Rect2(r.position, Vector2(post, s)), Rect2(Vector2(r.end.x - post, r.position.y), Vector2(post, s))] if not vert \
+		else [Rect2(r.position, Vector2(s, post)), Rect2(Vector2(r.position.x, r.end.y - post), Vector2(s, post))]
+	if str(p.k) == "door_obj":
+		var slab := Rect2(Vector2(r.position.x, c.y - s * 0.15), Vector2(s, s * 0.3)) if not vert else Rect2(Vector2(c.x - s * 0.15, r.position.y), Vector2(s * 0.3, s))
+		ci.draw_rect(Rect2(slab.position + Vector2(s * 0.03, s * 0.03), slab.size), Color(0, 0, 0, 0.35))
+		ci.draw_rect(slab, wood)
+		ci.draw_rect(slab, dark, false, lw * 1.5)
+		# Planks (or rivets on an iron door).
+		for i in range(1, 4):
+			var f := i / 4.0
+			if p.get("iron", false):
+				ci.draw_circle(slab.position + (Vector2(slab.size.x * f, slab.size.y * 0.5) if not vert else Vector2(slab.size.x * 0.5, slab.size.y * f)), s * 0.025, dark)
+			elif not vert:
+				ci.draw_line(Vector2(slab.position.x + slab.size.x * f, slab.position.y), Vector2(slab.position.x + slab.size.x * f, slab.end.y), dark, lw)
+			else:
+				ci.draw_line(Vector2(slab.position.x, slab.position.y + slab.size.y * f), Vector2(slab.end.x, slab.position.y + slab.size.y * f), dark, lw)
+		if p.get("locked", false):
+			# A padlock on the door.
+			ci.draw_arc(c + Vector2(0, -s * 0.05), s * 0.07, PI, TAU, 12, Color("#e8c25a"), lw * 1.5)
+			ci.draw_rect(Rect2(c + Vector2(-s * 0.09, -s * 0.04), Vector2(s * 0.18, s * 0.14)), Color("#e8c25a"))
+			ci.draw_circle(c + Vector2(0, s * 0.02), s * 0.025, dark)
+		else:
+			ci.draw_circle(c + (Vector2(s * 0.3, 0) if not vert else Vector2(0, s * 0.3)), s * 0.035, Color("#c9a14a"))
+	else:
+		# Open: swung back against the left (or top) post, with a faint arc for its swing.
+		var hinge := Vector2(r.position.x + post, c.y) if not vert else Vector2(c.x, r.position.y + post)
+		var leaf := Rect2(hinge, Vector2(s * 0.12, s * 0.46)) if not vert else Rect2(hinge, Vector2(s * 0.46, s * 0.12))
+		ci.draw_arc(hinge, s * 0.7, 0.0 if not vert else -PI * 0.5, PI * 0.5 if not vert else 0.0, 12, Color(1, 1, 1, 0.18), lw)
+		ci.draw_rect(leaf, wood)
+		ci.draw_rect(leaf, dark, false, lw)
+	for q in posts:
+		ci.draw_rect(q, Color("#3a3640"))
+
+## A trap: a pressure plate with a warning mark once it is found (the DM also sees hidden ones, dashed),
+## crossed out once it has gone off or been disarmed.
+static func _draw_trap(ci: CanvasItem, p: Dictionary, r: Rect2, s: float, lw: float) -> void:
+	var c := r.get_center()
+	var g := r.grow(-s * 0.16)
+	if str(p.k) == "trap_off":
+		ci.draw_rect(g, Color(0.4, 0.38, 0.42, 0.5), false, lw * 1.5)
+		ci.draw_line(g.position, g.end, Color(0.55, 0.52, 0.58, 0.8), lw * 2)
+		ci.draw_line(Vector2(g.end.x, g.position.y), Vector2(g.position.x, g.end.y), Color(0.55, 0.52, 0.58, 0.8), lw * 2)
+		return
+	var col := Color("#ff6b5b")
+	if p.get("hidden", false):
+		col.a = 0.75
+		var corners := [g.position, Vector2(g.end.x, g.position.y), g.end, Vector2(g.position.x, g.end.y), g.position]
+		for i in 4:
+			for k in 4:
+				ci.draw_line(corners[i].lerp(corners[i + 1], k / 4.0), corners[i].lerp(corners[i + 1], k / 4.0 + 0.14), col, lw * 2.0)
+	else:
+		ci.draw_rect(g, Color(0.35, 0.08, 0.06, 0.45))
+		ci.draw_rect(g, col, false, lw * 2.0)
+	# A warning triangle with "!".
+	var tri := PackedVector2Array([c + Vector2(0, -s * 0.22), c + Vector2(s * 0.22, s * 0.17), c + Vector2(-s * 0.22, s * 0.17)])
+	ci.draw_colored_polygon(tri, Color(col, 0.85 if not p.get("hidden", false) else 0.4))
+	ci.draw_string(ThemeDB.fallback_font, c + Vector2(-s * 0.04, s * 0.14), "!", HORIZONTAL_ALIGNMENT_LEFT, -1, int(s * 0.3), Color("#1a0d0b"))
+
 static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) -> void:
 	var pw := int(p.get("w", 1))
 	var ph := int(p.get("h", 1))
@@ -152,6 +230,10 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 	var lw := maxf(1.0, s / 32.0)
 	var detail := s >= 20.0
 	match str(p.k):
+		"door_obj", "door_open", "secret_door":
+			_draw_door(ci, p, r, s, lw)
+		"trap", "trap_off":
+			_draw_trap(ci, p, r, s, lw)
 		"door":
 			ci.draw_rect(r.grow(-s * 0.14), Color("#6b4423"))
 			ci.draw_rect(r.grow(-s * 0.14), Color("#2e1d0f"), false, lw)
@@ -320,9 +402,15 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 				ci.draw_circle(c, s * 0.2, Color("#2a2a30"))
 				ci.draw_circle(c, s * 0.13, Color("#ff8a30"))
 			else:
-				ci.draw_circle(c, s * 0.3, Color(1, 0.85, 0.5, 0.12))
-				ci.draw_circle(c, s * 0.1, Color("#2a2a30"))
-				ci.draw_circle(c, s * 0.06, Color("#ffe08a"))
+				# A lamp that is part of the background picture: the DM's faint marker only.
+				var la := 0.45 if p.get("hidden", false) else 1.0
+				ci.draw_circle(c, s * 0.3, Color(1, 0.85, 0.5, 0.12 * la))
+				ci.draw_circle(c, s * 0.1, Color(0.16, 0.16, 0.19, la))
+				ci.draw_circle(c, s * 0.06, Color(1, 0.88, 0.54, la))
+		"lamp_out":
+			var la := 0.45 if p.get("hidden", false) else 1.0
+			ci.draw_circle(c, s * 0.1, Color(0.16, 0.16, 0.19, la))
+			ci.draw_circle(c, s * 0.05, Color(0.35, 0.33, 0.3, la))
 		"bedroll":
 			ci.draw_rect(Rect2(r.position + Vector2(s * 0.3, s * 0.12), Vector2(s * 0.4, s * 0.76)), Color("#5a6a4a"))
 			ci.draw_rect(Rect2(r.position + Vector2(s * 0.3, s * 0.12), Vector2(s * 0.4, s * 0.18)), Color("#c8c0a8"))

@@ -223,9 +223,15 @@ static func resize_shift(s: Dictionary, nw: int, nh: int, d: Vector2i) -> void:
 			seen[k] = _remap(m, w, h, nw, nh, d, 0)
 		else:
 			seen.erase(k)
+	# A background picture stays on its ground: one stretched over the old map is pinned there first, so the
+	# new ground doesn't stretch it further.
+	if str(s.get("bg", "")) != "" and BgAlign.clean_rect(s.get("bg_rect", [])).is_empty():
+		s.bg_rect = [0.0, 0.0, float(w), float(h)]
+	if d != Vector2i.ZERO and not BgAlign.clean_rect(s.get("bg_rect", [])).is_empty():
+		s.bg_rect = [float(s.bg_rect[0]) + d.x, float(s.bg_rect[1]) + d.y, float(s.bg_rect[2]), float(s.bg_rect[3])]
 	if d != Vector2i.ZERO:
 		for key in s.keys():
-			if key in ["cells", "ground", "fog_seen", "log", "stream"]:
+			if key in ["cells", "ground", "fog_seen", "log", "stream", "bg_rect"]:
 				continue
 			if s[key] is Vector2i:
 				s[key] = s[key] + d
@@ -234,6 +240,7 @@ static func resize_shift(s: Dictionary, nw: int, nh: int, d: Vector2i) -> void:
 		for p in s.get("props", []):
 			p.x = int(p.x) + d.x
 			p.y = int(p.y) + d.y
+		Drawings.shift(s, d)
 		for l in s.get("labels", []):
 			l.x = float(l.x) + d.x
 			l.y = float(l.y) + d.y
@@ -581,6 +588,7 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 			tot += int(p.get("level", 1)) if p is Dictionary else 1
 		level = maxi(1, tot / party.size())
 	var objs: Array = MapObjects.scatter(g, float(cfg.get("interactables", 0.0)), level, str(t.layout), str(cfg.get("loot", "normal")))
+	objs.append_array(MapObjects.doors_from_props(g))   # building doorways: real doors, closed
 	return {"cells": g.cells, "ground": g.ground, "props": g.props, "labels": g.labels, "objects": objs}
 
 ## Open country: clumps of trees or boulders, pools, rough ground, pits and cover, as the terrain's sliders say.

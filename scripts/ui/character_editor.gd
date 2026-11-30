@@ -149,6 +149,18 @@ func _save() -> void:
 			if tabs.get_tab_title(t) == ("Basics" if why.begins_with("Background") else "Skills"):
 				tabs.current_tab = t
 		return
+	# Multiclass prerequisites (unless the DM approved the build) and the spellbook's size.
+	var where := "Classes & Feats"
+	why = Progression.multiclass_problem(ch)
+	if why == "":
+		why = Rules.spellbook_problem(ch)
+		where = "Spells"
+	if why != "":
+		title_lbl.text = "Not saved: " + why
+		for t in tabs.get_tab_count():
+			if tabs.get_tab_title(t) == where:
+				tabs.current_tab = t
+		return
 	_backup_before_save()
 	CharacterStore.save_character(ch)
 	_reload_list(ch.id)
@@ -559,10 +571,21 @@ func _tab_classes() -> void:
 	var total = Rules.total_level(ch)
 	var add = UIKit.btn("+ Add a class (multiclass)", func():
 		if Rules.total_level(ch) < 20:
-			ch.classes.append({"id": "wizard" if ch.classes[0].id != "wizard" else "fighter", "level": 1, "subclass": ""})
+			ch.classes.append({"id": Progression.multiclass_default(ch), "level": 1, "subclass": ""})
 			_changed(true))
 	add.disabled = total >= 20
+	add.tooltip_text = "Multiclassing needs 13 or more in the key abilities of the class you add and of every class you already have (PHB p.163)."
 	v.add_child(add)
+	# Multiclass prerequisites: enforced on Save unless the DM approved the build.
+	var unmet: Array = Progression.multiclass_unmet_all(ch)
+	if not unmet.is_empty():
+		v.add_child(_wl("Multiclass prerequisites not met: %s. Raise those scores, change the class, or tick the box if your DM allows it." % "; ".join(unmet), 14, UIKit.GOOD if ch.get("mc_ok", false) else UIKit.BAD))
+		v.add_child(UIKit.check("My DM approved this multiclass", bool(ch.get("mc_ok", false)), func(on):
+			if on:
+				ch.mc_ok = true
+			else:
+				ch.erase("mc_ok")
+			_changed(true)))
 	v.add_child(UIKit.lbl("Total level %d   •   Proficiency bonus +%d" % [total, Rules.prof_bonus(total)], 16, UIKit.GOLD))
 	if total > 20:
 		v.add_child(UIKit.lbl("Total level can't exceed 20.", 14, UIKit.BAD))
@@ -947,6 +970,10 @@ func _tab_spells() -> void:
 		var wiz: bool = c.id == "wizard"
 		if wiz and not ch.has("spellbook"):
 			ch.spellbook = Rules.wizard_spellbook(ch)
+		# The book holds six spells, two more per wizard level, and those copied or found (counted from now on:
+		# what an older character has above the free number counts as copied).
+		if wiz and not ch.has("book_extra"):
+			ch.book_extra = Rules.spellbook_extra(ch)
 		var book_col: int = 1 if wiz else -1
 		var lvl_col: int = 2 if wiz else 1
 		var sum_col: int = 3 if wiz else 2
@@ -957,12 +984,24 @@ func _tab_spells() -> void:
 			var nc: int = arr.filter(func(x): return int(Data.spell(x).get("level", 0)) == 0).size()
 			var txt: String = "%s spells — cantrips %d/%d, %s %d/%d" % [cname, nc, counts.cantrips, "known" if counts.prepare == "known" and not wiz else "prepared", arr.size() - nc, counts.spells]
 			if wiz:
-				txt += ", spellbook %d (%d free from wizard levels)" % [(ch.spellbook as Array).size(), Rules.spellbook_free_spells(wiz_level)]
+				txt += ", spellbook %d/%d (%d free from wizard levels + %d copied or found)" % [(ch.spellbook as Array).size(), Rules.spellbook_cap(ch), Rules.spellbook_free_spells(wiz_level), Rules.spellbook_extra(ch)]
 			return txt + " (max level %d)" % max_lv
 		var head = _wl(head_text.call(), 16, UIKit.GOLD)
 		v.add_child(head)
 		if wiz:
-			v.add_child(_wl("Tick Book for every spell written in your spellbook, and the first box for the ones you have prepared today. Only spells in the book can be prepared.", 13, UIKit.MUTED))
+			v.add_child(_wl("Tick Book for every spell written in your spellbook, and the first box for the ones you have prepared today. Only spells in the book can be prepared. The book holds six spells at 1st level and two more for each wizard level after that; spells copied from scrolls or found in other books come on top.", 13, UIKit.MUTED))
+			var xr = UIKit.hbox(8)
+			xr.add_child(UIKit.lbl("Spells copied or found (beyond the free ones)", 14, UIKit.MUTED))
+			var xs = UIKit.spin(0, 200, Rules.spellbook_extra(ch), func(val):
+				ch.book_extra = int(val)
+				head.text = head_text.call()
+				_changed())
+			xs.tooltip_text = "Raise this for spells your DM let the character copy or find before now. Copying a scroll in play adds to it by itself."
+			xr.add_child(xs)
+			v.add_child(xr)
+			var bwhy: String = Rules.spellbook_problem(ch)
+			if bwhy != "":
+				v.add_child(_wl(bwhy, 14, UIKit.BAD))
 		if not bonus.is_empty():
 			v.add_child(_wl("Always prepared: " + ", ".join(bonus.map(func(x): return Data.spell(x).get("name", x))), 13, UIKit.GOOD))
 		var tree = Tree.new()
@@ -1015,6 +1054,10 @@ func _tab_spells() -> void:
 				var bk: Array = ch.spellbook
 				if it.is_checked(book_col):
 					if not sid in bk:
+						if bk.size() >= Rules.spellbook_cap(ch):
+							it.set_checked(book_col, false)
+							title_lbl.text = "The spellbook is full (%d spells). Take one out, or raise the number copied or found." % Rules.spellbook_cap(ch)
+							return
 						bk.append(sid)
 				else:
 					# Taken out of the book, it can't stay prepared.
@@ -1022,12 +1065,16 @@ func _tab_spells() -> void:
 					arr.erase(sid)
 					it.set_checked(0, false)
 			elif it.is_checked(0):
-				if not sid in arr:
-					arr.append(sid)
-				# Preparing a spell that isn't in the book writes it in.
+				# Preparing a spell that isn't in the book writes it in, while the book has room.
 				if wiz and leveled and not sid in ch.spellbook:
+					if (ch.spellbook as Array).size() >= Rules.spellbook_cap(ch):
+						it.set_checked(0, false)
+						title_lbl.text = "%s isn't in the spellbook, and the book is full (%d spells)." % [str(Data.spell(sid).get("name", sid)), Rules.spellbook_cap(ch)]
+						return
 					(ch.spellbook as Array).append(sid)
 					it.set_checked(book_col, true)
+				if not sid in arr:
+					arr.append(sid)
 			else:
 				arr.erase(sid)
 			head.text = head_text.call()
@@ -1042,6 +1089,44 @@ func _tab_spells() -> void:
 		for s in Data.spells_for_class(sr.bonus_cantrip, 0):
 			items.append([s.id, s.name])
 		_row(v, "%s cantrip" % sr.name, UIKit.option(items, arr[0] if arr.size() > 0 else "", func(id): ch.spells["race"] = [id] if id != "" else []; _changed()))
+	# Pact of the Tome: three cantrips from any class's list; Book of Ancient Secrets adds rituals from any class.
+	if str(st.get("pact_boon", "")) == "tome":
+		v.add_child(_wl("Book of Shadows (Pact of the Tome): three cantrips from any class. They count as warlock spells for you.", 15, UIKit.GOLD))
+		var tarr: Array = ch.spells.get("tome", [])
+		ch.spells["tome"] = tarr
+		var citems: Array = [["", "— choose —"]]
+		var cans: Array = Data.spells.values().filter(func(s): return int(s.get("level", -1)) == 0)
+		cans.sort_custom(func(a, b): return str(a.name) < str(b.name))
+		for s in cans:
+			citems.append([str(s.id), str(s.name)])
+		for i in 3:
+			var idx := i
+			_row(v, "Tome cantrip %d" % (i + 1), UIKit.option(citems, str(tarr[i]) if i < tarr.size() else "", func(id):
+				var cur: Array = ch.spells.get("tome", [])
+				while cur.size() <= idx:
+					cur.append("")
+				cur[idx] = str(id)
+				ch.spells["tome"] = cur.filter(func(x): return str(x) != "")
+				_changed()))
+		if "book_of_ancient_secrets" in st.get("invocations", []):
+			v.add_child(_wl("Book of Ancient Secrets: rituals from any class written in the book (two to start; more you find and copy, up to half your warlock level). Cast only as rituals.", 13, UIKit.MUTED))
+			var rarr: Array = ch.spells.get("tome_rituals", [])
+			ch.spells["tome_rituals"] = rarr
+			var maxr: int = ceili(Rules.class_level(ch, "warlock") / 2.0)
+			var ritems: Array = [["", "— none —"]]
+			var rits: Array = Data.spells.values().filter(func(s): return bool(s.get("ritual", false)) and int(s.get("level", 0)) >= 1 and int(s.get("level", 0)) <= maxr)
+			rits.sort_custom(func(a, b): return [int(a.level), str(a.name)] < [int(b.level), str(b.name)])
+			for s in rits:
+				ritems.append([str(s.id), "%s (level %d)" % [str(s.name), int(s.level)]])
+			for i in maxi(2, rarr.size() + 1):
+				var ridx := i
+				_row(v, "Ritual %d" % (i + 1), UIKit.option(ritems, str(rarr[i]) if i < rarr.size() else "", func(id):
+					var cur: Array = ch.spells.get("tome_rituals", [])
+					while cur.size() <= ridx:
+						cur.append("")
+					cur[ridx] = str(id)
+					ch.spells["tome_rituals"] = cur.filter(func(x): return str(x) != "")
+					_changed()))
 	v.add_child(_wl("Spells marked · have no combat automation (the DM adjudicates them).", 13, UIKit.MUTED))
 	search.text_changed.connect(func(t):
 		spell_filter = t.to_lower()
@@ -1102,7 +1187,8 @@ func _refresh_sheet() -> void:
 	var t = "[font_size=22][color=#c9a14a]%s[/color][/font_size]\n" % ch.get("name", "")
 	t += "[color=#a59cb5]%s %s • %s[/color]\n\n" % [CombatantFactory._race_name(ch), Rules.class_summary(ch), Crafting.bg_name(ch)]
 	t += "[b]HP[/b] %d   [b]AC[/b] %d [color=#8a7fa0](%s)[/color]   [b]Speed[/b] %d ft   [b]Init[/b] %s   [b]PB[/b] +%d\n" % [st.max_hp, st.ac, st.ac_note, st.speed, Rules.fmt_mod(st.initiative), st.prof]
-	t += "[b]Passive Perception[/b] %d%s\n\n" % [st.passive_perception, ("   [b]Darkvision[/b] %d ft" % st.darkvision) if st.darkvision > 0 else ""]
+	t += "[b]Passive[/b] Perception %d · Investigation %d · Insight %d%s\n\n" % [st.passive_perception, st.passive_investigation, st.passive_insight,
+		("   [b]Darkvision[/b] %d ft" % st.darkvision) if st.darkvision > 0 else ""]
 	t += "[table=6]"
 	for a in Data.ABILITIES:
 		t += "[cell][center][color=#a59cb5]%s[/color][/center][/cell]" % a.to_upper()

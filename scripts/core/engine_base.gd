@@ -215,12 +215,35 @@ func blocks_move(p: Vector2i) -> bool:
 func blocks_sight(p: Vector2i) -> bool:
 	return cell(p) == WALL
 
+## A creature's swimming speed (a wild-shaped druid uses its beast form's).
+func swim_speed(c: Dictionary) -> int:
+	if c.is_empty():
+		return 0
+	var f: Dictionary = c.get("form", {})
+	return int(f.get("swim", 0)) if not f.is_empty() else int(c.get("swim", 0))
+
+## No land speed at all (a quipper, a sea horse): it can only move through water, and is only ever placed in it.
+func water_only(c: Dictionary) -> bool:
+	if c.is_empty():
+		return false
+	var f: Dictionary = c.get("form", {})
+	return bool(f.get("water_only", false)) if not f.is_empty() else bool(c.get("water_only", false))
+
+## Does `c` stand in water (any of its cells)?
+func in_water(c: Dictionary) -> bool:
+	if not c.has("pos"):
+		return false
+	for p in occupied_cells(c):
+		if cell(p) == WATER:
+			return true
+	return false
+
 func is_difficult(p: Vector2i, mover: Dictionary = {}) -> bool:
 	var v = cell(p)
 	# Land's Stride (Land druid 6th): nonmagical difficult terrain costs no extra movement.
 	if v == DIFFICULT and mover.get("features", {}).has("lands_stride"):
 		pass
-	elif v == DIFFICULT or v == WATER:
+	elif v == DIFFICULT or (v == WATER and swim_speed(mover) <= 0):  # a swimmer isn't slowed by water
 		return true
 	for z in s.zones:
 		if z.data.get("difficult", false) and p in z.cells:
@@ -274,9 +297,36 @@ func obscured_between(o: Dictionary, t: Dictionary) -> bool:
 		return false
 	return true
 
+## The mount `c` is riding ({} if it isn't riding, or the mount has gone). The link is kept on both sides:
+## rider.mount = the mount's id, mount.rider = the rider's id (see "companions & mounts" in CombatEngine).
+func mount_of(c: Dictionary) -> Dictionary:
+	var mid: String = str(c.get("mount", ""))
+	if mid == "":
+		return {}
+	var m: Dictionary = s.combatants.get(mid, {})
+	if m.is_empty() or str(m.get("rider", "")) != str(c.get("id", "")) or m.get("dead", false):
+		return {}
+	return m
+
+## The creature riding `m` ({} if nobody is).
+func rider_of(m: Dictionary) -> Dictionary:
+	var rid: String = str(m.get("rider", ""))
+	if rid == "":
+		return {}
+	var r: Dictionary = s.combatants.get(rid, {})
+	if r.is_empty() or str(r.get("mount", "")) != str(m.get("id", "")) or r.get("dead", false):
+		return {}
+	return r
+
 func occupied_cells(c: Dictionary, at = null) -> Array:
 	var p: Vector2i = c.pos if at == null else at
 	var sz: int = c.get("form", {}).get("sz", c.sz) if not c.get("form", {}).is_empty() else c.sz
+	# A rider shares its mount's space (PHB p.198): reach, range and areas are measured from the whole of it.
+	# The rider's `pos` is kept on the mount's.
+	if c.has("mount"):
+		var m: Dictionary = mount_of(c)
+		if not m.is_empty():
+			sz = maxi(sz, int(m.get("form", {}).get("sz", m.sz)) if not m.get("form", {}).is_empty() else int(m.sz))
 	var out: Array = []
 	for dx in sz:
 		for dy in sz:
@@ -285,8 +335,9 @@ func occupied_cells(c: Dictionary, at = null) -> Array:
 
 func creature_at(p: Vector2i, exclude := "") -> Dictionary:
 	for c in all_combatants():
-		# Creatures up in a Rope Trick space aren't on the map.
-		if c.id == exclude or not alive(c) or in_rope(c):
+		# Creatures up in a Rope Trick space aren't on the map. A rider is in its mount's space: the mount is
+		# the creature standing there.
+		if c.id == exclude or not alive(c) or in_rope(c) or (c.has("mount") and not mount_of(c).is_empty()):
 			continue
 		if p in occupied_cells(c):
 			return c
@@ -584,6 +635,9 @@ func add_effect(t: Dictionary, e: Dictionary) -> Dictionary:
 	if exh_level and "exhaustion" in t.get("cond_immune", []):
 		log_line("%s is immune to exhaustion." % nm(t))
 		return {}
+	# Knocked prone in the saddle, or a mount knocked prone under its rider (PHB p.198): see CombatEngine.
+	if cond == "prone" and (t.has("mount") or t.has("rider")) and has_method("_mounted_prone") and not call("_mounted_prone", t):
+		return {}
 	if not e.has("eid"):
 		e.eid = new_id("e")
 	if not e.has("mods"):
@@ -679,6 +733,9 @@ func refresh_teams() -> void:
 func _end_conc_summons(c: Dictionary, sp: String) -> void:
 	for o in all_combatants():
 		if o.get("conc_summon", "") == c.id + ":" + sp and not o.dead:
+			if o.get("vanishes", false) and has_method("_summon_expires"):
+				call("_summon_expires", o)
+				continue
 			o.dead = true
 			drop_held_stones(o)
 			log_line("  %s falls lifeless." % nm(o))
@@ -718,6 +775,10 @@ func drop_held_stones(o: Dictionary) -> void:
 func _end_summon_group(group: String) -> void:
 	for o in all_combatants():
 		if o.get("summon_group", "") == group and not o.dead:
+			# A summoned creature leaves (a Phantom Steed fades under its rider first): CombatEngine.
+			if not o.get("servant", false) and has_method("_summon_expires"):
+				call("_summon_expires", o)
+				continue
 			o.dead = true
 			drop_held_stones(o)
 			log_line("  %s goes still, an ordinary object again." % nm(o))
@@ -785,7 +846,7 @@ func eff_ac(c: Dictionary) -> int:
 		base = c.form.ac
 	for v in mod_list(c, "set_ac"):
 		base = maxi(base, int(v) + (2 if c.get("has_shield", false) else 0))
-	var ac: int = base + int(mod_sum(c, "ac")) + half_cover_bonus(c)
+	var ac: int = base + int(mod_sum(c, "ac")) + cover_bonus(c)
 	# Durable Magic (War Magic 10th): +2 AC while concentrating on a spell.
 	if c.get("features", {}).has("durable_magic") and not c.get("conc", {}).is_empty():
 		ac += 2
@@ -798,6 +859,12 @@ func eff_speed(c: Dictionary) -> int:
 	var sp: int = c.speed if c.form.is_empty() else c.form.speed
 	if not mod_any(c, "no_fly"):
 		sp = maxi(sp, int(mod_sum(c, "fly")))  # the Fly spell's flying speed
+		# A creature with wings moves at its flying speed (an owl walks 5 ft but flies 60).
+		if c.form.is_empty():
+			sp = maxi(sp, int(c.get("fly", 0)))
+	# In the water a swimmer moves at its swimming speed (an octopus crawls 5 ft but swims 30).
+	if swim_speed(c) > 0 and (water_only(c) or in_water(c)):
+		sp = maxi(sp, swim_speed(c))
 	sp += int(mod_sum(c, "speed"))
 	# Carrying too much (Inventory.encumbrance: the variant rule's -10 / -20 ft; over capacity, 5 ft or none).
 	var enc: Dictionary = Inventory.encumbrance_of(s, c) if c.form.is_empty() else {}
@@ -845,7 +912,70 @@ func skill_bonus(c: Dictionary, skill: String) -> int:
 	# Emissary of Peace (Oath of Redemption): +5 to Persuasion for 10 minutes.
 	if skill == "persuasion" and has_tag(c, "emissary_of_peace"):
 		base += 5
+	if skill == "stealth" and pass_without_trace(c):
+		base += 10
 	return base
+
+## Is `c` proficient in `skill`? A character's sheet says (Jack of All Trades and Remarkable Athlete's half
+## proficiency don't count); a monster is proficient in the skills its stat block lists.
+func skill_proficient(c: Dictionary, skill: String) -> bool:
+	if c.get("skill_prof", null) is Array:
+		return skill in c.skill_prof
+	if c.get("kind", "") == "pc":
+		# Creatures made before skill_prof was kept: a sheet bonus at least a full proficiency above the ability.
+		return int(c.get("skills", {}).get(skill, 0)) - ability_mod(c, str(Data.SKILLS.get(skill, "str"))) >= int(c.get("prof", 2))
+	return Data.monster(str(c.get("monster_id", ""))).get("skills", {}).has(skill)
+
+## Passive score with `skill` (PHB p.175): 10 + the check bonus. Observant adds 5 to passive Perception and
+## Investigation. Perception keeps the number worked out when the creature was made (magic items count there).
+func passive_score(c: Dictionary, skill: String) -> int:
+	var v: int
+	if skill == "perception":
+		v = int(c.get("passive", 10 + skill_bonus(c, "perception")))
+	else:
+		v = 10 + skill_bonus(c, skill)
+		if skill == "investigation" and "observant" in c.get("feats", []):
+			v += 5
+	# Disadvantage on the check means -5 to the passive score (PHB p.175): exhaustion, poisoned, frightened.
+	if exhaustion(c) >= 1 or has_cond(c, "poisoned") or has_cond(c, "frightened"):
+		v -= 5
+	return v
+
+## Pass without Trace: `c` is the caster, or a creature on its side within 30 ft of it (+10 to Stealth checks).
+func pass_without_trace(c: Dictionary) -> bool:
+	for o in all_combatants():
+		if not has_tag(o, "pass_without_trace") or not alive(o) or hostile(o, c):
+			continue
+		if o.id == c.get("id", "") or (o.has("pos") and c.has("pos") and same_space(o, c) and dist(o, c) <= 30):
+			return true
+	return false
+
+# ---------------------------------------------------------------- Compelled Duel's endings
+# The spell ends when its caster attacks another creature, casts a spell at a hostile creature other than the
+# target, ends a turn more than 30 ft from the target, or when a creature friendly to the caster damages the
+# target (PHB p.224).
+
+## The creature `c` holds in a Compelled Duel ({} when it concentrates on none).
+func duel_target(c: Dictionary) -> Dictionary:
+	if c.is_empty() or not c.get("conc", null) is Dictionary or str(c.conc.get("spell", "")) != "compelled_duel":
+		return {}
+	for o in all_combatants():
+		for e in o.effects:
+			if str(e.get("spell", "")) == "compelled_duel" and str(e.get("src", "")) == c.id:
+				return o
+	return {}
+
+func end_duel(c: Dictionary, why: String) -> void:
+	if duel_target(c).is_empty():
+		return
+	log_line("  [color=#c8a0ff]%s's Compelled Duel ends: %s.[/color]" % [nm(c), why])
+	end_concentration(c, true)
+
+## `c` attacks `t`, or aims a spell at it: the duel ends if `t` is some other hostile creature.
+func duel_turns_on(c: Dictionary, t: Dictionary, how: String) -> void:
+	var d := duel_target(c)
+	if not d.is_empty() and not t.is_empty() and t.get("id", "") != d.id and t.get("id", "") != c.id and hostile(c, t):
+		end_duel(c, "%s %s another creature" % [str(c.name), how])
 
 ## Advantage from effects on checks with `skill` (Blessing of the Trickster: Stealth).
 ## Advantage on a plain ability check with `ab` (no skill): Living Legend on Charisma checks.
@@ -861,11 +991,12 @@ func skill_adv(c: Dictionary, skill: String) -> bool:
 	return str(Data.SKILLS.get(skill, "")) == "cha" and has_tag(c, "living_legend")
 
 ## An ability check that missed `dc` by `need`: Emboldening Bond's d4 if it helps (a player decides). Returns the bonus.
-func check_helpers(c: Dictionary, total: int, dc: int, what: String) -> int:
+## `ctx` replaces the question's text (a called check keeps its DC from the player).
+func check_helpers(c: Dictionary, total: int, dc: int, what: String, ctx := "") -> int:
 	var need: int = dc - total
 	if dc <= 0 or need <= 0 or not _bond_available(c):
 		return 0
-	if fix_use(c, "emboldening_bond", need <= 4, "%s's %s check is %d against DC %d." % [c.name, what, total, dc]):
+	if fix_use(c, "emboldening_bond", need <= 4, ctx if ctx != "" else "%s's %s check is %d against DC %d." % [c.name, what, total, dc]):
 		_spend_bond(c)
 		var b: int = Dice.d(4)
 		log_line("  %s adds Emboldening Bond: +%d." % [nm(c), b])
@@ -969,6 +1100,9 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 	if a.get("toggles", {}).get("reckless", false) and melee: adv = true
 	if has_tag(t, "reckless_target"): adv = true
 	if has_tag(a, "fighting_spirit"): adv = true
+	# Blood Frenzy (quipper): advantage on melee attacks against a creature missing any hit points.
+	if melee and a.tags.has("blood_frenzy") and int(t.get("hp", 0)) < int(t.get("max_hp", 0)):
+		adv = true
 	if a.tags.has("pack_tactics") or a.tags.has("pack_tactics_true"):
 		for o in allies_of(a, false):
 			if conscious(o) and dist(o, t) <= 5:
@@ -1087,7 +1221,8 @@ func save_chance(c: Dictionary, ability: String, dc: int) -> float:
 # ================================================================ helpers for reactions
 
 func can_react(c: Dictionary) -> bool:
-	return conscious(c) and c.get("turn", {}).get("reaction", true) and not mod_any(c, "no_reactions")
+	# A surprised creature can't take reactions until its first turn has ended (PHB p.189).
+	return conscious(c) and c.get("turn", {}).get("reaction", true) and not mod_any(c, "no_reactions") and not c.get("surprised", false)
 
 ## True while it is `c`'s own turn in combat.
 func is_current(c: Dictionary) -> bool:
@@ -1120,13 +1255,14 @@ func _has_sense(c: Dictionary, sense: String) -> bool:
 func _sees_invisible(o: Dictionary) -> bool:
 	if has_cond(o, "blinded"):
 		return _has_sense(o, "blindsight")
-	return _has_sense(o, "blindsight") or _has_sense(o, "truesight")
+	# See Invisibility (the spell) works like truesight for this.
+	return _has_sense(o, "blindsight") or _has_sense(o, "truesight") or mod_any(o, "see_invisible")
 
 ## Whether `o` can see `t` (blindness, invisibility, hiding; blindsight and truesight help).
 func can_see(o: Dictionary, t: Dictionary) -> bool:
 	if has_cond(o, "blinded") and not _has_sense(o, "blindsight"):
 		return false
-	if has_cond(t, "invisible") and not (_has_sense(o, "blindsight") or _has_sense(o, "truesight")):
+	if has_cond(t, "invisible") and not _sees_invisible(o):
 		return false
 	if obscured_between(o, t):
 		return false
@@ -1136,6 +1272,16 @@ func can_see(o: Dictionary, t: Dictionary) -> bool:
 	if t.get("hidden", false) and hostile(o, t):
 		return false
 	return true
+
+## Outside a fight nobody counts rounds: every reaction is back by the next thing that happens (a second fall,
+## a trap a minute later). The Session calls this before each request while no fight is on; in a fight a
+## reaction returns at the start of the creature's turn.
+func refresh_reactions() -> void:
+	if s.get("in_combat", false):
+		return
+	for c in all_combatants():
+		if c.get("turn", null) is Dictionary and c.turn.has("reaction"):
+			c.turn.reaction = true
 
 func use_reaction(c: Dictionary) -> void:
 	if not c.has("turn") or c.turn.is_empty():
@@ -1154,6 +1300,15 @@ func spend_res(c: Dictionary, id: String, n := 1) -> bool:
 func knows_spell(c: Dictionary, sid: String) -> bool:
 	for e in c.casting:
 		if sid in e.get("spells", []) or sid in e.get("at_will", []):
+			return true
+	return false
+
+## True when `c` has a class that prepares its spells each day (cleric, druid, paladin, artificer, wizard) and
+## has spells to prepare: its list can change after a long rest.
+func prepares_spells(c: Dictionary) -> bool:
+	for e in c.get("casting", []):
+		var k = e.get("counts", {})
+		if k is Dictionary and not k.is_empty() and str(k.get("prepare", "known")) != "known" and int(k.get("spells", 0)) > 0:
 			return true
 	return false
 
@@ -1208,7 +1363,15 @@ const FIX_NAMES := {
 	"armor_of_hexes": "Armor of Hexes", "restore_balance": "Restore Balance", "projected_ward": "Projected Ward",
 	"combat_inspiration": "Combat Inspiration", "retaliation": "Retaliation", "storms_fury": "Storm's Fury",
 	"swarming_dispersal": "Swarming Dispersal",
+	"shield": "Shield", "absorb_elements": "Absorb Elements", "silvery_barbs": "Silvery Barbs", "counterspell": "Counterspell",
+	"feather_fall": "Feather Fall", "hellish_rebuke": "Hellish Rebuke", "temporal_shunt": "Temporal Shunt",
+	"guidance": "Guidance",
 }
+
+## Reaction spells that ask first, and the lowest slot each needs. A character's own slot and reaction are
+## theirs to spend, so these go through the same questions as Lucky.
+const FIX_SPELLS := {"shield": 1, "absorb_elements": 1, "silvery_barbs": 1, "counterspell": 3, "feather_fall": 1,
+	"hellish_rebuke": 1, "temporal_shunt": 5}
 
 ## When the newer roll-fixing abilities are ready: the feature `feat` (or resource `res`, `n` uses), the reaction
 ## (`react`), an effect tag (`tag`). Abilities with more to check are in fix_ready's match.
@@ -1238,12 +1401,40 @@ var fix_n := 0
 ## The first question that had no answer: {cid, key, title, detail, answers}. Once set, the rest of this
 ## run is a throwaway (every later question just gets "no").
 var fix_wait: Dictionary = {}
+## "Stop asking" given as an answer during this request: {"<cid>|<ability>": number of answers given by then}.
+## From that answer on the ability counts as switched off, so the replay asks the same questions up to it and
+## none about that ability after it. The Session then saves the setting.
+var fix_mutes: Dictionary = {}
+
+## A character's setting for one ask-first ability: "ask" (the default), "auto" (the game decides, as it does
+## for monsters) or "never" (switched off: no question and no use). Kept in c.toggles.auto_fix[id] as
+## false / true / "never".
+static func fix_mode(c: Dictionary, id: String) -> String:
+	var v = c.get("toggles", {}).get("auto_fix", {}).get(id, false)
+	if v is String:
+		return v if v in ["auto", "never"] else "ask"
+	return "auto" if bool(v) else "ask"
+
+## The value to keep in c.toggles.auto_fix for `mode`.
+static func fix_mode_value(mode: String) -> Variant:
+	if mode == "never":
+		return "never"
+	return mode == "auto"
+
+## True when a player's character has `id` switched off.
+func fix_never(c: Dictionary, id: String) -> bool:
+	return c.get("kind", "") == "pc" and fix_mode(c, id) == "never"
 
 ## The ids of the roll-fixing abilities `c` can have (the setting menu lists them).
 static func fix_owned(c: Dictionary) -> Array:
 	var out: Array = []
 	var res: Dictionary = c.get("resources", {})
 	var feats: Dictionary = c.get("features", {})
+	for sid in FIX_SPELLS:
+		for e in c.get("casting", []):
+			if sid in e.get("spells", []) or sid in e.get("at_will", []):
+				out.append(sid)
+				break
 	if res.has("lucky"): out.append("lucky")
 	if res.has("indomitable"): out.append("indomitable")
 	if res.has("flash_of_genius"): out.append("flash_of_genius")
@@ -1263,6 +1454,7 @@ static func fix_owned(c: Dictionary) -> Array:
 	out.append("bardic_inspiration")
 	out.append("emboldening_bond")
 	out.append("protective_bond")
+	out.append("guidance")
 	return out
 
 ## Does `c` have this ability ready to use right now?
@@ -1284,6 +1476,8 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 			return "precision" in c.get("maneuvers", []) and res_left(c, "superiority") > 0
 		"bardic_inspiration":
 			return has_tag(c, "bardic_inspiration")
+		"guidance":
+			return has_tag(c, "guidance")
 		"emboldening_bond":
 			return _bond_available(c)
 		"relentless_avenger", "soul_of_vengeance", "aura_of_the_guardian":
@@ -1306,6 +1500,8 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 			return c.features.has(id) and has_tag(c, "bladesong") and can_react(c) and lowest_slot(c, 1) > 0
 		"portent":
 			return c.features.has(id) and not c.get("portent", []).is_empty()
+	if FIX_SPELLS.has(id):
+		return knows_spell(c, id) and can_react_spell(c) and c.get("form", {}).is_empty() and lowest_slot(c, int(FIX_SPELLS[id])) > 0
 	var fr: Dictionary = FIX_RULES.get(id, {})
 	if fr.is_empty():
 		return false
@@ -1321,8 +1517,7 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 
 ## True when `c` is a player's character who gets asked before `id` is used.
 func fix_manual(c: Dictionary, id: String) -> bool:
-	return fix_ask and c.get("kind", "") == "pc" and not c.get("ai", false) and conscious(c) \
-		and not bool(c.get("toggles", {}).get("auto_fix", {}).get(id, false))
+	return fix_ask and c.get("kind", "") == "pc" and not c.get("ai", false) and conscious(c) and fix_mode(c, id) == "ask"
 
 ## Is there any player's character who might be asked something? (The Session only keeps a snapshot to
 ## roll back to when this is true.)
@@ -1331,22 +1526,52 @@ func fix_any_manual() -> bool:
 		if c.get("kind", "") != "pc" or c.get("ai", false) or not conscious(c):
 			continue
 		for id in FIX_NAMES:
-			if fix_ready(c, id) and not bool(c.get("toggles", {}).get("auto_fix", {}).get(id, false)):
+			if fix_mode(c, id) == "ask" and fix_ready(c, id):
 				return true
 	return false
 
 ## Should `c` use `id` now? For an automatic user that is `auto_rule` (the old behaviour: use it when it
 ## turns the roll around). For a player's character it is their answer, asked with `detail` as context.
+## A character with the ability switched off never uses it.
 func fix_use(c: Dictionary, id: String, auto_rule: bool, detail: String) -> bool:
+	if fix_never(c, id):
+		return false
 	if not fix_manual(c, id):
 		return auto_rule
+	if _fix_muted(c, id):
+		return false
 	if fix_n < fix_answers.size():
 		fix_n += 1
-		return bool(fix_answers[fix_n - 1])
+		var a = fix_answers[fix_n - 1]
+		return a != 0 if (a is int or a is float) else bool(a)
 	if fix_wait.is_empty():
 		fix_wait = {"cid": c.id, "key": id, "answers": fix_answers.duplicate(),
 			"title": "%s: use %s?" % [c.name, FIX_NAMES[id]], "detail": detail}
 	return false
+
+## Like fix_use for a choice among several ways to use `id` (Counterspell: which slot). `options` is
+## [[label, value], ...] with whole numbers above 0; the answer is one of those values, or 0 for "no". An
+## automatic user gets `auto_value`.
+func fix_pick(c: Dictionary, id: String, options: Array, auto_value: int, detail: String) -> int:
+	if fix_never(c, id) or options.is_empty():
+		return 0
+	if not fix_manual(c, id):
+		return auto_value
+	if _fix_muted(c, id):
+		return 0
+	if fix_n < fix_answers.size():
+		fix_n += 1
+		var a = fix_answers[fix_n - 1]
+		var v: int = int(a) if (a is int or a is float) else (int(options[0][1]) if bool(a) else 0)
+		return v if options.any(func(o): return int(o[1]) == v) else 0
+	if fix_wait.is_empty():
+		fix_wait = {"cid": c.id, "key": id, "answers": fix_answers.duplicate(),
+			"title": "%s: use %s?" % [c.name, FIX_NAMES[id]], "detail": detail, "options": options.duplicate(true)}
+	return 0
+
+func _fix_muted(c: Dictionary, id: String) -> bool:
+	var mk := "%s|%s" % [str(c.id), id]
+	return fix_mutes.has(mk) and fix_n >= int(fix_mutes[mk])
 
 ## The result of using a roll-fixing ability: an automatic user always stops there (as before); a player's
 ## character stops only if the roll now succeeds and otherwise may try another ability.
@@ -1403,6 +1628,9 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	if (cc == "poisoned" or opts.get("dmg_type", "") == "poison") and t.tags.has("dwarven_resilience"): adv = true
 	if opts.get("concentration", false) and (t.get("feats", []).has("war_caster") or "eldritch_mind" in t.get("invocations", [])): adv = true
 	if opts.get("heightened", false) or opts.get("dis", false): dis = true
+	# The roll box's advantage / disadvantage switch (Session._group_roll).
+	if int(opts.get("adv", 0)) > 0: adv = true
+	if int(opts.get("adv", 0)) < 0: dis = true
 	# Holy Nimbus (Oath of Devotion 20th): advantage on saves against spells cast by fiends and undead.
 	if spell and has_tag(t, "holy_nimbus") and str(src.get("type", "")) in ["fiend", "undead"]: adv = true
 	# Elder Champion (Oath of the Ancients 20th): enemies within 10 ft save at disadvantage against the paladin's
@@ -1433,6 +1661,8 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 		if e.get("one_roll", false):
 			adv = true
 	remove_effects_where(t, func(e): return e.get("one_roll", false))
+	if spend_inspiration(t, "%s save" % ability.to_upper()):
+		adv = true
 	var a = 1 if adv and not dis else (-1 if dis and not adv else 0)
 	var bonus = int(t.save_bonus.get(ability, 0))
 	if not t.form.is_empty() and ability in ["str", "dex", "con"]:
@@ -1441,11 +1671,18 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	# Durable Magic (War Magic 10th): +2 to saves while concentrating on a spell.
 	if t.get("features", {}).has("durable_magic") and not t.get("conc", {}).is_empty():
 		bonus += 2
-	# Half cover (Twilight Shroud): +2 to DEX saves.
+	# Cover (the DM's half or three-quarters, Twilight Shroud): +2 or +5 to DEX saves.
+	# Walls between the effect's point of origin and the creature (opts.cover_from, a point in squares) count too.
 	if ability == "dex":
-		bonus += half_cover_bonus(t)
+		bonus += cover_bonus(t)
+		if opts.get("cover_from", null) is Vector2:
+			bonus += maxi(0, wall_cover_from(opts.cover_from, t) - cover_bonus(t))
+		elif opts.get("cover_by", null) is Dictionary:
+			bonus += maxi(0, wall_cover(opts.cover_by, t) - cover_bonus(t))
 	if opts.get("concentration", false) and has_tag(t, "bladesong"):
 		bonus += maxi(1, int(t.mods.int))
+	# The roll box's flat modifier (a DM ruling: +2 for a good idea, -2 for a slippery ledge).
+	bonus += int(opts.get("mod", 0))
 	var extra = ""
 	for dexp in mod_list(t, "save_dice"):
 		var r: int = Dice.roll(str(dexp)).total
@@ -1475,7 +1712,8 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 		total = res.total
 		if res.note != "":
 			line += " → " + res.note + " = %d" % total
-	elif not src.is_empty() and hostile(src, t) and spell and _silvery_barbs(t, src, 60):
+	elif _silvery_barbs(t, src, 60, not src.is_empty() and hostile(src, t) and spell,
+			"%s passed a %s save: %d against DC %d." % [t.name, ability.to_upper(), total, dc]):
 		var r3 = Dice.roll_d20(a)
 		var low: int = mini(int(r3.roll) + bonus, total)
 		line += " → Silvery Barbs forces a reroll: %d" % low
@@ -1516,11 +1754,15 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 ## and its reaction to make `roller` reroll a success and keep the lower roll, then gives an ally
 ## (the creature `roller` was acting against, if it's on the caster's side) advantage on its next
 ## attack roll or save. Returns true when the reroll is forced.
-func _silvery_barbs(roller: Dictionary, against: Dictionary, rng: int) -> bool:
+## The spell answers any success by a creature the caster can see: a player is asked each time (`what` says
+## what just happened), until they switch the question off; an automatic caster uses it when `auto_ok`.
+func _silvery_barbs(roller: Dictionary, against: Dictionary, rng: int, auto_ok := true, what := "") -> bool:
 	for p in all_combatants():
-		if not alive(p) or not hostile(p, roller) or not knows_spell(p, "silvery_barbs") or not can_react_spell(p):
+		if not alive(p) or not hostile(p, roller) or not fix_ready(p, "silvery_barbs"):
 			continue
-		if not p.form.is_empty() or dist(p, roller) > rng or lowest_slot(p, 1) <= 0 or not can_see(p, roller):
+		if dist(p, roller) > rng or not can_see(p, roller):
+			continue
+		if not fix_use(p, "silvery_barbs", auto_ok, (what + " " if what != "" else "") + "Cast Silvery Barbs? It rerolls and must use the lower roll, and an ally gets advantage on its next roll."):
 			continue
 		spend_slot(p, lowest_slot(p, 1))
 		use_reaction(p)
@@ -1534,12 +1776,14 @@ func _silvery_barbs(roller: Dictionary, against: Dictionary, rng: int) -> bool:
 ## a WIS save or vanishes until the end of the shunter's next turn, wasting the attack or spell.
 ## Only worth a slot for a leveled spell or an attack on a badly hurt ally. Returns true if it vanished.
 func temporal_shunt(actor: Dictionary, victim: Dictionary, spell_level: int) -> bool:
-	if spell_level <= 0 and (victim.is_empty() or victim.hp > victim.max_hp / 2):
-		return false
+	var worth: bool = spell_level > 0 or (not victim.is_empty() and victim.hp <= victim.max_hp / 2)
 	for p in all_combatants():
-		if not alive(p) or not hostile(p, actor) or not knows_spell(p, "temporal_shunt") or not can_react_spell(p):
+		if not alive(p) or not hostile(p, actor) or not fix_ready(p, "temporal_shunt"):
 			continue
-		if not p.form.is_empty() or dist(p, actor) > 120 or lowest_slot(p, 5) <= 0 or not can_see(p, actor):
+		if dist(p, actor) > 120 or not can_see(p, actor):
+			continue
+		var doing: String = "%s is casting a spell." % actor.name if spell_level > 0 else "%s is attacking %s." % [actor.name, victim.get("name", "someone")]
+		if not fix_use(p, "temporal_shunt", worth, doing + " Cast Temporal Shunt (5th-level slot)? On a failed WIS save it vanishes and the effort is wasted."):
 			continue
 		spend_slot(p, lowest_slot(p, 5))
 		use_reaction(p)
@@ -1566,6 +1810,128 @@ func _in_corona(t: Dictionary) -> bool:
 		if alive(o) and o.id != t.id and has_tag(o, "corona_of_light") and hostile(o, t) and dist(o, t) <= 60 and los(o, t):
 			return true
 	return false
+
+## Cover the DM (or the creature's player) set by hand: 0, 2 (half) or 5 (three-quarters), kept on the creature
+## as "cover" until it moves (CombatEngine.move) or the cover is cleared.
+const COVER_NAMES := {0: "no cover", 2: "half cover", 5: "three-quarters cover"}
+
+func manual_cover(t: Dictionary) -> int:
+	var v: int = int(t.get("cover", 0))
+	return v if v in [2, 5] else 0
+
+## The cover bonus to AC and DEX saves: the better of the hand-set cover and Half cover from an aura (covers
+## don't add up: only the best one counts, PHB p.196).
+func cover_bonus(t: Dictionary) -> int:
+	return maxi(manual_cover(t), half_cover_bonus(t))
+
+# ---------------------------------------------------------------- cover from walls
+# DMG p.251: the attacker picks a corner of one of its squares and traces lines to the four corners of one square
+# the target is in. One or two lines cut by a wall (a closed door, a solid object: anything that blocks sight) give
+# half cover (+2), three or four three-quarters cover (+5). The attacker gets the best corner and square. Total
+# cover is no line of sight at all, which targeting already refuses. Creatures in the way don't count (the user's
+# call). The DM's "Automatic cover" switch (state.auto_cover, default on) turns it off.
+
+func auto_cover_on() -> bool:
+	return bool(s.get("auto_cover", true))
+
+## Cover the walls give `t` against an attack from `a`: 0, 2 (half) or 5 (three-quarters).
+func wall_cover(a: Dictionary, t: Dictionary) -> int:
+	if not auto_cover_on() or a.is_empty() or not a.has("pos") or not t.has("pos") or a.get("id", "") == t.get("id", "") or not same_space(a, t):
+		return 0
+	var corners := {}
+	for p in occupied_cells(a):
+		for d in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)]:
+			corners[p + d] = true
+	var best := 4
+	for k in corners:
+		best = mini(best, _blocked_lines(Vector2(k), t, a))
+		if best == 0:
+			break
+	return _cover_value(best)
+
+## Cover the walls give `t` against an effect spreading from point `p` (in squares: a Fireball's centre).
+func wall_cover_from(p: Vector2, t: Dictionary) -> int:
+	if not auto_cover_on() or not t.has("pos"):
+		return 0
+	return _cover_value(_blocked_lines(p, t, {}))
+
+func _cover_value(blocked: int) -> int:
+	return 0 if blocked <= 0 else (2 if blocked <= 2 else 5)
+
+## The fewest of the four lines from point `p` to the corners of one of t's squares that a wall cuts.
+func _blocked_lines(p: Vector2, t: Dictionary, a: Dictionary) -> int:
+	var tc: Array = occupied_cells(t)
+	var skip := {}
+	for q in tc:
+		skip[q] = true
+	if not a.is_empty():
+		for q in occupied_cells(a):
+			skip[q] = true
+	var lo := Vector2i(floori(p.x), floori(p.y))
+	var hi := lo
+	for q in tc:
+		lo = Vector2i(mini(lo.x, q.x), mini(lo.y, q.y))
+		hi = Vector2i(maxi(hi.x, q.x), maxi(hi.y, q.y))
+	var walls: Array = []
+	for x in range(lo.x - 1, hi.x + 2):
+		for y in range(lo.y - 1, hi.y + 2):
+			var w := Vector2i(x, y)
+			if not skip.has(w) and in_bounds(w) and blocks_sight(w):
+				walls.append(w)
+	if walls.is_empty():
+		return 0
+	var best := 4
+	for q in tc:
+		var n := 0
+		for d in [Vector2(0, 0), Vector2(1, 0), Vector2(0, 1), Vector2(1, 1)]:
+			var e: Vector2 = Vector2(q) + d
+			for w in walls:
+				if _seg_hits_cell(p, e, w):
+					n += 1
+					break
+		best = mini(best, n)
+		if best == 0:
+			break
+	return best
+
+## Does the segment p-e pass through the inside of square w? (A line that only grazes a wall's edge or corner
+## doesn't count, so two walls touching at a corner leave a gap a line can pass.)
+static func _seg_hits_cell(p: Vector2, e: Vector2, w: Vector2i) -> bool:
+	const EPS := 0.02
+	var t0 := 0.0
+	var t1 := 1.0
+	var d := e - p
+	for i in 2:
+		var pp: float = p.x if i == 0 else p.y
+		var dd: float = d.x if i == 0 else d.y
+		var lo: float = (w.x if i == 0 else w.y) + EPS
+		var hi: float = (w.x if i == 0 else w.y) + 1.0 - EPS
+		if absf(dd) < 0.000001:
+			if pp <= lo or pp >= hi:
+				return false
+			continue
+		var ta: float = (lo - pp) / dd
+		var tb: float = (hi - pp) / dd
+		if ta > tb:
+			var sw := ta
+			ta = tb
+			tb = sw
+		t0 = maxf(t0, ta)
+		t1 = minf(t1, tb)
+		if t0 >= t1:
+			return false
+	return true
+
+## Inspiration (PHB p.125, 2014): a character with it who ticked "use it on my next roll" (toggle use_insp) gets
+## advantage on that d20 roll, an attack, a save or a check, and the inspiration is spent. Returns true if spent.
+func spend_inspiration(c: Dictionary, what: String) -> bool:
+	if not c.get("inspiration", false) or not c.get("toggles", {}).get("use_insp", false):
+		return false
+	c.inspiration = false
+	c.toggles.erase("use_insp")
+	log_line("  [color=#ffd166]%s spends Inspiration: advantage on the %s.[/color]" % [nm(c), what])
+	float_text(c.id, "Inspired!", "#ffd166")
+	return true
 
 ## Half cover's +2 (AC and DEX saves) from an aura: Twilight Shroud inside a Twilight Sanctuary.
 func half_cover_bonus(t: Dictionary) -> int:
@@ -1683,6 +2049,16 @@ func _save_helpers(t: Dictionary, ability: String, dc: int, total: int, adv: int
 				return out4
 			total += b
 			need = dc - total
+			ctx = "%s's save is now %d against DC %d." % [t.name, total, dc]
+	# Protection of the Talisman: the wearer adds a d4 to a failed save (used when it could help).
+	if need > 0:
+		var td: int = talisman_d4(t, need, true)
+		if td > 0:
+			notes.append("Talisman +%d" % td)
+			total += td
+			need = dc - total
+			if need <= 0:
+				return {"ok": true, "total": total, "note": ", ".join(notes)}
 			ctx = "%s's save is now %d against DC %d." % [t.name, total, dc]
 	if res_left(t, "favored_by_the_gods") > 0 and fix_use(t, "favored_by_the_gods", need <= 8, ctx):
 		spend_res(t, "favored_by_the_gods")
@@ -1855,6 +2231,7 @@ func roll_attack(a: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> D
 		return {"hit": false, "crit": false, "nat": 0, "total": 0, "ac": eff_ac(t), "adv": 0, "sanctuary": true, "target": t}
 	t = aimed
 	_break_sanctuary(a, t)
+	duel_turns_on(a, t, "attacked")
 	if hostile(a, t) and not opts.get("fixed_target", false) and temporal_shunt(a, t, 0):
 		return {"hit": false, "crit": false, "nat": 0, "total": 0, "ac": eff_ac(t), "adv": 0, "target": t}
 	var res := _roll_attack_at(a, t, atk, melee, opts)
@@ -1866,6 +2243,9 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	if hostile(a, t):
 		a.rage_kept = true
 	var adv = attack_advantage(a, t, melee, atk) + int(opts.get("adv", 0))
+	# Inspiration: advantage, which any disadvantage cancels out (PHB p.173).
+	if spend_inspiration(a, "attack"):
+		adv = 1 if adv >= 0 else 0
 	# Pre-roll defensive reactions that impose disadvantage.
 	if adv >= 0 and hostile(a, t):
 		var flare := _warding_flare_by(a, t)
@@ -1926,6 +2306,13 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	if has_tag(a, "sacred_weapon") and weapon_atk:
 		bonus += maxi(1, int(a.mods.cha))
 	var ac = eff_ac(t)
+	# Walls, closed doors and solid objects in the way (DMG p.251): half or three-quarters cover. eff_ac already
+	# counts the DM's hand-set cover and Twilight Shroud; only the best cover counts.
+	var cov_txt := ""
+	var wc: int = 0 if opts.get("ignore_cover", false) else wall_cover(a, t)
+	if wc > cover_bonus(t):
+		ac += wc - cover_bonus(t)
+		cov_txt = " (%s cover)" % ("half" if wc == 2 else "three-quarters")
 	# Multiattack Defense (Hunter 7th): +4 AC against a creature's later attacks this turn once it has hit.
 	var mad_key := "%s:%d" % [str(a.get("id", "")), int(s.get("turn_serial", 0))]
 	if str(t.get("mad", "")) == mad_key:
@@ -1990,6 +2377,15 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 			note = (note + "; " if note != "" else "") + "Stroke of Luck turns the miss into a hit"
 	# Defender helpers when hit.
 	var counter: String = ""
+	# A monster's Parry reaction (stat block "reactions": kind "parry"): +N AC against one melee attack that
+	# would hit, if it can see the attacker and wields a melee weapon. Used only when it turns the hit aside.
+	if hit and not crit and hostile(a, t) and bool(atk.get("melee", true)) and not atk.get("spell_attack", false):
+		var pr: int = parry_bonus(t, a)
+		if pr > 0 and total < ac + pr:
+			use_reaction(t)
+			hit = false
+			note = (note + "; " if note != "" else "") + "%s parries (+%d AC)" % [t.name, pr]
+			log_line("  %s parries the blow! (+%d AC)" % [nm(t), pr])
 	if hit and not crit and hostile(a, t):
 		var fx2 = _attack_hit_defense(a, t, total, ac, adv, bonus)
 		if not fx2.hit:
@@ -2001,6 +2397,15 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 			note = fx2.note
 		total = fx2.total
 		ac = fx2.ac
+	# Silvery Barbs answers a critical hit too: the attacker rerolls the d20 and uses the lower roll.
+	elif hit and crit and hostile(a, t) and _silvery_barbs(a, t, 60, true, "%s scores a critical hit on %s." % [a.name, t.name]):
+		var rcb: int = int(Dice.roll_d20(0).roll)
+		if rcb < nat:
+			nat = rcb
+			total = nat + bonus
+			crit = nat >= crit_range
+			hit = nat != 1 and (crit or total >= ac)
+		note = (note + "; " if note != "" else "") + "Silvery Barbs reroll: %d" % rcb
 	# Living Legend (Oath of Glory 20th): once on each of its turns, a weapon attack the paladin misses hits instead.
 	if not hit and weapon_atk and has_tag(a, "living_legend") and is_current(a) and a.get("turn", {}) is Dictionary \
 			and not a.turn.get("once", {}).get("living_legend", false) \
@@ -2045,7 +2450,7 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	var res_txt = "[color=#ffd166]CRIT![/color]" if crit and hit else ("[color=#7fdc7f]HIT[/color]" if hit else "[color=#aaaaaa]MISS[/color]")
 	dice_event(a.id, "%s · AC %d" % [str(atk.get("name", "Attack")), ac], d20_faces(rr), bonus, total,
 		"CRIT" if crit and hit else ("HIT" if hit else "MISS"), t.id)
-	log_line("  %s → %s: %d%s%s = %d vs AC %d %s%s" % [nm(a), nm(t), nat, how, (" " + Rules.fmt_mod(int(atk.get("to_hit", 0))) if extra == "" else " " + Rules.fmt_mod(int(atk.get("to_hit", 0))) + extra), total, ac, res_txt, (" (" + note + ")") if note != "" else ""])
+	log_line("  %s → %s: %d%s%s = %d vs AC %d%s %s%s" % [nm(a), nm(t), nat, how, (" " + Rules.fmt_mod(int(atk.get("to_hit", 0))) if extra == "" else " " + Rules.fmt_mod(int(atk.get("to_hit", 0))) + extra), total, ac, cov_txt, res_txt, (" (" + note + ")") if note != "" else ""])
 	if not hit:
 		float_text(t.id, "Miss", "#bbbbbb")
 	# Breaking invisibility / hiding.
@@ -2173,7 +2578,8 @@ func _attack_miss_helpers(a: Dictionary, t: Dictionary, need: int, adv: int, bon
 func _attack_hit_defense(a: Dictionary, t: Dictionary, total: int, ac: int, adv: int, bonus: int) -> Dictionary:
 	var margin = total - ac
 	# Shield spell.
-	if margin < 5 and can_react_spell(t) and knows_spell(t, "shield") and lowest_slot(t, 1) > 0 and t.form.is_empty():
+	if margin < 5 and fix_ready(t, "shield") and fix_use(t, "shield", true,
+			"%s hits %s: %d against AC %d. Cast Shield? +5 AC until your next turn turns this hit into a miss." % [a.name, t.name, total, ac]):
 		var lv = lowest_slot(t, 1)
 		spend_slot(t, lv)
 		use_reaction(t)
@@ -2223,7 +2629,7 @@ func _attack_hit_defense(a: Dictionary, t: Dictionary, total: int, ac: int, adv:
 			ac += gb
 			margin = total - ac
 		break
-	if _silvery_barbs(a, t, 60):
+	if _silvery_barbs(a, t, 60, true, "%s hits %s: %d against AC %d." % [a.name, t.name, total, ac]):
 		var rb = Dice.roll_d20(0)
 		var nb: int = mini(int(rb.roll) + bonus, total)
 		if int(rb.roll) == 1 or nb < ac:
@@ -2375,10 +2781,9 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 				gopts.resist_all = true
 			return apply_damage(guard, parts, src, gopts)
 	# Absorb Elements: resist the triggering elemental damage and charge the next melee hit with it.
-	if not src.is_empty() and hostile(src, t):
-		var absorbed: String = _absorb_elements(t, parts)
-		if absorbed != "":
-			resist.append(absorbed)
+	var absorbed: String = _absorb_elements(t, parts, src)
+	if absorbed != "":
+		resist.append(absorbed)
 	# Elemental Bane: the chosen type ignores resistance and, once a turn, deals 2d6 extra.
 	for e in t.effects:
 		var eb = e.get("mods", {}).get("elemental_bane", null)
@@ -2496,6 +2901,10 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	float_text(t.id, "-%d" % dealt, "#ff6b5b" if not opts.get("crit", false) else "#ffd166")
 	# Damage ends some effects.
 	remove_effects_where(t, func(e): return e.get("end_on_damage", false))
+	# Phantom Steed: "the spell ends if the steed takes any damage" (it fades over the next minute).
+	if t.get("phantom", false) and t.hp > 0 and has_method("_summon_expires"):
+		log_line("  The blow unravels the Phantom Steed's magic.")
+		call("_summon_expires", t)
 	_break_sanctuary(src, t)
 	# Enemies Abound: each time the target takes damage it repeats the save.
 	for e in t.effects.duplicate():
@@ -2538,6 +2947,9 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 			zopts = opts.duplicate()
 			zopts.radiant = true
 		_on_zero(t, src, total, zopts, was_up)
+		# A rider that drops leaves the saddle; a mount that drops takes its rider down with it.
+		if (t.has("mount") or t.has("rider")) and t.hp <= 0 and has_method("_mount_casualty"):
+			call("_mount_casualty", t)
 	elif not t.conc.is_empty() and dealt > 0:
 		var dc = maxi(10, dealt / 2)
 		log_line("  %s must maintain concentration (DC %d)." % [nm(t), dc])
@@ -2556,6 +2968,14 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	# Rebuke the Violent (Oath of Redemption 3rd).
 	if opts.get("attack", false) and not src.is_empty() and src.id != t.id and alive(src):
 		_rebuke_the_violent(t, src, dealt)
+	# Compelled Duel ends when a creature friendly to its caster damages the target.
+	if dealt > 0 and not src.is_empty() and src.get("id", "") != t.id:
+		for e in t.effects.duplicate():
+			if str(e.get("spell", "")) != "compelled_duel":
+				continue
+			var dueler: Dictionary = C(str(e.get("src", "")))
+			if not dueler.is_empty() and dueler.id != src.get("id", "") and not hostile(src, dueler):
+				end_duel(dueler, "%s damaged %s" % [str(src.get("name", "an ally")), str(t.name)])
 	# Hellish Rebuke & Wrath of the Storm.
 	if not src.is_empty() and src.id != t.id and conscious(t) and hostile(src, t) and alive(src):
 		_damage_reactions(t, src, opts)
@@ -2747,10 +3167,11 @@ const ABSORB_TYPES := ["acid", "cold", "fire", "lightning", "thunder"]
 
 ## Absorb Elements (reaction): when `t` takes acid, cold, fire, lightning or thunder damage it can cast
 ## the spell to resist that type until the start of its next turn, and its next melee hit deals an extra
-## 1d6 of it per slot level. Cast automatically (like Shield) when the hit is worth a slot.
+## 1d6 of it per slot level. A player is asked whenever such damage comes in, whatever its source; an automatic
+## caster uses it (like Shield) when an enemy's hit is worth a slot.
 ## Returns the absorbed type, or "".
-func _absorb_elements(t: Dictionary, parts: Array) -> String:
-	if not knows_spell(t, "absorb_elements") or not can_react_spell(t) or not t.form.is_empty() or lowest_slot(t, 1) <= 0:
+func _absorb_elements(t: Dictionary, parts: Array, src: Dictionary = {}) -> String:
+	if not fix_ready(t, "absorb_elements"):
 		return ""
 	var best: String = ""
 	var best_amt: int = 0
@@ -2758,7 +3179,11 @@ func _absorb_elements(t: Dictionary, parts: Array) -> String:
 		if p.type in ABSORB_TYPES and int(p.amount) > best_amt:
 			best = p.type
 			best_amt = int(p.amount)
-	if best == "" or best_amt < 6 or best in t.resist or best in t.immune:
+	if best == "" or best in t.resist or best in t.immune:
+		return ""
+	var worth: bool = best_amt >= 6 and not src.is_empty() and hostile(src, t)
+	if not fix_use(t, "absorb_elements", worth, "%s is about to take %d %s damage%s. Cast Absorb Elements? You take half, and your next melee hit deals 1d6 more %s." % [
+			t.name, best_amt, best, (" from %s" % src.name) if src.has("name") else "", best]):
 		return ""
 	var lv: int = lowest_slot(t, 1)
 	spend_slot(t, lv)
@@ -2820,7 +3245,8 @@ func _damage_reactions(t: Dictionary, src: Dictionary, opts: Dictionary) -> void
 		var dmg: int = roll_storm(t, "2d8", typ, false)
 		apply_damage(src, [{"amount": dmg / 2 if ok else dmg, "type": typ}], t, {"magic": true})
 		return
-	if knows_spell(t, "hellish_rebuke") and can_react_spell(t) and lowest_slot(t, 1) > 0 and dist(t, src) <= 60 and t.form.is_empty():
+	if fix_ready(t, "hellish_rebuke") and dist(t, src) <= 60 and can_see(t, src) \
+			and fix_use(t, "hellish_rebuke", true, "%s damaged %s. Cast Hellish Rebuke? 2d10 fire, DEX save for half." % [src.name, t.name]):
 		var lv = lowest_slot(t, 1)
 		spend_slot(t, lv)
 		use_reaction(t)
@@ -2861,6 +3287,8 @@ func destroy_creature(t: Dictionary, src: Dictionary) -> void:
 		return
 	t.hp = 0
 	_on_zero(t, src, 0, {"destroy": true}, true)
+	if (t.has("mount") or t.has("rider")) and has_method("_mount_casualty"):
+		call("_mount_casualty", t)
 
 func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, was_up: bool) -> void:
 	if opts.get("destroy", false):
@@ -2888,6 +3316,10 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 		t.hp = 1
 		log_line("  %s will not fall! (Undying Sentinel)" % nm(t))
 		float_text(t.id, "Undying!", "#ffd166")
+		return
+	# Gift of the Protectors (Pact of the Tome invocation): an ally named in the Book of Shadows drops to 1 HP instead.
+	if can_cling and was_up and t.get("kind", "") == "pc" and t.hp > -t.max_hp and protectors_gift(t):
+		float_text(t.id, "Protected!", "#c8a0ff")
 		return
 	if can_cling and t.features.has("relentless_rage") and has_tag(t, "rage"):
 		var dc = 10 + 5 * int(t.get("rr_uses", 0))
@@ -2919,6 +3351,13 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 			t.hp = 1
 			log_line("  %s staggers but rises again (Undead Fortitude)!" % nm(t))
 			return
+	# Knocking a creature out (PHB p.198): an attacker set to "Knock out" who drops it with a melee attack leaves it
+	# unconscious and stable at 0 hit points instead of dying. Nothing to knock out in a familiar or a steed.
+	if was_up and can_cling and opts.get("attack", false) and opts.get("melee", false) and not src.is_empty() \
+			and src.get("toggles", {}).get("knockout", false) and not t.get("vanishes", false):
+		_knock_out(t, src)
+		_on_kill(src, t, opts)
+		return
 	end_concentration(t, true)
 	# Vow of Enmity lasts until its target drops to 0 hit points.
 	remove_effects_where(t, func(e): return e.get("tag", "") == "vow_of_enmity")
@@ -2952,9 +3391,15 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 	else:
 		t.hp = 0
 		t.dead = true
-		log_line("  [color=#ff5050]%s is slain![/color]" % nm(t))
+		if t.get("vanishes", false):
+			# A familiar or conjured steed has no body to leave: it is gone (and taken off the map: `gone`).
+			t.gone = true
+			log_line("  [color=#c8a0ff]%s vanishes.[/color]" % nm(t))
+			float_text(t.id, "Vanishes", "#c8a0ff")
+		else:
+			log_line("  [color=#ff5050]%s is slain![/color]" % nm(t))
+			float_text(t.id, "Slain", "#ff5050")
 		drop_held_stones(t)
-		float_text(t.id, "Slain", "#ff5050")
 		end_concentration(t, true)
 		for o in all_combatants():
 			if o.get("summoner", "") == t.id:
@@ -2963,6 +3408,27 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 		_keeper_of_souls(t)
 	if not src.is_empty():
 		_on_kill(src, t, opts)
+
+## Knocked out at 0 hit points: unconscious and stable. A character makes no death saves; a monster or NPC lies
+## there (its turns are skipped) until healed, which wakes it ("until_healed").
+## Is `c` a monster lying knocked out (see _knock_out)? A rest wakes it (CombatEngine.begin_short_rest / long_rest).
+func knocked_out(c: Dictionary) -> bool:
+	return c.get("effects", []).any(func(e): return e.get("tag", "") == "knocked_out")
+
+func _knock_out(t: Dictionary, src: Dictionary) -> void:
+	t.hp = 0
+	end_concentration(t, true)
+	remove_effects_where(t, func(e): return e.get("tag", "") == "vow_of_enmity")
+	if t.kind == "pc":
+		t.death = {"s": 0, "f": 0, "stable": true, "dead": false}
+		t.form = {}
+		remove_effects_where(t, func(e): return e.get("tag", "") in ["rage", "bladesong", "wild_shape", "sacred_weapon"])
+	else:
+		add_effect(t, {"name": "Knocked out", "cond": "unconscious", "tag": "knocked_out", "src": src.id, "rounds": 99999, "tick_cid": "none", "until_healed": true})
+	add_effect(t, {"name": "Prone", "cond": "prone", "src": t.id, "rounds": 9999, "tick_cid": "none"})
+	drop_held_stones(t)
+	log_line("  [color=#ffb347]%s knocks %s out: unconscious, but stable.[/color]" % [nm(src), nm(t)])
+	float_text(t.id, "Knocked out", "#ffb347")
 
 ## Keeper of Souls (Grave Domain 17th): once a round, when an enemy the cleric can see dies within 60 ft, the
 ## cleric or a creature of its choice within 60 ft (the most hurt ally) regains HP equal to the dead creature's
@@ -3061,3 +3527,65 @@ func grant_temp_hp(t: Dictionary, amount: int, why := "") -> void:
 		t.temp_hp = amount
 		log_line("  %s gains %d temporary HP%s." % [nm(t), amount, (" (" + why + ")") if why != "" else ""])
 		float_text(t.id, "+%d temp" % amount, "#8fd0ff")
+
+# ---------------------------------------------------------------- pact boons: talisman, Gift of the Protectors
+# (the rest is in CombatEngine "pact boons")
+
+## The warlock whose talisman `t` wears ({} if none).
+func talisman_of(t: Dictionary) -> Dictionary:
+	for w in all_combatants():
+		if str(w.get("pact_boon", "")) == "talisman" and str(w.get("talisman_on", w.id)) == str(t.get("id", "")) and alive(w):
+			return w
+	return {}
+
+## The talisman on a failed ability check (or, with Protection of the Talisman, a failed save): add a d4 when it
+## could turn the roll around (need: what the roll is short by). Returns the d4 added, 0 if none was used.
+func talisman_d4(t: Dictionary, need: int, save := false) -> int:
+	if need <= 0 or need > 4:
+		return 0
+	var w: Dictionary = talisman_of(t)
+	var rid := "talisman_protection" if save else "talisman"
+	if w.is_empty() or res_left(w, rid) <= 0:
+		return 0
+	spend_res(w, rid)
+	var d: int = Dice.d(4)
+	log_line("  %s's talisman adds %d (%s)." % [nm(t), d, "Protection of the Talisman" if save else "Pact of the Talisman"])
+	return d
+
+## Gift of the Protectors: a creature (an ally of the warlock: their names are in its Book of Shadows) dropping to
+## 0 hit points without being killed outright drops to 1 instead, once per long rest. Returns true if it saved them.
+func protectors_gift(t: Dictionary) -> bool:
+	for w in all_combatants():
+		if not "gift_of_the_protectors" in w.get("invocations", []) or res_left(w, "gift_of_the_protectors") <= 0 or hostile(w, t) or not alive(w):
+			continue
+		spend_res(w, "gift_of_the_protectors")
+		t.hp = 1
+		log_line("[color=#c8a0ff]%s's name in %s's Book of Shadows holds: %s drops to 1 hit point instead (Gift of the Protectors).[/color]" % [nm(t), nm(w), nm(t)])
+		return true
+	return false
+
+
+# ---------------------------------------------------------------- monster reactions: Parry
+# (Legendary actions and the other reactions are in CombatEngine "legendary actions and monster reactions".)
+
+## The AC a creature's Parry reaction would add against attacker `a` now (0 if it has none or can't use it): it
+## needs its reaction, to see the attacker, and a melee weapon attack of its own. Stat blocks say
+## {"kind": "parry", "ac": N}; older ones name it "Parry" with "Adds N to AC" in the text.
+func parry_bonus(t: Dictionary, a: Dictionary) -> int:
+	if not can_react(t) or int(t.get("hp", 0)) <= 0:
+		return 0
+	var n := 0
+	for r in t.get("reactions_desc", []):
+		if not r is Dictionary:
+			continue
+		if str(r.get("kind", "")) == "parry":
+			n = maxi(n, int(r.get("ac", 2)))
+		elif str(r.get("name", "")).to_lower() == "parry":
+			var m := RegEx.create_from_string("[Aa]dds ([0-9]+) to (its )?AC").search(str(r.get("desc", "")))
+			if m != null:
+				n = maxi(n, int(m.get_string(1)))
+	if n <= 0 or not can_see(t, a):
+		return 0
+	if not t.get("attacks", []).any(func(x): return x.get("melee", false)):
+		return 0
+	return n

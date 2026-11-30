@@ -62,9 +62,51 @@ const KINDS := {
 		"desc": "A weapon lying on the ground. Pick it up to fight with it."},
 	"pile": {"name": "Loot", "mat": "cloth", "size": "tiny", "res": true, "cell": -1, "broken": -1, "lb": 0, "container": true, "fixed": true,
 		"desc": "Whatever spilled out. Take it."},
+	# Doors (see "doors" below): closed, the cell is a wall (it blocks sight and movement); open, it is floor.
+	"door": {"name": "Door", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": FLOOR, "lb": 0, "door": true,
+		"desc": "A wooden door. Closed, it blocks sight and movement. Opening or closing it is your free object interaction."},
+	"iron_door": {"name": "Iron door", "mat": "iron", "size": "medium", "res": true, "cell": WALL, "broken": FLOOR, "lb": 0, "door": true,
+		"desc": "A heavy iron-bound door. Closed, it blocks sight and movement. Opening or closing it is your free object interaction."},
+	"secret_door": {"name": "Secret door", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": FLOOR, "lb": 0, "door": true, "secret": true,
+		"desc": "A door made to look like the wall around it. Once found, it opens like any other door."},
+	# A trap on a square (see "traps" below): its settings are on the object, from one of TRAPS.
+	"trap": {"name": "Trap", "mat": "iron", "size": "tiny", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "trap": true,
+		"desc": "A trap. Step around it, or disarm it with thieves' tools."},
+	# A fixed light (see "lamps" below): bright light out to o.bright ft and dim light o.dim ft further.
+	"lamp": {"name": "Lamp", "mat": "iron", "size": "tiny", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "light": true,
+		"desc": "A fixed light: a lamp, brazier, sconce or fire. It lights the squares around it (walls stop the light)."},
 }
 ## What the DM can place by hand, in menu order.
-const PLACEABLE := ["chest", "stash", "crate", "barrel", "weak_wall", "cracked_wall", "chair", "table_leg", "branch", "rock", "bottle", "pitchfork", "torch"]
+const PLACEABLE := ["chest", "stash", "door", "iron_door", "secret_door", "trap", "lamp", "crate", "barrel", "weak_wall", "cracked_wall", "chair", "table_leg", "branch", "rock", "bottle", "pitchfork", "torch"]
+
+## Traps the DM can set (DMG p.120-123). spot: the DC to notice it (passive or Search, with spot_skill:
+## perception unless it says investigation); disarm: the thieves' tools DC to disarm it (0: tools can't);
+## save + dc: the saving throw (half: half damage on a success, else none); attack: an attack roll instead;
+## dmg / dtype: its damage; cond: a condition on a failed save ("restrained" from a net can be broken with a
+## DC 10 Strength check); fall: a pit's depth in feet (the square becomes an open pit); area: feet around the
+## square that it catches (0: only the creature that set it off); rubble: leaves difficult terrain in its area.
+const TRAPS := {
+	"pit": {"name": "Hidden pit", "spot": 15, "disarm": 15, "fall": 10,
+		"desc": "A covered pit 10 ft deep. Whoever steps on the lid falls in (1d6 bludgeoning, prone). Wedging the lid shut disarms it."},
+	"spiked_pit": {"name": "Spiked pit", "spot": 15, "disarm": 15, "fall": 10, "dmg": "2d10", "dtype": "piercing",
+		"desc": "A covered pit 10 ft deep with spikes at the bottom: 1d6 for the fall and 2d10 piercing."},
+	"darts": {"name": "Poison darts", "spot": 15, "disarm": 15, "attack": 8, "dmg": "1d4", "dtype": "piercing",
+		"poison": {"save": "con", "dc": 15, "dmg": "2d10", "dtype": "poison"},
+		"desc": "A pressure plate fires darts: +8 to hit, 1d4 piercing, then a DC 15 Constitution save against 2d10 poison (half on a success)."},
+	"net": {"name": "Falling net", "spot": 10, "disarm": 15, "area": 5, "cond": "restrained",
+		"desc": "A tripwire drops a net over a 15-ft square: everyone under it is restrained until they break free (DC 10 Strength)."},
+	"fire_jet": {"name": "Fire jet", "spot": 15, "disarm": 13, "save": "dex", "dc": 13, "dmg": "4d10", "dtype": "fire", "half": true, "area": 5,
+		"desc": "A pressure plate and hidden nozzles: everyone within 5 ft makes a DC 13 Dexterity save, 4d10 fire (half on a success)."},
+	"collapsing_roof": {"name": "Collapsing roof", "spot": 10, "disarm": 15, "save": "dex", "dc": 15, "dmg": "4d10", "dtype": "bludgeoning", "half": true, "area": 5, "rubble": true,
+		"desc": "A tripwire brings the ceiling down: DC 15 Dexterity save, 4d10 bludgeoning (half on a success). Rubble is left behind."},
+	"glyph": {"name": "Glyph of Warding", "spot": 15, "spot_skill": "investigation", "disarm": 0, "save": "dex", "dc": 15, "dmg": "5d8", "dtype": "thunder", "half": true, "area": 20,
+		"desc": "A magic rune (Investigation to find it). It explodes for 5d8 thunder in a 20-ft radius, DC 15 Dexterity save for half. Thieves' tools can't disarm it."},
+}
+## The fields of a trap the DM may change (Session dm_trap), with their limits.
+const TRAP_FIELDS := {"spot": [1, 30], "disarm": [0, 30], "dc": [1, 30], "attack": [0, 20], "fall": [0, 200], "area": [0, 30]}
+## How far a creature notices hidden things by passive Perception, and how far the Search action reaches.
+const NOTICE_FT := 30
+const SEARCH_FT := 10
 
 ## Potions found as loot (DMG p.187-188). Drinking one, or giving one to a creature within reach, is an action.
 const POTIONS := {
@@ -193,6 +235,8 @@ static func spill_store(eng: CombatEngine, o: Dictionary) -> void:
 static func make(k: String, pos: Vector2i, under := FLOOR, extra := {}) -> Dictionary:
 	var hp := base_hp(k)
 	var o := {"k": k, "pos": pos, "hp": hp, "max_hp": hp, "under": under}
+	if KINDS.get(k, {}).get("light", false):
+		o.merge(LAMP_DEFAULT)
 	o.merge(extra, true)
 	return o
 
@@ -232,6 +276,340 @@ static func remove(eng: CombatEngine, o: Dictionary, terrain := -1) -> void:
 		if at(eng.s, o.pos).any(func(q): return cell_of(q) >= 0):
 			return
 		eng.set_cell(o.pos, v)
+
+# ================================================================ doors
+# A door is an object whose square is a wall while it is closed (so it blocks sight and movement through
+# the usual rules) and floor while it is open (o.open, with o.cell following it). Opening or closing one is
+# the free object interaction of a turn (PHB p.190). A locked door (o.locked, o.dc) is picked with thieves'
+# tools or forced with Strength (Athletics), like a chest, or broken down. A secret door looks like wall to
+# the players until someone finds it (o.found: passive Perception on sight, or the Search action).
+
+static func is_door(o: Dictionary) -> bool:
+	return kind(o).get("door", false)
+
+static func is_trap(o: Dictionary) -> bool:
+	return kind(o).get("trap", false)
+
+static func is_secret(o: Dictionary) -> bool:
+	return is_door(o) and (kind(o).get("secret", false) or o.get("secret", false))
+
+## Hidden from the players: a trap or a secret door nobody has found yet. Players' screens don't draw it and
+## no action can be aimed at it.
+static func hidden(o: Dictionary) -> bool:
+	return (is_trap(o) or is_secret(o)) and not o.get("found", false)
+
+
+# ================================================================ lamps
+# A lamp object is a light fixed to its square (lamps, braziers, sconces, a campfire; also the lights a Universal
+# VTT file carries): bright light out to o.bright ft, dim light o.dim ft further, unless o.out (put out). A lamp
+# with o.on_picture is part of the background picture: the players see only its light, the DM a small marker.
+
+const LAMP_DEFAULT := {"bright": 20, "dim": 20}
+const LAMP_MAX_FT := 120
+
+static func is_lamp(o: Dictionary) -> bool:
+	return kind(o).get("light", false)
+
+static func make_lamp(pos: Vector2i, bright := 20, dim := 20, extra := {}) -> Dictionary:
+	var o := make("lamp", pos, FLOOR, {"bright": clampi(bright, 0, LAMP_MAX_FT), "dim": clampi(dim, 0, LAMP_MAX_FT)})
+	clean_lamp_into(o, extra)
+	return o
+
+## A lamp's settings from a map file or a DM's edit (`q`), checked, onto lamp object `o`.
+static func clean_lamp_into(o: Dictionary, q: Dictionary) -> void:
+	for k in ["bright", "dim"]:
+		if q.has(k):
+			o[k] = clampi(int(q[k]) / 5 * 5, 0, LAMP_MAX_FT)
+		elif not o.has(k):
+			o[k] = int(LAMP_DEFAULT[k])
+	for k in ["out", "on_picture"]:
+		if q.has(k):
+			o[k] = bool(q[k])
+	var nm := str(q.get("name", "")).strip_edges().left(40)
+	if nm != "":
+		o.name = nm
+
+## Whether lamp `o` gives light now.
+static func lamp_lit(o: Dictionary) -> bool:
+	return is_lamp(o) and not o.get("out", false) and int(o.get("hp", 1)) > 0 and int(o.get("bright", 0)) + int(o.get("dim", 0)) > 0
+static func door_at(s: Dictionary, p: Vector2i) -> Dictionary:
+	for o in list(s):
+		if o.pos == p and is_door(o):
+			return o
+	return {}
+
+## Open or close door `o`: its square becomes floor or wall again.
+static func set_door(eng: EngineBase, o: Dictionary, open: bool) -> void:
+	o.open = open
+	o.cell = FLOOR if open else WALL
+	eng.set_cell(o.pos, int(o.cell))
+
+## Why door `o` can't be closed now ("" when it can): someone or something is in the doorway.
+static func close_blocked(eng: EngineBase, o: Dictionary) -> String:
+	var who: Dictionary = eng.creature_at(o.pos)
+	if not who.is_empty():
+		return "%s is standing in the doorway" % str(who.name)
+	if at(eng.s, o.pos).any(func(q): return q != o and not is_trap(q)):
+		return "something is in the doorway"
+	return ""
+
+## Whether `c` opens doors by itself as it moves (a monster the AI plays): one that can think and handle a door
+## (Intelligence 4 or more), not a player's character. The DM's choice (2026-11, plan chat 9).
+static func opens_doors(c: Dictionary) -> bool:
+	if c.get("kind", "") == "pc" or c.get("kind", "") == "" or int(c.get("owner", 1)) != 1:
+		return false
+	return int(c.get("scores", {}).get("int", 10)) >= 4
+
+## A closed door `c` may walk through, opening it on the way (see opens_doors): found, not locked.
+static func door_passable(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
+	var d := door_at(eng.s, p)
+	if d.is_empty() or d.get("open", false) or d.get("locked", false) or is_secret(d):
+		return false
+	if eng.s.get("in_combat", false) and c.get("turn", {}).get("obj_used", false):
+		return false
+	return opens_doors(c)
+
+## `c` opens door `d` in its way as it moves (a monster): its free object interaction in a fight.
+static func open_on_the_way(eng: CombatEngine, c: Dictionary, d: Dictionary) -> bool:
+	if eng.s.in_combat:
+		if c.get("turn", {}).get("obj_used", false):
+			return false
+		c.turn.obj_used = true
+	set_door(eng, d, true)
+	eng.log_line("%s opens the %s." % [eng.nm(c), name_of(d).to_lower()])
+	eng.sfx("door", c.id)
+	return true
+
+# ================================================================ traps
+# A trap is an object on a square, set up from one of TRAPS (its fields are copied onto the object so the DM
+# can change them): o.armed, o.found, o.spot, o.disarm, o.save, o.dc, o.half, o.attack, o.dmg, o.dtype,
+# o.poison, o.cond, o.fall, o.area, o.rubble. A creature of the party that walks onto an armed trap sets it
+# off (flying creatures pass over); monsters know their lair's traps unless the trap is set to catch anyone
+# (o.any). Following the DM's choice, it all happens by itself: passive Perception spots a trap that comes
+# into view, and stepping on one that nobody spotted stops the move and springs it.
+
+## A new trap object from preset `tid` at `pos` (not placed yet).
+static func make_trap(tid: String, pos: Vector2i) -> Dictionary:
+	var t: Dictionary = TRAPS.get(tid, TRAPS.pit)
+	var o := make("trap", pos, FLOOR, {"trap": tid if TRAPS.has(tid) else "pit", "armed": true, "found": false})
+	for k in t:
+		if k != "desc":
+			o[k] = t[k].duplicate(true) if t[k] is Dictionary else t[k]
+	return o
+
+## The armed trap on square p, or {}.
+static func trap_at(s: Dictionary, p: Vector2i) -> Dictionary:
+	for o in list(s):
+		if o.pos == p and is_trap(o) and o.get("armed", true):
+			return o
+	return {}
+
+## Whether trap `o` goes off under creature `c`.
+static func catches(eng: EngineBase, o: Dictionary, c: Dictionary) -> bool:
+	if not o.get("armed", true) or not eng.alive(c):
+		return false
+	if not o.get("any", false) and str(c.get("team", "")) != "party":
+		return false
+	# Pressure plates, lids and tripwires: something flying passes over them (a glyph goes off all the same).
+	var flying: bool = (int(c.get("fly", 0)) > 0 and c.get("form", {}).is_empty()) or eng.mod_sum(c, "fly") > 0
+	return not flying or str(o.get("trap", "")) == "glyph"
+
+## A known trap a creature of the party won't walk across on its way somewhere else (it may still step on it).
+static func avoids(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
+	var o := trap_at(eng.s, p)
+	return not o.is_empty() and o.get("found", false) and catches(eng, o, c)
+
+## A short description of a trap's effect, for tips and the DM's panel.
+static func trap_text(o: Dictionary) -> String:
+	var bits: PackedStringArray = []
+	if int(o.get("fall", 0)) > 0:
+		bits.append("%d-ft pit (%dd6)" % [int(o.fall), maxi(1, int(o.fall) / 10)])
+	if int(o.get("attack", 0)) > 0:
+		bits.append("+%d to hit" % int(o.attack))
+	elif str(o.get("save", "")) != "":
+		bits.append("DC %d %s save" % [int(o.get("dc", 10)), str(o.save).to_upper()])
+	if str(o.get("dmg", "")) != "":
+		bits.append("%s %s%s" % [str(o.dmg), str(o.get("dtype", "")), " (half on a save)" if o.get("half", false) else ""])
+	var po = o.get("poison", {})
+	if po is Dictionary and not po.is_empty():
+		bits.append("then DC %d %s, %s %s" % [int(po.get("dc", 10)), str(po.get("save", "con")).to_upper(), str(po.get("dmg", "")), str(po.get("dtype", "poison"))])
+	if str(o.get("cond", "")) != "":
+		bits.append(str(o.cond))
+	if int(o.get("area", 0)) > 0:
+		bits.append("%d ft around" % int(o.area))
+	return ", ".join(bits)
+
+## Party creatures notice hidden traps and secret doors they can see within NOTICE_FT, by passive Perception
+## (passive Investigation for a trap that says so), -5 in dim light. `who`: only these creatures look (a creature
+## that just took a step); empty: the whole party. Returns the objects found.
+static func notice(eng: EngineBase, who: Array = []) -> Array:
+	var found: Array = []
+	var secrets: Array = list(eng.s).filter(func(o): return hidden(o))
+	if secrets.is_empty():
+		return found
+	var viewers: Array = who if not who.is_empty() else eng.all_combatants().filter(func(c): return str(c.get("team", "")) == "party")
+	for o in secrets:
+		for c in viewers:
+			if not _looks(eng, c) or eng.dist_to_cell(c, o.pos) > NOTICE_FT or not _sees_cell(eng, c, o.pos):
+				continue
+			var skill := str(o.get("spot_skill", "perception"))
+			var score: int = eng.passive_score(c, skill)
+			if Lighting.seen_level(eng, c, o.pos) == Lighting.DIM:
+				score -= 5
+			if score >= int(o.get("spot", 15)):
+				_reveal(eng, o, c, "passive %s %d" % [skill.capitalize(), score])
+				found.append(o)
+				break
+	return found
+
+static func _looks(eng: EngineBase, c: Dictionary) -> bool:
+	return eng.alive(c) and int(c.get("hp", 0)) > 0 and c.has("pos") and not eng.is_incapacitated(c) \
+		and not eng.has_cond(c, "blinded") and eng.rope_space(c) == ""
+
+## Whether `c` can see square p: a line of sight from one of its squares, and enough light for its eyes.
+static func _sees_cell(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
+	if Lighting.seen_level(eng, c, p) == Lighting.DARK:
+		return false
+	for q in eng.occupied_cells(c):
+		if eng.los_cells(q, p):
+			return true
+	return false
+
+static func _reveal(eng: EngineBase, o: Dictionary, c: Dictionary, how: String) -> void:
+	o.found = true
+	var what := "a secret door" if is_door(o) else "a trap (%s)" % name_of(o).to_lower()
+	eng.log_line("[color=#ffd166]🔍 %s finds %s (%s).[/color]" % [eng.nm(c), what, how])
+	eng.float_text(str(c.id), "Secret door!" if is_door(o) else "Trap!", "#ffd166")
+	eng.sfx("danger", str(c.id))
+
+## The Search action (PHB p.192-193): a Wisdom (Perception) check, Intelligence (Investigation) for a trap that
+## needs it, against every hidden trap and secret door within SEARCH_FT that `c` can see.
+static func search(eng: CombatEngine, c: Dictionary) -> Array:
+	var near: Array = list(eng.s).filter(func(o): return hidden(o) and eng.dist_to_cell(c, o.pos) <= SEARCH_FT and _sees_cell(eng, c, o.pos))
+	var rolls := {}
+	var found: Array = []
+	for skill in ["perception", "investigation"]:
+		var r: Dictionary = eng.ability_check(c, {"skill": skill, "label": skill.capitalize(), "log": false})
+		rolls[skill] = int(r.total)
+	eng.log_line("%s searches the area (Perception %d, Investigation %d)." % [eng.nm(c), int(rolls.perception), int(rolls.investigation)])
+	for o in near:
+		var skill := str(o.get("spot_skill", "perception"))
+		if int(rolls.get(skill, 0)) >= int(o.get("spot", 15)):
+			_reveal(eng, o, c, "%s %d" % [skill.capitalize(), int(rolls[skill])])
+			found.append(o)
+	if found.is_empty():
+		eng.log_line("  [color=#888]%s finds nothing.[/color]" % eng.nm(c))
+	return found
+
+## Trap `o` goes off: `c` set it off (it is caught even if the trap only hurts whoever is on its square).
+static func spring(eng: CombatEngine, o: Dictionary, c: Dictionary) -> void:
+	o.armed = false
+	o.found = true
+	eng.log_line("[color=#ff9c8f][b]⚠ %s sets off a trap: %s![/b][/color]" % [eng.nm(c), name_of(o)])
+	eng.float_text(str(c.id), name_of(o), "#ff9c8f")
+	eng.sfx("trap", str(c.id))
+	var area := int(o.get("area", 0)) / 5
+	var victims: Array = []
+	if area <= 0:
+		victims.append(c)
+		var up: Dictionary = eng.rider_of(c) if c.has("rider") else {}
+		if not up.is_empty():
+			victims.append(up)
+	else:
+		for t in eng.all_combatants():
+			if eng.alive(t) and t.has("pos") and eng.rope_space(t) == "" and eng.occupied_cells(t).any(func(q): return eng.cheb(q, o.pos) <= area):
+				victims.append(t)
+		var cells: Array = []
+		for dx in range(-area, area + 1):
+			for dy in range(-area, area + 1):
+				var q: Vector2i = o.pos + Vector2i(dx, dy)
+				if eng.in_bounds(q) and eng.cell(q) != WALL:
+					cells.append(q)
+		eng.fx("burst", o.pos, o.pos, "#ff9c6a" if str(o.get("dtype", "")) == "fire" else "#c8a070", cells, "")
+		if o.get("rubble", false):
+			var props: Array = eng.s.get("props", [])
+			for q in cells:
+				if eng.cell(q) == FLOOR:
+					eng.set_cell(q, DIFFICULT)
+					props.append({"k": "rubble", "x": q.x, "y": q.y})
+			eng.s.props = props
+	var fallers: Array = []
+	for t in victims:
+		_trap_hits(eng, o, t)
+		if int(o.get("fall", 0)) > 0 and eng.alive(t):
+			fallers.append(t.id)
+	if int(o.get("fall", 0)) > 0:
+		# The lid gives way: the square is an open pit from now on (whoever fell in climbs out on their move).
+		o.cell = EngineBase.PIT
+		o.under = FLOOR
+		eng.set_cell(o.pos, EngineBase.PIT)
+		if not fallers.is_empty():
+			eng.fall(fallers, int(o.fall))
+	for t in victims:
+		eng.sync_move(t)
+
+## What trap `o` does to one creature `t`: an attack roll or a saving throw, damage, poison, a condition.
+static func _trap_hits(eng: CombatEngine, o: Dictionary, t: Dictionary) -> void:
+	var dmg := str(o.get("dmg", ""))
+	var dtype := str(o.get("dtype", "bludgeoning"))
+	var hit := true
+	var mult := 1.0
+	if int(o.get("attack", 0)) > 0:
+		var rr: Dictionary = Dice.roll_d20(0)
+		var total := int(rr.roll) + int(o.attack)
+		var ac: int = eng.eff_ac(t)
+		hit = int(rr.roll) == 20 or (int(rr.roll) != 1 and total >= ac)
+		eng.dice_event(str(t.id), name_of(o), EngineBase.d20_faces(rr), int(o.attack), total, "HIT" if hit else "MISS", str(t.id))
+		eng.log_line("  The %s %s %s (%d vs AC %d)." % [name_of(o).to_lower(), "hits" if hit else "misses", eng.nm(t), total, ac])
+	elif str(o.get("save", "")) != "":
+		var ok: bool = eng.saving_throw(t, str(o.save), int(o.get("dc", 10)), {}, {"dmg_type": dtype, "cond": str(o.get("cond", ""))})
+		hit = not ok
+		if ok:
+			mult = 0.5 if o.get("half", false) else 0.0
+	if dmg != "" and mult > 0.0:
+		var amount := int(floor(Dice.roll(dmg).total * mult))
+		if amount > 0:
+			eng.apply_damage(t, [{"amount": amount, "type": dtype}], {}, {"trap": true})
+	if not hit:
+		return
+	var po = o.get("poison", {})
+	if po is Dictionary and not po.is_empty() and eng.alive(t):
+		var pok: bool = eng.saving_throw(t, str(po.get("save", "con")), int(po.get("dc", 10)), {}, {"dmg_type": str(po.get("dtype", "poison"))})
+		var pa := int(Dice.roll(str(po.get("dmg", "1d10"))).total)
+		if pok:
+			pa = pa / 2
+		if pa > 0:
+			eng.apply_damage(t, [{"amount": pa, "type": str(po.get("dtype", "poison"))}], {}, {"trap": true})
+	match str(o.get("cond", "")):
+		"restrained":
+			if not str(t.get("size", "medium")) in ["huge", "gargantuan"]:
+				eng.add_effect(t, {"name": "Netted", "cond": "restrained", "net": true, "src": t.id, "rounds": 9999, "tick_cid": "none",
+					"escape_dc": 10, "escape_with": ["str"]})
+				eng.log_line("  %s is caught in the net (DC 10 Strength check to break free)." % eng.nm(t))
+		"poisoned":
+			eng.add_effect(t, {"name": "Poisoned", "cond": "poisoned", "src": t.id, "rounds": 600, "tick_cid": t.id})
+		"prone":
+			if not eng.has_cond(t, "prone"):
+				eng.add_effect(t, {"name": "Prone", "cond": "prone", "src": t.id, "rounds": 99, "tick_cid": t.id})
+
+## Disarm a found trap with thieves' tools (DMG p.120): a Dexterity check against o.disarm. Failing by 5 or more
+## sets it off.
+static func _disarm(eng: CombatEngine, c: Dictionary, o: Dictionary) -> void:
+	var dc := int(o.get("disarm", 15))
+	var b := Crafting.check_bonus(c, "thieves_tools", "dex") if c.get("kind", "") == "pc" and c.has("tools") else int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0)
+	var adv := -1 if eng.has_cond(c, "poisoned") or eng.has_cond(c, "frightened") or eng.exhaustion(c) >= 1 else 0
+	var rr: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
+	var total := int(rr.roll) + b
+	eng.dice_event(c.id, "Disarm trap", EngineBase.d20_faces(rr), b, total, "SUCCESS" if total >= dc else "FAIL")
+	if total >= dc:
+		o.armed = false
+		eng.log_line("%s disarms the %s (thieves' tools %d vs DC %d)." % [eng.nm(c), name_of(o).to_lower(), total, dc])
+		eng.sfx("unlock", c.id)
+	elif total <= dc - 5:
+		eng.log_line("%s fumbles with the %s (thieves' tools %d vs DC %d) and sets it off!" % [eng.nm(c), name_of(o).to_lower(), total, dc])
+		spring(eng, o, c)
+	else:
+		eng.log_line("%s fails to disarm the %s (thieves' tools %d vs DC %d)." % [eng.nm(c), name_of(o).to_lower(), total, dc])
 
 # ================================================================ strength and carrying
 
@@ -343,7 +721,19 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		out.append(a)
 	if objs.any(func(o): return is_container(o)):
 		out.append(eng._act("obj_open", "Open / Loot", "object", interact_cost, "object", 5, "Open a chest (or a broken crate) within 5 ft and take what's inside%s." % use_note, {"cat": "basic"}))
-	if objs.any(func(o): return o.get("locked", false) and not o.get("opened", false)):
+	if objs.any(func(o): return is_door(o) and not hidden(o)):
+		out.append(eng._act("obj_door", "Open / Close Door", "object", interact_cost, "object", 5, "Open or close a door within 5 ft%s. A closed door blocks sight and movement; a locked one has to be picked, forced or broken first." % use_note, {"cat": "basic"}))
+	if objs.any(func(o): return is_trap(o) and o.get("found", false) and o.get("armed", true)):
+		var da := eng._act("obj_disarm", "Disarm Trap", "object", "action", "object", 5, "Dexterity check with thieves' tools against the trap's DC. Fail by 5 or more and it goes off.", {"cat": "basic"})
+		if not _carries_thieves_tools(c):
+			da.enabled = false
+			da.reason = "No thieves' tools in your pack"
+		out.append(da)
+	# The Search action: look for traps and secret doors nearby (PHB p.192).
+	if str(c.get("team", "")) == "party" and c.get("kind", "") in ["pc", "summon"]:
+		out.append(eng._act("search", "Search", "object", "action" if eng.s.in_combat else "free", "self", 0,
+			"Look for hidden traps and secret doors within %d ft that you can see: a Wisdom (Perception) check (Intelligence (Investigation) for magic runes) against each one's DC. Takes an action in a fight." % SEARCH_FT, {"cat": "basic"}))
+	if objs.any(func(o): return o.get("locked", false) and not o.get("opened", false) and not hidden(o) and not (is_door(o) and o.get("open", false))):
 		var prof := _has_thieves_tools(c)
 		var pa := eng._act("obj_picklock", "Pick Lock", "object", "action", "object", 5, "Dexterity check with thieves' tools against the lock's DC%s." % (" (proficient: + proficiency bonus)" if prof else " (not proficient: Dexterity only)"), {"cat": "basic"})
 		# PHB p.154: picking a lock takes thieves' tools.
@@ -424,7 +814,11 @@ static func valid_targets(eng: CombatEngine, c: Dictionary, a: Dictionary) -> Ar
 	return list(eng.s).filter(func(o): return _fits_action(aid, o) and _in_reach(eng, c, o, int(a.get("range", 5))))
 
 static func _fits_action(aid: String, o: Dictionary) -> bool:
+	if hidden(o):
+		return false
 	match aid:
+		"obj_door": return is_door(o)
+		"obj_disarm": return is_trap(o) and o.get("armed", true)
 		"obj_smash", "obj_shoot": return destructible(o)
 		"obj_lift": return liftable(o)
 		"obj_open": return is_container(o)
@@ -469,6 +863,11 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		eng.log_line("%s stows the %s." % [eng.nm(c), name_of(h).to_lower()])
 		eng.sfx("pickup", c.id)
 		return true
+	if aid == "search":
+		if eng.s.in_combat:
+			eng.pay(c, "action")
+		search(eng, c)
+		return true
 	var o := target_at(eng, c, a, cellp)
 	if o.is_empty():
 		eng.log_line("[color=#888]There's nothing there to %s.[/color]" % str(a.name).to_lower())
@@ -477,6 +876,27 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		eng.log_line("[color=#888]The %s is out of reach (%d ft).[/color]" % [name_of(o).to_lower(), int(a.range)])
 		return false
 	match aid:
+		"obj_door":
+			var opening: bool = not o.get("open", false)
+			if opening and o.get("locked", false):
+				eng.log_line("[color=#888]The %s is locked (DC %d). Pick the lock, force it, or break it down.[/color]" % [name_of(o).to_lower(), int(o.get("dc", 15))])
+				eng.float_text(c.id, "Locked", "#e8b84a")
+				return false
+			if not opening:
+				var why := close_blocked(eng, o)
+				if why != "":
+					eng.log_line("[color=#888]Can't close the %s: %s.[/color]" % [name_of(o).to_lower(), why])
+					return false
+			_pay_interaction(eng, c, a)
+			set_door(eng, o, opening)
+			eng.log_line("%s %s the %s." % [eng.nm(c), "opens" if opening else "closes", name_of(o).to_lower()])
+			eng.sfx("door", c.id)
+		"obj_disarm":
+			if not _carries_thieves_tools(c):
+				eng.log_line("[color=#888]%s has no thieves' tools.[/color]" % c.name)
+				return false
+			eng.pay(c, "action")
+			_disarm(eng, c, o)
 		"obj_search":
 			var body: Dictionary = eng.C(str(o.cid))
 			if body.is_empty():
@@ -487,6 +907,11 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			if Inventory.carries_treasure(body, str(eng.s.get("treasure", "mindless"))):
 				purse = Inventory.roll_individual(float(body.get("cr", 0)))
 			var got := Inventory.receive_loot(eng, c, purse) if not purse.is_empty() else ""
+			# A wizard-type caster's spellbook, only when the DM ticks "Spellcasters carry spellbooks" (not a 5e rule).
+			var book: Array = Inventory.monster_book(body) if eng.s.get("loot_spellbooks", false) else []
+			if not book.is_empty():
+				Inventory.add(c, "spellbook", 1, {"book": book, "owner": str(body.name)})
+				got = (got + ", " if got != "" else "") + "a spellbook (%d spells)" % book.size()
 			eng.log_line("%s searches the body of %s%s" % [eng.nm(c), str(body.name), (": " + got + ".") if got != "" else " and finds nothing of value."])
 			eng.sfx("pickup", c.id)
 		"obj_smash", "obj_shoot":
@@ -546,7 +971,12 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				o.locked = false
 				eng.log_line("%s %s the %s (%s vs DC %d)." % [eng.nm(c), "forces open" if aid == "obj_force" else "picks the lock of", name_of(o).to_lower(), what, dc])
 				eng.sfx("unlock", c.id)
-				_open(eng, c, o)
+				if is_door(o):
+					# A picked lock leaves the door shut but unlocked; forcing it bursts it open.
+					if aid == "obj_force":
+						set_door(eng, o, true)
+				else:
+					_open(eng, c, o)
 			else:
 				eng.log_line("%s fails to %s the %s (%s vs DC %d)." % [eng.nm(c), "force open" if aid == "obj_force" else "pick the lock of", name_of(o).to_lower(), what, dc])
 	return true
@@ -733,7 +1163,7 @@ static func destroy(eng: CombatEngine, o: Dictionary) -> void:
 		var props: Array = eng.s.get("props", [])
 		props.append({"k": "rubble", "x": o.pos.x, "y": o.pos.y})
 		eng.s.props = props
-	eng.log_line("  [color=#ffb347]The %s breaks%s![/color]" % [nm.to_lower(), " apart, leaving rubble" if cell_of(o) == WALL else ""])
+	eng.log_line("  [color=#ffb347]The %s breaks%s![/color]" % [nm.to_lower(), " apart, leaving rubble" if cell_of(o) == WALL and broken == DIFFICULT else ""])
 	eng.fx("burst", o.pos, o.pos, "#c8a070", [o.pos], "smash")
 	var spill: bool = has_loot(loot)
 	if spill:
@@ -832,10 +1262,36 @@ const DRAWN := {"chest": "chest", "stash": "chest", "crate": "crate", "barrel": 
 	"table_leg": "table_leg", "branch": "branch", "pitchfork": "pitchfork", "torch": "torch", "item": "weapon_item", "pile": "loot_pile",
 	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall"}
 
-## Objects (state form with "pos", or map-file form with "x" / "y") as MapDecor props to draw.
-static func as_props(objs: Array) -> Array:
+## Objects (state form with "pos", or map-file form with "x" / "y") as MapDecor props to draw. dm: also draw what
+## the players can't see yet (traps and secret doors nobody has found), marked as such. `s`: the map, so a door
+## can be drawn along its wall.
+static func as_props(objs: Array, dm := false, s: Dictionary = {}) -> Array:
 	var out: Array = []
 	for o in objs:
+		if is_door(o) or is_trap(o):
+			var dp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+			if hidden(o) and not dm:
+				continue
+			var pr := {"x": dp.x, "y": dp.y}
+			if is_trap(o):
+				if int(o.get("fall", 0)) > 0 and not o.get("armed", true):
+					continue   # an open pit: the terrain shows it
+				pr.k = "trap" if o.get("armed", true) else "trap_off"
+				pr.hidden = hidden(o)
+			else:
+				pr.k = "door_open" if o.get("open", false) else ("secret_door" if hidden(o) else "door_obj")
+				pr.vert = _door_vertical(s, dp)
+				pr.locked = o.get("locked", false)
+				pr.iron = str(o.get("k", "")) == "iron_door"
+			out.append(pr)
+			continue
+		if is_lamp(o):
+			# One that is part of the background picture: only the DM sees a marker for it.
+			if o.get("on_picture", false) and not dm:
+				continue
+			var lp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+			out.append({"k": "lamp" if lamp_lit(o) else "lamp_out", "x": lp.x, "y": lp.y, "hidden": o.get("on_picture", false)})
+			continue
 		var k := str(DRAWN.get(str(o.get("k", "")), ""))
 		if k == "":
 			continue
@@ -845,6 +1301,18 @@ static func as_props(objs: Array) -> Array:
 		out.append({"k": k, "x": p.x, "y": p.y})
 	return out
 
+## Whether a door at p runs up and down (walls above and below it) rather than across (walls left and right).
+static func _door_vertical(s: Dictionary, p: Vector2i) -> bool:
+	if s.is_empty() or not s.has("cells"):
+		return false
+	var w := int(s.w)
+	var h := int(s.h)
+	var wall := func(q: Vector2i) -> bool:
+		return q.x < 0 or q.y < 0 or q.x >= w or q.y >= h or int(s.cells[q.y * w + q.x]) == WALL
+	var across: int = int(wall.call(p + Vector2i(-1, 0))) + int(wall.call(p + Vector2i(1, 0)))
+	var updown: int = int(wall.call(p + Vector2i(0, -1))) + int(wall.call(p + Vector2i(0, 1)))
+	return updown > across
+
 ## A short description of an object for a hover tip (BBCode). dm: also show what's inside.
 static func tip(o: Dictionary, dm := false) -> String:
 	var k := kind(o)
@@ -853,6 +1321,25 @@ static func tip(o: Dictionary, dm := false) -> String:
 		var frac := float(o.hp) / maxf(1.0, float(o.max_hp))
 		var col := "#5cc892" if frac > 0.5 else ("#e8b84a" if frac > 0.25 else "#ff7a6a")
 		txt += "\nAC %d  ·  [color=%s]HP %d / %d[/color]" % [ac_of(o), col, int(o.hp), int(o.max_hp)]
+	if is_door(o):
+		txt += "\n%s" % ("Open" if o.get("open", false) else "Closed")
+		if dm and is_secret(o):
+			txt += "\n[color=#c8a0ff]Secret: %s (spotted on DC %d)[/color]" % ["found" if o.get("found", false) else "not found yet", int(o.get("spot", 15))]
+	if is_lamp(o):
+		txt += "\n" + ("Bright light %d ft, dim light %d ft more" % [int(o.get("bright", 0)), int(o.get("dim", 0))] if lamp_lit(o) else "Not lit")
+		if dm and o.get("on_picture", false):
+			txt += "\n[color=#888]Part of the background picture: players see only its light[/color]"
+	if is_trap(o):
+		txt += "\n[color=#ff9c8f]%s[/color]" % trap_text(o)
+		if not o.get("armed", true):
+			txt += "\n[color=#a59cb5]Sprung or disarmed: harmless now.[/color]"
+		elif int(o.get("disarm", 0)) > 0:
+			txt += "\nDisarm: thieves' tools, DC %d" % int(o.disarm)
+		else:
+			txt += "\nThieves' tools can't disarm it."
+		if dm:
+			txt += "\n[color=#c8a0ff]%s · spotted on DC %d (%s)%s[/color]" % ["Found" if o.get("found", false) else "Hidden", int(o.get("spot", 15)),
+				str(o.get("spot_skill", "perception")).capitalize(), " · catches monsters too" if o.get("any", false) else ""]
 	if o.get("locked", false) and not o.get("opened", false):
 		txt += "\n[color=#e8b84a]Locked (DC %d)[/color]" % int(o.get("dc", 15))
 	if is_storage(o):
@@ -926,6 +1413,20 @@ static func load_into(eng: CombatEngine, arr) -> void:
 			o.item = str(q.item)
 		if q.has("cell") and int(q.cell) in [-1, FLOOR, WALL, DIFFICULT]:
 			o.cell = int(q.cell)
+		if is_door(o):
+			if q.get("open", false):
+				o.open = true
+				o.cell = FLOOR
+			if q.get("found", false):
+				o.found = true
+			if q.has("spot"):
+				o.spot = clampi(int(q.spot), 1, 30)
+		if is_lamp(o):
+			clean_lamp_into(o, q)
+		if is_trap(o):
+			clean_trap_into(o, q)
+			if int(o.get("fall", 0)) > 0 and not o.armed and q.get("cell", -1) == EngineBase.PIT:
+				o.cell = EngineBase.PIT
 		var c := cell_of(o)
 		list(eng.s).append(o)
 		o.id = eng.new_id("o")
@@ -933,6 +1434,47 @@ static func load_into(eng: CombatEngine, arr) -> void:
 			eng.set_cell(p, c)
 		if list(eng.s).size() >= 2000:
 			break
+
+## A trap's settings from a map file or a DM's edit (`q`), checked, onto trap object `o`: a known preset, numbers
+## within TRAP_FIELDS, a dice expression for damage, known damage types, saves and conditions.
+static func clean_trap_into(o: Dictionary, q: Dictionary) -> void:
+	var tid := str(q.get("trap", o.get("trap", "pit")))
+	if not TRAPS.has(tid):
+		tid = "pit"
+	o.trap = tid
+	# Anything the file doesn't say comes from the preset.
+	for k in TRAPS[tid]:
+		if k != "desc" and not o.has(k) and not q.has(k):
+			o[k] = TRAPS[tid][k].duplicate(true) if TRAPS[tid][k] is Dictionary else TRAPS[tid][k]
+	for k in ["armed", "found", "half", "rubble", "any"]:
+		if q.has(k):
+			o[k] = bool(q[k])
+	if not o.has("armed"):
+		o.armed = true
+	if not o.has("found"):
+		o.found = false
+	for k in TRAP_FIELDS:
+		if q.has(k):
+			o[k] = clampi(int(q[k]), int(TRAP_FIELDS[k][0]), int(TRAP_FIELDS[k][1]))
+	var nm := str(q.get("name", "")).strip_edges().left(40)
+	if nm != "":
+		o.name = nm
+	if q.has("dmg"):
+		var d := str(q.dmg).replace(" ", "").to_lower()
+		if d == "" or RegEx.create_from_string("^\\d{1,2}d\\d{1,3}([+-]\\d{1,3})?$").search(d) != null:
+			o.dmg = d
+	if q.has("dtype") and str(q.dtype) in Data.DAMAGE_TYPES:
+		o.dtype = str(q.dtype)
+	if q.has("save") and str(q.save) in ["", "str", "dex", "con", "int", "wis", "cha"]:
+		o.save = str(q.save)
+	if q.has("cond") and str(q.cond) in ["", "restrained", "poisoned", "prone"]:
+		o.cond = str(q.cond)
+	if q.has("spot_skill") and str(q.spot_skill) in ["perception", "investigation"]:
+		o.spot_skill = str(q.spot_skill)
+	if q.get("poison", null) is Dictionary:
+		var p: Dictionary = q.poison
+		o.poison = {"save": str(p.get("save", "con")) if str(p.get("save", "con")) in ["str", "dex", "con", "int", "wis", "cha"] else "con",
+			"dc": clampi(int(p.get("dc", 15)), 1, 30), "dmg": str(p.get("dmg", "2d10")).left(12), "dtype": "poison"}
 
 ## What a storage chest holds, from a map file, checked: known items only, sane quantities, fresh uids.
 static func clean_store(st: Dictionary) -> Dictionary:
@@ -996,6 +1538,21 @@ static func _clean_loot(l: Dictionary) -> Dictionary:
 ## `loot`: how much treasure (a LOOT key). Chests come from it alone, so a map can hold treasure without clutter
 ## (Objects at 0) or clutter without treasure (loot "none").
 ## Returns objects in map-file form ({"k", "x", "y", ...}).
+## The doorways the structure builder drew as pictures become real doors, closed (the user's choice, 2026-11):
+## a door object per "door" prop, which is taken off the prop list. Map-file form ({k, x, y, under}).
+static func doors_from_props(g) -> Array:
+	var out: Array = []
+	var keep: Array = []
+	for p in g.props:
+		if str(p.get("k", "")) == "door" and int(p.get("w", 1)) == 1 and int(p.get("h", 1)) == 1:
+			var pos := Vector2i(int(p.x), int(p.y))
+			if g._in(pos) and g._at(pos) != WALL:
+				out.append({"k": "door", "x": pos.x, "y": pos.y, "under": FLOOR})
+				continue
+		keep.append(p)
+	g.props = keep
+	return out
+
 static func scatter(g, density: float, level: int, layout: String, loot := "normal") -> Array:
 	var out: Array = []
 	var lv := loot_level(loot)

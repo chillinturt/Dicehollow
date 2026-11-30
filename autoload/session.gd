@@ -9,10 +9,22 @@ signal chat_received(text: String)
 signal status(text: String)
 signal portrait_arrived(key: String)
 signal bg_arrived(key: String)
+## A map picture is downloading (0..1); 1.0 when it's complete.
+signal bg_progress(key: String, frac: float)
 signal session_ended(reason: String)
 signal sheets_changed
 signal scenes_changed                                       # server: the scene book changed
 signal scene_view_arrived(view: Dictionary, shown: bool)    # a picture of a scene to look at (see scene_view)
+signal campaign_saved(ok: bool)                             # server: the game was written to disk (or couldn't be)
+signal roster_changed                                       # server: a character came in from, or left for, the away list
+signal joined                                               # player: the DM's game took us in (see "joining")
+signal join_failed(reason: String)                          # player: the join didn't work, and why
+signal net_info_changed                                     # host: how players can reach this game changed (UPnP)
+signal handouts_changed                                     # this screen's handouts changed (my_handouts)
+signal handout_shown(h: Dictionary)                         # a handout to pop up now
+signal notes_changed                                        # server: handouts, the journal or scene notes changed
+signal pinged(cell: Vector2i, who: String, color: String)   # someone pinged a square on the map
+signal ruler_shared(peer: int, from: Vector2i, to: Vector2i, who: String, color: String)   # someone else is measuring (from = (-1, -1): done)
 
 const DEFAULT_PORT := 7777
 const AI_DELAY := 0.7
@@ -33,10 +45,31 @@ var _fix_snap: Dictionary = {}     # the state before the request being resolved
 var _fix_rng: Dictionary = {}      # and the dice that go with it
 var _fix_gseed := 0
 var _fix_answers: Array = []
+var _fix_mutes: Dictionary = {}    # "stop asking" answers of this request (see EngineBase.fix_mutes)
 var _fix_redo: Callable
 var _fix_replaying := false
 var _pending_character: Dictionary = {}
+var _pending_extra: Dictionary = {}    # a second character to bring, if the DM allows it
 var last_end_reason := ""  # why the last game ended (shown on the main menu)
+## How the last game ended for this player: "drop" (the connection went: the main menu offers Rejoin),
+## "kicked" (the DM removed us, or turned us away) or "" (we left ourselves).
+var last_end_kind := ""
+## Joining (see "joining"): the last join's details {ip, port, name, password, char, extra}, kept for Rejoin.
+var last_join: Dictionary = {}
+var joining := false
+var _kick_reason := ""
+var _join_deadline: Timer
+const JOIN_TIMEOUT := 15.0
+## Tests set this false so a join doesn't overwrite the player's remembered address and name.
+var remember_join := true
+## Tests set this true to enable the "zz_fault" request (a deliberate script error; see _roll_back).
+var debug_faults := false
+## Host: the game's password ("" = none; saved with the game, never sent to players) and who the DM has
+## barred until the game closes, by player name and by character id.
+var game_password := ""
+var barred := {"names": {}, "ids": {}}
+## Host: how players reach this game (see "opening the port"): {port, upnp, why, public, local}.
+var net_info: Dictionary = {}
 ## Character sheets of the PCs in the game (cid -> character dictionary without its history), kept in
 ## sync on every peer so party members can read each other's sheets and level plans.
 var sheets := {}
@@ -46,6 +79,18 @@ var scene_order: Array = []
 var active_scene := ""
 var campaign_name := ""   # the game the book is saved under ("" = not saved)
 var _scene_seq := 0
+## The campaign roster (server only; see "campaign roster" below): every player character that has been in
+## this game, by character id -> {"id", "sheet", "c", "player", "scene", "companions", "rest_due"}.
+var roster := {}
+## Set before open_campaign (the host screen's tick box): each character gets a long rest as it comes back.
+var start_rested := false
+## Autosave (see "saving the game"): every AUTOSAVE_SECONDS while something has changed, and after each fight.
+const AUTOSAVE_SECONDS := 60.0
+var autosave_on := true
+var last_save := {"t": 0, "ok": true, "error": ""}   # when the game was last written, and why not if it failed
+var _save_dirty := false
+var _save_timer: Timer
+var _was_fighting := false
 ## Backstage editing (server only; see "backstage" below): the scene the DM is working on away from the party.
 var edit_scene := ""
 var _edit: Dictionary = {}     # {"state", "engine", "ai"} of that scene
@@ -60,26 +105,85 @@ var vengine: CombatEngine:
 	get:
 		return _edit.engine if not _edit.is_empty() else engine
 
+## Notices script errors while a request (or a join) is being handled, so it can be rolled back (_guarded,
+## _roll_back) instead of leaving the game half changed. GDScript has no try/catch: an error ends the function
+## it happens in and the caller carries on, so this is how the host finds out.
+class ErrorWatch extends Logger:
+	var hits := 0
+	var armed := 0
+	var last := ""
+
+	func begin() -> void:
+		hits = 0
+		last = ""
+		armed += 1
+
+	func end() -> int:
+		armed = maxi(0, armed - 1)
+		return hits
+
+	func _log_error(_function: String, file: String, line: int, code: String, rationale: String, _editor_notify: bool, error_type: int, _script_backtraces: Array[ScriptBacktrace]) -> void:
+		if armed > 0 and error_type == ERROR_TYPE_SCRIPT and OS.get_thread_caller_id() == OS.get_main_thread_id():
+			hits += 1
+			if last == "":
+				last = "%s at %s:%d" % [rationale if rationale != "" else code, file.get_file(), line]
+
+	func _log_message(_message: String, _error: bool) -> void:
+		pass
+
+var _errors: ErrorWatch
+
 func _ready() -> void:
 	multiplayer.peer_connected.connect(_on_peer_connected)
 	multiplayer.peer_disconnected.connect(_on_peer_disconnected)
 	multiplayer.connected_to_server.connect(_on_connected)
 	multiplayer.connection_failed.connect(_on_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
+	multiplayer.peer_authenticating.connect(_on_peer_authenticating)
+	multiplayer.peer_authentication_failed.connect(_on_peer_auth_failed)
 	_set_state(EngineBase.new_state(24, 16))
+	_save_timer = Timer.new()
+	_save_timer.wait_time = AUTOSAVE_SECONDS
+	_save_timer.timeout.connect(_autosave)
+	add_child(_save_timer)
+	_save_timer.start()
+	_join_deadline = Timer.new()
+	_join_deadline.one_shot = true
+	_join_deadline.timeout.connect(_on_join_timeout)
+	add_child(_join_deadline)
+	_errors = ErrorWatch.new()
+	OS.add_logger(_errors)
+	# A test scene never touches the player's remembered join details or premade ids.
+	if Array(OS.get_cmdline_args()).any(func(a): return str(a).begins_with("res://tests/")):
+		remember_join = false
 
 func _on_connection_failed() -> void:
+	if joining:
+		_fail_join("Couldn't reach %s. Check the address and port, that the DM is hosting right now, and that the DM's router lets players in (see \"Players outside your home\" on the DM's Party tab)." % _join_where())
+		return
 	status.emit("Connection failed.")
 	_reset()
 
 func _on_server_disconnected() -> void:
-	session_ended.emit("The DM closed the game.")
+	if joining:
+		_fail_join(_kick_reason if _kick_reason != "" else "The DM's game closed the connection before you got in.")
+		return
+	if _kick_reason != "":
+		last_end_kind = "kicked"
+		session_ended.emit(_kick_reason)
+	else:
+		last_end_kind = "drop"
+		session_ended.emit("Lost the connection to the DM's game (the DM left, or the network dropped).")
 	_reset()
 
 func _set_state(st: Dictionary) -> void:
 	state = st
 	engine = CombatEngine.new(state)
 	ai = CombatAI.new(engine)
+	# A new game or map: the undo steps belonged to the old one.
+	if is_server():
+		_undo = []
+		_undo_open = {}
 
 func my_peer() -> int:
 	return multiplayer.get_unique_id()
@@ -92,30 +196,41 @@ func is_dm() -> bool:
 
 # ================================================================ lifecycle
 
-func host(dm_name: String, gname: String, port := DEFAULT_PORT, map_w := 24, map_h := 16) -> Error:
+## Host a game. `password` ("" = none) is asked of everyone who joins; `upnp` asks the router to open the port.
+func host(dm_name: String, gname: String, port := DEFAULT_PORT, map_w := 24, map_h := 16, password := "", upnp := false) -> Error:
 	var peer = ENetMultiplayerPeer.new()
-	var err = peer.create_server(port, 12)
+	var err = peer.create_server(port, MAX_PLAYERS)
 	if err != OK:
-		status.emit("Could not host on port %d (error %d)." % [port, err])
+		status.emit("Could not host on port %d (error %d). Another program (or another Dicehollow) may be using it: try another port." % [port, err])
 		return err
 	multiplayer.multiplayer_peer = peer
+	# Players say who they are, which version they run and the password before they see anything of the game.
+	multiplayer.auth_callback = _auth_server
+	multiplayer.auth_timeout = AUTH_SECONDS
 	role = "dm"
 	my_name = dm_name
 	game_name = gname
+	game_password = password.strip_edges()
+	barred = {"names": {}, "ids": {}}
 	players = {1: {"name": dm_name + " (DM)", "cids": []}}
 	_clear_scenes()
 	_set_state(EngineBase.new_state(map_w, map_h))
 	state.name = gname
 	state.advancement = "milestone"
 	_default_spawns()
-	status.emit("Hosting \"%s\" on port %d. Players can join with your IP address." % [gname, port])
+	net_info = {"port": port, "upnp": "off", "why": "", "public": "", "local": local_addresses()}
+	status.emit("Hosting \"%s\" on port %d.%s" % [gname, port, " Players need the password." if game_password != "" else ""])
+	if upnp:
+		open_port(port)
 	return OK
 
 func start_offline(dm_name: String, map_w := 24, map_h := 16) -> void:
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	multiplayer.auth_callback = Callable()
 	role = "dm"
 	my_name = dm_name
 	game_name = "Solo Session"
+	game_password = ""
 	players = {1: {"name": dm_name + " (DM)", "cids": []}}
 	_clear_scenes()
 	_set_state(EngineBase.new_state(map_w, map_h))
@@ -123,42 +238,102 @@ func start_offline(dm_name: String, map_w := 24, map_h := 16) -> void:
 	state.advancement = "milestone"
 	_default_spawns()
 
-func join(ip: String, port: int, player_name: String, character: Dictionary) -> Error:
+## Join a DM's game. Nothing changes on screen until it works: `joined` when the DM's game has taken the
+## character in, or `join_failed` with the reason (no answer, wrong password, another version, barred...).
+## `extra` is a second character, brought along only if the DM allows it.
+func join(ip: String, port: int, player_name: String, character: Dictionary, password := "", extra := {}) -> Error:
+	if joining:
+		cancel_join()
+	ip = ip.strip_edges()
 	var peer = ENetMultiplayerPeer.new()
 	var err = peer.create_client(ip, port)
 	if err != OK:
-		status.emit("Could not connect (error %d)." % err)
+		var why := "Couldn't start connecting to %s:%d (error %d). Check the address." % [ip, port, err]
+		status.emit(why)
+		join_failed.emit(why)
 		return err
 	multiplayer.multiplayer_peer = peer
+	multiplayer.auth_callback = _auth_client
+	multiplayer.auth_timeout = AUTH_SECONDS
 	role = "player"
-	my_name = player_name
-	if str(character.get("id", "")) == "":
-		# A premade has no id yet: give it one so its progress can be saved on this machine later.
-		character = character.duplicate(true)
-		character.id = CharacterStore.new_id()
-	_pending_character = Progression.strip_history(character)
+	my_name = clean_player_name(player_name)
+	_kick_reason = ""
+	last_end_kind = ""
+	_pending_character = _with_id(character)
+	_pending_extra = _with_id(extra) if not extra.is_empty() else {}
+	last_join = {"ip": ip, "port": port, "name": player_name, "password": password,
+		"char": str(_pending_character.get("id", "")), "char_name": str(character.get("name", "")),
+		"extra": str(_pending_extra.get("id", "")), "extra_name": str(extra.get("name", ""))}
+	joining = true
+	_join_deadline.start(JOIN_TIMEOUT)
 	status.emit("Connecting to %s:%d…" % [ip, port])
 	return OK
 
-func leave() -> void:
-	if is_dm() and is_server():
-		_save_campaign()
+## A character to send: a premade (no id) gets the id this machine always uses for it, so the DM's game
+## knows it again after a dropped connection or next session.
+func _with_id(character: Dictionary) -> Dictionary:
+	var ch := character.duplicate(true)
+	if str(ch.get("id", "")) == "":
+		ch.id = premade_id(str(ch.get("name", "")))
+	return Progression.strip_history(ch)
+
+## Stop a join that hasn't worked yet (the menu's Cancel).
+func cancel_join() -> void:
+	if not joining:
+		return
+	joining = false
+	_join_deadline.stop()
 	if multiplayer.multiplayer_peer:
 		multiplayer.multiplayer_peer.close()
 	_reset()
 
+func _on_join_timeout() -> void:
+	if joining:
+		_fail_join("No answer from %s after %d seconds. Check the address and port, that the DM is hosting right now, and that the DM's router lets players in." % [_join_where(), int(JOIN_TIMEOUT)])
+
+func _join_where() -> String:
+	return "%s:%d" % [str(last_join.get("ip", "?")), int(last_join.get("port", DEFAULT_PORT))]
+
+## The join didn't work: back to no game, and the menu says why.
+func _fail_join(why: String) -> void:
+	joining = false
+	_join_deadline.stop()
+	if multiplayer.multiplayer_peer:
+		multiplayer.multiplayer_peer.close()
+	_reset()
+	status.emit(why)
+	join_failed.emit(why)
+
+func leave() -> void:
+	if is_dm() and is_server():
+		_save_campaign()
+	joining = false
+	if multiplayer.multiplayer_peer:
+		multiplayer.multiplayer_peer.close()
+	last_end_kind = ""
+	_reset()
+
 func _reset() -> void:
+	if role == "dm":
+		close_port()
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
+	multiplayer.auth_callback = Callable()
 	role = ""
 	players = {}
 	sheets = {}
+	game_password = ""
+	barred = {"names": {}, "ids": {}}
+	# A picture half downloaded (or half sent) when the game ends starts again next time.
+	_bg_in = {}
+	_bg_out = []
 	_clear_scenes()
 	_set_state(EngineBase.new_state(24, 16))
 
-## The DM closing the window keeps the scene book.
+## The DM closing the window keeps the scene book (and gives the router its port back).
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and role == "dm" and is_server():
 		_save_campaign()
+		close_port()
 
 func _default_spawns() -> void:
 	var sp: Array = []
@@ -168,24 +343,27 @@ func _default_spawns() -> void:
 
 func _on_connected() -> void:
 	status.emit("Connected! Sending your character…")
-	var ch = _pending_character
-	var key: String = ch.get("portrait", "")
-	_rpc_register.rpc_id(1, my_name, ch, CharacterStore.get_portrait_bytes(key), VERSION)
+	var ch := _pending_character
+	var ex := _pending_extra
+	_rpc_register.rpc_id(1, my_name, ch, CharacterStore.get_portrait_bytes(str(ch.get("portrait", ""))), VERSION,
+		ex, CharacterStore.get_portrait_bytes(str(ex.get("portrait", ""))) if not ex.is_empty() else PackedByteArray())
 
 func _on_peer_connected(id: int) -> void:
 	if is_server():
-		# Send existing portraits & state to the newcomer.
+		# Send existing portraits & state to the newcomer (who has already passed the door: see "joining").
 		for k in CharacterStore.portrait_bytes:
 			_rpc_portrait.rpc_id(id, k, CharacterStore.portrait_bytes[k])
 		if state.get("bg", "") != "":
-			_rpc_bg.rpc_id(id, state.bg, CharacterStore.get_bg_bytes(state.bg))
-		_rpc_state.rpc_id(id, state, [])
+			_offer_bg(str(state.bg), id)
+		_rpc_state.rpc_id(id, _player_state(), [])
 		_rpc_sheets.rpc_id(id, sheets)
 		_rpc_players.rpc_id(id, players)
 
 func _on_peer_disconnected(id: int) -> void:
 	if not is_server():
 		return
+	if not players.has(id):
+		return   # turned away at the door, or gone before bringing a character: nothing to tidy up
 	var name: String = players.get(id, {}).get("name", "A player")
 	for c in engine.all_combatants():
 		if c.owner == id:
@@ -196,47 +374,332 @@ func _on_peer_disconnected(id: int) -> void:
 	_broadcast([])
 	_rpc_players.rpc(players)
 	players_changed.emit()
+	_save_campaign()   # a player gone is a good moment: what they did is safe whatever happens next
 
-# ================================================================ rpc plumbing
+# ================================================================ joining
+# A player's machine connects, then says who it is before it sees anything of the game (Godot's
+# authentication step): its version, the game's password and the player's name and character ids. The host
+# answers yes (auth_refusal is "") or no with the reason, which the player's menu shows. Only then is the
+# connection a real one: the newcomer gets the state, and registers its character (_register), once per
+# connection, with a second character only if the DM ticked "Players may bring a second character".
+
+const MAX_PLAYERS := 12
+const AUTH_SECONDS := 10.0
+const NAME_MAX := 24
+## The most a character sheet may weigh when it arrives (a real one is a few kilobytes).
+const SHEET_MAX_BYTES := 512 * 1024
+
+func _on_peer_authenticating(id: int) -> void:
+	if is_server() or id != 1:
+		return
+	multiplayer.send_auth(1, var_to_bytes({"v": VERSION, "pw": str(last_join.get("password", "")), "name": my_name,
+		"ids": [str(_pending_character.get("id", "")), str(_pending_extra.get("id", ""))]}))
+
+func _on_peer_auth_failed(id: int) -> void:
+	if not is_server() and id == 1 and joining:
+		_fail_join(_kick_reason if _kick_reason != "" else "The DM's game didn't let you in. Do you both run the same Dicehollow release (yours is %s)?" % VERSION)
+
+## Player: the host's answer at the door.
+func _auth_client(id: int, data: PackedByteArray) -> void:
+	var d = bytes_to_var(data) if data.size() <= 4096 else null
+	if not d is Dictionary:
+		_fail_join("The DM's game answered with something this version doesn't understand. Do you both run the same Dicehollow release (yours is %s)?" % VERSION)
+		return
+	if bool(d.get("ok", false)):
+		multiplayer.complete_auth(id)
+		status.emit("The DM's game let you in. Sending your character…")
+	else:
+		_kick_reason = str(d.get("why", "The DM's game turned you away."))
+		_fail_join(_kick_reason)
+
+## Host: someone at the door.
+func _auth_server(peer: int, data: PackedByteArray) -> void:
+	var d = bytes_to_var(data) if data.size() <= 4096 else null
+	var why := auth_refusal(d)
+	if why == "":
+		multiplayer.send_auth(peer, var_to_bytes({"ok": true}))
+		multiplayer.complete_auth(peer)
+		return
+	multiplayer.send_auth(peer, var_to_bytes({"ok": false, "why": why}))
+	var who := clean_player_name(str(d.get("name", ""))) if d is Dictionary else "Someone"
+	status.emit("%s couldn't join: %s" % [who, why])
+	_drop_pending(peer)
+
+func _drop_pending(peer: int) -> void:
+	await get_tree().create_timer(0.5).timeout
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer and multiplayer.has_method("disconnect_peer"):
+		multiplayer.disconnect_peer(peer)
+
+## Why someone at the door can't come in ("" = they can). `d` is what their machine sent (anything at all).
+func auth_refusal(d) -> String:
+	if not d is Dictionary or not d.has("v"):
+		return "Your Dicehollow is older than the DM's (%s). Download the same release as the DM." % VERSION
+	if str(d.v) != VERSION:
+		return "Version mismatch: the DM runs Dicehollow %s but you run %s. Download the same release as the DM." % [VERSION, str(d.v).left(20)]
+	var ids = d.get("ids", [])
+	if is_barred(str(d.get("name", "")), ids if ids is Array else []):
+		return "The DM has barred you from this game until it closes."
+	if game_password != "" and str(d.get("pw", "")) != game_password:
+		return "This game has a password: ask the DM for it." if str(d.get("pw", "")) == "" else "Wrong password. Check it with the DM."
+	return ""
+
+## A player's name as the game shows it: no BBCode, no line breaks, at most NAME_MAX letters.
+static func clean_player_name(s: String) -> String:
+	var out := s.replace("[", "(").replace("]", ")").replace("\n", " ").replace("\r", " ").replace("\t", " ").strip_edges().left(NAME_MAX).strip_edges()
+	return out if out != "" else "Player"
+
+## The same name as someone already here gets a number: "Sam (2)".
+func _unique_player_name(nm: String, peer: int) -> String:
+	var taken := {}
+	for pid in players:
+		if int(pid) != peer:
+			taken[str(players[pid].name).to_lower()] = true
+	if not taken.has(nm.to_lower()):
+		return nm
+	var n := 2
+	while taken.has(("%s (%d)" % [nm, n]).to_lower()):
+		n += 1
+	return "%s (%d)" % [nm, n]
+
+func is_barred(nm: String, ids: Array) -> bool:
+	if barred.names.has(clean_player_name(nm).to_lower()):
+		return true
+	for id in ids:
+		if str(id) != "" and barred.ids.has(str(id)):
+			return true
+	return false
+
+## Can the game take this character sheet? Checks the parts the game builds a character from, so a damaged or
+## hand-made file is turned away with a message instead of breaking the table.
+static func sheet_ok(ch) -> bool:
+	if not ch is Dictionary or ch.is_empty() or var_to_bytes(ch).size() > SHEET_MAX_BYTES:
+		return false
+	if not ch.get("name", null) is String or str(ch.name).strip_edges() == "" or str(ch.name).length() > 80:
+		return false
+	if not ch.get("id", "") is String or not ch.get("race", "") is String:
+		return false
+	var cls = ch.get("classes", null)
+	if not cls is Array or cls.is_empty():
+		return false
+	var total := 0
+	for k in cls:
+		if not k is Dictionary or not k.get("id", null) is String or Data.cls(str(k.id)).is_empty():
+			return false
+		var lv = k.get("level", null)
+		if not (lv is int or lv is float) or int(lv) < 1 or int(lv) > 20:
+			return false
+		total += int(lv)
+	if total > 20:
+		return false
+	for key in ["base_scores", "spells", "equipment", "choices", "coins"]:
+		if ch.has(key) and not ch[key] is Dictionary:
+			return false
+	for key in ["feats", "skills", "inventory", "asi", "spellbook", "expertise", "languages"]:
+		if ch.has(key) and not ch[key] is Array:
+			return false
+	return true
 
 @rpc("any_peer", "reliable")
-func _rpc_register(player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "") -> void:
-	if not is_server():
-		return
-	var peer = multiplayer.get_remote_sender_id()
+func _rpc_register(player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "", extra: Dictionary = {}, extra_portrait := PackedByteArray()) -> void:
+	if is_server():
+		_register(multiplayer.get_remote_sender_id(), player_name, ch, portrait, version, extra, extra_portrait)
+
+## Server: a player (past the door) brings their character in, and perhaps a second one. Returns "" when they
+## are in, otherwise what went wrong: "version", "already", "sheet" or "barred".
+func _register(peer: int, player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "", extra: Dictionary = {}, extra_portrait := PackedByteArray()) -> String:
 	if version != VERSION:
-		_rpc_kicked.rpc_id(peer, "Version mismatch: the DM runs Dicehollow %s but you run %s. Download the same release as the DM." % [VERSION, version if version != "" else "an older build"])
-		engine.log_line("[color=#ff9c8f]%s tried to join with Dicehollow %s (you run %s) and was turned away.[/color]" % [player_name, version if version != "" else "an older build", VERSION])
-		_broadcast([])
-		_disconnect_later(peer)
-		return
-	var key: String = ch.get("portrait", "")
-	if key != "" and not portrait.is_empty():
-		CharacterStore.register_portrait(key, portrait)
-		_rpc_portrait.rpc(key, portrait)
-	players[peer] = {"name": player_name, "cids": []}
-	if not ch.is_empty():
-		# Reconnecting after a dropped connection: take the old token back instead of adding a twin.
-		var back := _orphan_for(ch)
-		if not back.is_empty():
-			back.owner = peer
-			players[peer].cids.append(back.id)
-			engine.log_line("[color=#8fd0ff]%s rejoined and takes back %s.[/color]" % [player_name, back.name])
+		_refuse(peer, "Version mismatch: the DM runs Dicehollow %s but you run %s. Download the same release as the DM." % [VERSION, version if version != "" else "an older build"])
+		status.emit("%s tried to join with Dicehollow %s (you run %s) and was turned away." % [clean_player_name(player_name), version if version != "" else "an older build", VERSION])
+		return "version"
+	if players.has(peer):
+		# One registration per connection: a second character comes with the first, when the DM allows it.
+		_tell(peer, "You're already in the game. To bring a different character, leave and join again.")
+		return "already"
+	var nm := _unique_player_name(clean_player_name(player_name), peer)
+	if not sheet_ok(ch):
+		_refuse(peer, "The DM's game couldn't read your character sheet. Open it in Characters, save it, and try again.")
+		status.emit("%s's character sheet couldn't be read, so they were turned away." % nm)
+		return "sheet"
+	if is_barred(nm, [str(ch.get("id", "")), str(extra.get("id", ""))]):
+		_refuse(peer, "The DM has barred you from this game until it closes.")
+		return "barred"
+	ch = _clean_sheet(ch, portrait)
+	players[peer] = {"name": nm, "cids": []}
+	if not _guarded(func(): players[peer].cids.append(_join_character(ch, peer, nm))):
+		players.erase(peer)
+		_refuse(peer, "The DM's game couldn't use your character sheet. Open it in Characters, save it, and try again.")
+		status.emit("%s's character sheet broke something, so they were turned away (nothing in the game changed)." % nm)
+		return "sheet"
+	if not extra.is_empty():
+		var ex_name := str(extra.get("name", "your second character")).replace("[", "(")
+		if not bool(state.get("allow_extra", false)):
+			_tell(peer, "The DM lets each player bring one character, so %s stayed behind." % ex_name)
+		elif not sheet_ok(extra) or str(extra.get("id", "")) == str(ch.get("id", "")):
+			_tell(peer, "The DM's game couldn't read %s's sheet, so they stayed behind." % ex_name)
 		else:
-			var cid = add_character(ch, peer)
-			players[peer].cids.append(cid)
-			engine.log_line("[color=#8fd0ff]%s joined as %s.[/color]" % [player_name, ch.get("name", "?")])
+			var ex := _clean_sheet(extra, extra_portrait)
+			if not _guarded(func(): players[peer].cids.append(_join_character(ex, peer, nm))):
+				_tell(peer, "The DM's game couldn't use %s's sheet, so they stayed behind." % ex_name)
 	_rpc_players.rpc(players)
 	players_changed.emit()
 	_broadcast([])
+	_broadcast_sheets()
+	if peer != 1 and multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_rpc_welcome.rpc_id(peer)
+		# What they missed or were part of: whispers to them, and the handouts they have been shown.
+		_send_whispers(peer)
+		_push_handouts("", peer)
+	return ""
 
-## A character left behind by a player whose connection dropped, matching the one now joining.
+## A sheet as it enters the game: a name that can't carry BBCode, and its portrait only if it is a real PNG
+## within the size limit (shared with everyone then; otherwise the token goes without).
+func _clean_sheet(ch: Dictionary, portrait: PackedByteArray) -> Dictionary:
+	ch = ch.duplicate(true)
+	ch.name = str(ch.name).replace("[", "(").replace("]", ")").strip_edges()
+	var key := str(ch.get("portrait", ""))
+	if key == "":
+		return ch
+	if CharacterStore.portrait_bytes.has(key) and portrait.is_empty():
+		return ch
+	if not CharacterStore.valid_portrait_key(key) or portrait.is_empty() or portrait.size() > PORTRAIT_MAX_BYTES \
+			or Image.new().load_png_from_buffer(portrait) != OK:
+		ch.portrait = ""
+		return ch
+	CharacterStore.register_portrait(key, portrait)
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_rpc_portrait.rpc(key, portrait)
+	return ch
+
+## Turn a player away with a reason their menu shows.
+func _refuse(peer: int, why: String) -> void:
+	if peer != 1 and multiplayer.multiplayer_peer is ENetMultiplayerPeer and peer in multiplayer.get_peers():
+		_rpc_kicked.rpc_id(peer, why)
+		_disconnect_later(peer)
+
+## Player: the DM's game has taken our character in.
+@rpc("authority", "reliable")
+func _rpc_welcome() -> void:
+	if not joining:
+		return
+	joining = false
+	_join_deadline.stop()
+	if remember_join:
+		save_join_settings(last_join)
+	status.emit("")
+	joined.emit()
+
+## The DM's Kick (and Kick and bar) on the Party tab. A barred player can't come back, under that name or with
+## that character, until the game closes.
+func _kick(pid: int, bar: bool) -> bool:
+	if pid == 1 or not players.has(pid):
+		return false
+	var nm := str(players[pid].name)
+	if bar:
+		barred.names[nm.to_lower()] = nm
+		for cid in players[pid].cids:
+			var id := str(engine.C(str(cid)).get("char_id", ""))
+			if id != "":
+				barred.ids[id] = nm
+	engine.log_line("[color=#ff9c8f]The DM removed %s from the game%s.[/color]" % [nm, " and barred them until it closes" if bar else ""])
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer and pid in multiplayer.get_peers():
+		_rpc_kicked.rpc_id(pid, "The DM removed you from the game%s." % (" and barred you until it closes" if bar else ""))
+		_disconnect_later(pid)
+	return true
+
+## Let a barred player back in (by the name they were barred under).
+func _unbar(nm: String) -> bool:
+	var key := nm.to_lower()
+	if not barred.names.has(key):
+		return false
+	var shown := str(barred.names[key])
+	barred.names.erase(key)
+	for id in barred.ids.keys():
+		if str(barred.ids[id]) == shown:
+			barred.ids.erase(id)
+	status.emit("%s may join again." % shown)
+	return true
+
+## Run `f` (something that changes the game) and put everything back as it was if it hits a script error, so
+## a bad sheet or request can't leave the table half changed. Returns false if it had to.
+func _guarded(f: Callable) -> bool:
+	var snap := {"state": state.duplicate(true), "sheets": sheets.duplicate(true), "roster": roster.duplicate(true), "players": players.duplicate(true)}
+	_errors.begin()
+	f.call()
+	if _errors.end() == 0:
+		return true
+	_restore(snap.state)
+	sheets = snap.sheets
+	roster = snap.roster
+	players = snap.players
+	return false
+
+## Refill `state` from a copy (the engine keeps a reference to this very dictionary).
+func _restore(snap: Dictionary) -> void:
+	state.clear()
+	for k in snap:
+		state[k] = snap[k]
+	engine.events = []
+
+func _join_character(ch: Dictionary, peer: int, player_name: String) -> String:
+	# Going back to before someone joined would take their character away again: start the undo list afresh.
+	_undo_clear()
+	var incoming := Progression.strip_history(ch)
+	# Reconnecting after a dropped connection: take the old token back instead of adding a twin.
+	var c := _orphan_for(ch)
+	var how := "rejoined and takes back"
+	if c.is_empty() and _roster_on():
+		# In a saved game a player's character the DM is holding (brought in from the away list, or taken over
+		# with the owner picker) goes back to whoever joins with that very character.
+		var held := _pc_on_map(str(incoming.get("id", "")))
+		if not held.is_empty() and int(held.owner) == 1 and str(held.get("player", "")) != "":
+			c = held
+	if c.is_empty():
+		var e := _roster_match(incoming, player_name)
+		if not e.is_empty():
+			incoming.id = str(e.id)
+			e.player = player_name
+			c = engine.C(_roster_enter(e, peer))
+			how = "is back as"
+	if c.is_empty():
+		var cid := add_character(ch, peer)
+		engine.C(cid).player = player_name
+		engine.log_line("[color=#8fd0ff]%s joined as %s.[/color]" % [player_name, ch.get("name", "?")])
+		_deliver_sheet(peer, cid, incoming)
+		return cid
+	c.owner = peer
+	c.player = player_name
+	c.erase("orphan")
+	# Its familiar, steed or other summons were handed to the DM with it.
+	for o in engine.all_combatants():
+		if o.get("orphan", false) and int(o.owner) == 1 and str(o.get("summoner", "")) == str(c.id):
+			o.owner = peer
+			o.erase("orphan")
+	engine.log_line("[color=#8fd0ff]%s %s %s.[/color]" % [player_name, how, c.name])
+	_merge_build(c, incoming)
+	_deliver_sheet(peer, str(c.id), incoming)
+	return str(c.id)
+
+## The sheet the game holds goes back to the player who just joined with it, so XP, loot and levels awarded
+## while they were away (or disconnected) reach the copy on their own machine.
+func _deliver_sheet(peer: int, cid: String, incoming: Dictionary) -> void:
+	if peer == 1 or not multiplayer.multiplayer_peer is ENetMultiplayerPeer or not sheets.has(cid):
+		return
+	if _roster_on():
+		_rpc_campaign_sheet.rpc_id(peer, sheets[cid])
+	elif sheets[cid] != incoming:
+		_rpc_store_sheet.rpc_id(peer, sheets[cid], "", {})
+
+## A character left behind by a player whose connection dropped, matching the one now joining. Matched by
+## character id only (premades carry the id their player's machine always gives them: see premade_id), so
+## nobody can take over someone else's character by giving theirs the same name.
 func _orphan_for(ch: Dictionary) -> Dictionary:
+	var id := str(ch.get("id", ""))
+	if id == "":
+		return {}
 	for c in engine.all_combatants():
 		if c.kind != "pc" or not c.get("orphan", false) or int(c.owner) != 1:
 			continue
-		var same_id: bool = str(ch.get("id", "")) != "" and str(c.get("char_id", "")) == str(ch.get("id", ""))
-		if same_id or str(c.name) == str(ch.get("name", "")):
+		if str(c.get("char_id", "")) == id:
 			c.erase("orphan")
 			return c
 	return {}
@@ -248,8 +711,26 @@ func _disconnect_later(peer: int) -> void:
 
 @rpc("authority", "reliable")
 func _rpc_kicked(reason: String) -> void:
+	_kick_reason = reason
+	if joining:
+		_fail_join(reason)
+		return
+	last_end_kind = "kicked"
 	session_ended.emit(reason)
 	status.emit(reason)
+	if multiplayer.multiplayer_peer:
+		multiplayer.multiplayer_peer.close()
+	_reset()
+
+## What the players' machines are sent: the state less any hidden trap or secret door, so nothing in a client's
+## memory gives one away (the DM's own screen keeps them). The live state is never changed.
+func _player_state() -> Dictionary:
+	var objs = state.get("objects", null)
+	if not objs is Array or not objs.any(func(o): return o is Dictionary and MapObjects.hidden(o)):
+		return state
+	var st := state.duplicate(false)
+	st.objects = objs.filter(func(o): return not (o is Dictionary and MapObjects.hidden(o)))
+	return st
 
 @rpc("authority", "reliable")
 func _rpc_state(st: Dictionary, events: Array) -> void:
@@ -265,6 +746,12 @@ func _rpc_sheets(s: Dictionary) -> void:
 @rpc("authority", "reliable")
 func _rpc_store_sheet(sheet: Dictionary, label: String, old_sheet: Dictionary) -> void:
 	store_local(sheet, label, old_sheet)
+
+## The server hands a player the campaign's copy of the character they joined with. It is saved even if the
+## character was never saved on this machine (a premade), so it can come back to the same game next time.
+@rpc("authority", "reliable")
+func _rpc_campaign_sheet(sheet: Dictionary) -> void:
+	store_local(sheet, "", {}, true)
 
 @rpc("authority", "reliable")
 func _rpc_status(text: String) -> void:
@@ -321,57 +808,313 @@ func _apply_portrait(peer: int, cid: String, key: String, bytes: PackedByteArray
 	_broadcast([])
 	_broadcast_sheets()
 
+# ---------------------------------------------------------------- background pictures over the network
+# The host offers the map's picture by key (a hash of its bytes); a player who has it already (from earlier,
+# kept on disk) says nothing, one who hasn't asks for it and gets it in BG_CHUNK pieces on a channel of its
+# own, so the game's state isn't held up behind it. bg_progress tells the screen how far along it is.
+
+const BG_CHUNK := 64 * 1024
+const BG_CHUNKS_PER_FRAME := 4
+const BG_CHANNEL := 2
+## Server: pictures being sent, [{peer, key, bytes, next}].
+var _bg_out: Array = []
+## Player: pictures arriving, key -> {total, parts: Array, got}.
+var _bg_in := {}
+## Player: pictures downloaded and offers answered from what was already here (for tests and the status line).
+var bg_downloads := 0
+var bg_cached_hits := 0
+## Host: pictures sent to players (each a whole download).
+var bg_sends := 0
+
+func _offer_bg(key: String, peer := 0) -> void:
+	if key == "" or not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		return
+	var n := CharacterStore.get_bg_bytes(key).size()
+	if n == 0:
+		return
+	if peer == 0:
+		_rpc_bg_offer.rpc(key, n)
+	else:
+		_rpc_bg_offer.rpc_id(peer, key, n)
+
 @rpc("authority", "reliable")
-func _rpc_bg(key: String, bytes: PackedByteArray) -> void:
-	CharacterStore.register_bg(key, bytes)
-	bg_arrived.emit(key)
+func _rpc_bg_offer(key: String, size: int) -> void:
+	if CharacterStore.has_bg(key):
+		bg_cached_hits += 1
+		bg_arrived.emit(key)
+		return
+	if _bg_in.has(key) or size <= 0 or size > 64 * 1024 * 1024:
+		return
+	var total := ceili(float(size) / BG_CHUNK)
+	var parts: Array = []
+	parts.resize(total)
+	_bg_in[key] = {"total": total, "parts": parts, "got": 0}
+	bg_progress.emit(key, 0.0)
+	_rpc_bg_want.rpc_id(1, key)
+
+@rpc("any_peer", "reliable")
+func _rpc_bg_want(key: String) -> void:
+	if not is_server():
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	var bytes := CharacterStore.get_bg_bytes(key)
+	if bytes.is_empty() or _bg_out.any(func(o): return o.peer == peer and o.key == key):
+		return
+	bg_sends += 1
+	_bg_out.append({"peer": peer, "key": key, "bytes": bytes, "next": 0})
+
+@rpc("authority", "reliable", "call_remote", BG_CHANNEL)
+func _rpc_bg_chunk(key: String, idx: int, total: int, data: PackedByteArray) -> void:
+	var inc: Dictionary = _bg_in.get(key, {})
+	if inc.is_empty() or int(inc.total) != total or idx < 0 or idx >= total or inc.parts[idx] != null:
+		return
+	inc.parts[idx] = data
+	inc.got = int(inc.got) + 1
+	bg_progress.emit(key, float(inc.got) / total)
+	if int(inc.got) < total:
+		return
+	_bg_in.erase(key)
+	var all := PackedByteArray()
+	for p in inc.parts:
+		all.append_array(p)
+	if CharacterStore.register_bg(key, all):
+		bg_downloads += 1
+		bg_arrived.emit(key)
+	else:
+		status.emit("The map picture arrived damaged; it will be sent again when the map changes.")
+
+func _process(_delta: float) -> void:
+	if _bg_out.is_empty() or not is_server():
+		return
+	var peers := multiplayer.get_peers()
+	var o: Dictionary = _bg_out[0]
+	if not int(o.peer) in peers:
+		_bg_out.pop_front()
+		return
+	var bytes: PackedByteArray = o.bytes
+	var total := ceili(float(bytes.size()) / BG_CHUNK)
+	for i in BG_CHUNKS_PER_FRAME:
+		var at: int = o.next
+		if at >= total:
+			break
+		_rpc_bg_chunk.rpc_id(int(o.peer), str(o.key), at, total, bytes.slice(at * BG_CHUNK, mini(bytes.size(), (at + 1) * BG_CHUNK)))
+		o.next = at + 1
+	if int(o.next) >= total:
+		_bg_out.pop_front()
 
 @rpc("any_peer", "reliable")
 func _rpc_request(req: Dictionary) -> void:
-	if is_server():
-		_handle(multiplayer.get_remote_sender_id(), req)
+	if not is_server():
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	if not players.has(peer):
+		return   # only players who have brought a character in may ask for anything
+	var why := request_problem(req, peer)
+	if why != "":
+		status.emit("Ignored a broken request from %s (%s)." % [str(players[peer].name), why])
+		_tell(peer, "The DM's game couldn't use that (%s). If it keeps happening, check you both run the same release." % why)
+		return
+	_handle(peer, req)
 
-@rpc("any_peer", "call_local", "reliable")
+# ---------------------------------------------------------------- checking requests
+# Every request from a player's machine is looked over before the game acts on it: a known shape for the
+# fields most requests carry, nothing the DM alone may ask for, and a sane size. What gets past and still
+# breaks a script halfway is rolled back in _handle (see ErrorWatch), so the table is never left half changed.
+
+const REQ_MAX_BYTES := 1024 * 1024
+const REQ_STRINGS := ["type", "cid", "aid", "uid", "op", "mode", "kind", "skill", "ability", "tool", "spell", "item",
+	"what", "label", "key", "text", "name", "base", "dtype", "infusion", "window", "pick", "a_pick", "b_pick", "theme"]
+const REQ_NUMBERS := ["qty", "minutes", "seconds", "amount", "days", "value", "delta", "feet", "rounds", "dc", "mod", "adv",
+	"adv_a", "adv_b", "i", "hp", "temp_hp", "max_hp", "pid"]
+const REQ_ARRAYS := ["cids", "targets", "away", "cells", "pts"]
+const REQ_DICTS := ["params", "sheet", "coins", "spells", "slots", "res"]
+const REQ_BOOLS := ["on", "use", "never", "free", "hidden", "group", "final", "resources", "move", "bar", "reveal", "half"]
+## Requests the DM's own screen sends; players never may (the DM is the host, so these never arrive by network).
+const DM_ONLY_UNPREFIXED := ["undo", "undo_answer"]
+
+## What is wrong with a request from a player's machine ("" = nothing).
+static func request_problem(req: Dictionary, peer: int) -> String:
+	var typ = req.get("type", null)
+	if not typ is String or typ == "" or typ.length() > 40:
+		return "no request type"
+	if peer != 1 and (typ.begins_with("dm_") or typ in DM_ONLY_UNPREFIXED):
+		return "only the DM can do that"
+	if var_to_bytes(req).size() > REQ_MAX_BYTES:
+		return "too big"
+	for k in req:
+		if not k is String:
+			return "a field without a name"
+		var v = req[k]
+		if k in REQ_STRINGS and not (v is String or v is StringName):
+			return "%s should be text" % k
+		if k in REQ_NUMBERS and not (v is int or v is float or v is bool):
+			return "%s should be a number" % k
+		if k in REQ_ARRAYS and not v is Array:
+			return "%s should be a list" % k
+		if k in REQ_DICTS and not v is Dictionary:
+			return "%s should be a record" % k
+		if k in REQ_BOOLS and not (v is bool or v is int):
+			return "%s should be yes or no" % k
+	for k in ["cids", "targets", "away"]:
+		if req.get(k, []) is Array and (req.get(k, []) as Array).any(func(x): return not (x is String or x is StringName)):
+			return "%s should list names" % k
+	if req.get("cells", []) is Array and (req.get("cells", []) as Array).any(func(x): return not x is Vector2i):
+		return "cells should list squares"
+	if req.has("at") and not (req.at == null or req.at is Vector2i):
+		return "at should be a square"
+	if req.has("to") and not (req.to == null or req.to is Vector2i or req.to is String):
+		return "to should be a square or a creature"
+	if req.has("id") and not (req.id is String or req.id is int):
+		return "id should be a name or number"
+	if typ == "move" and not req.get("to", null) is Vector2i:
+		return "a move needs a square"
+	if typ == "action" and not req.get("aid", null) is String:
+		return "an action needs its name"
+	return ""
+
+# ---------------------------------------------------------------- chat
+# Every line goes through the DM's game: players send what they typed to the host, which checks it, rolls any
+# dice there (so nobody can fake a roll), and sends it on. Lines for everyone go into the log (state.log), so a
+# player who joins late reads them and they are saved with the game. Whispers go to the people named and to
+# the DM, who sees every whisper (the DM's choice, 2026-11, plan chat 9); a player who rejoins gets the
+# whispers they were part of again.
+
+const CHAT_MAX := 500
+const WHISPER_KEEP := 200
+var _whispers: Array = []   # server: [{"line", "names": [player names who may read it]}], oldest first
+
+## Host only sends lines out: a player can't put words in someone else's mouth.
+@rpc("authority", "call_local", "reliable")
 func _rpc_chat(text: String) -> void:
 	chat_received.emit(text)
 
-func send_chat(text: String) -> void:
+## Say something. `to`: the peers to whisper to (empty: everyone). "/w Name text" whispers too; "/roll 2d6+3",
+## "/r", and "/hroll" (to the DM only) roll dice on the host.
+func send_chat(text: String, to: Array = []) -> void:
 	text = text.strip_edges()
 	if text == "":
 		return
-	var safe_name := my_name.replace("[", "(")
-	var out = "[b]%s:[/b] %s" % [safe_name, text.replace("[", "(")]
+	if is_server():
+		_chat_in(1, text, to)
+	elif multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_rpc_chat_in.rpc_id(1, text, to)
+
+@rpc("any_peer", "reliable")
+func _rpc_chat_in(text, to) -> void:
+	if not is_server():
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	if not players.has(peer) or not text is String or not to is Array or to.size() > MAX_PLAYERS or to.any(func(p): return not p is int):
+		return
+	_chat_in(peer, text, to)
+
+## Server: a line from `peer`, checked and sent where it goes.
+func _chat_in(peer: int, text: String, to: Array) -> void:
+	text = text.strip_edges().left(CHAT_MAX)
+	if text == "":
+		return
+	var who := str(players.get(peer, {}).get("name", my_name)).replace("[", "(")
 	var words: PackedStringArray = text.split(" ", false)
 	var cmd: String = words[0].to_lower()
+	if cmd in ["/w", "/whisper", "/msg"]:
+		if words.size() < 3:
+			_chat_to(peer, "[color=#ff9c8f]Whisper with /w Name message.[/color]")
+			return
+		var target := _peer_named(words[1])
+		if target == 0:
+			_chat_to(peer, "[color=#ff9c8f]Nobody called \"%s\" is here.[/color]" % words[1].replace("[", "("))
+			return
+		to = [target]
+		text = " ".join(words.slice(2))
+	var line := "[b]%s:[/b] %s" % [who, text.replace("[", "(")]
 	if cmd in ["/roll", "/r", "/hroll", "/gmroll", "/dmroll"]:
 		var private: bool = cmd != "/roll" and cmd != "/r"
-		var expr := "1d20"
-		var adv := 0
-		var parts: Array = Array(words.slice(1))
-		if not parts.is_empty() and str(parts[-1]).to_lower() in ["adv", "advantage", "dis", "disadvantage"]:
-			adv = 1 if str(parts[-1]).to_lower().begins_with("adv") else -1
-			parts.pop_back()
-		if not parts.is_empty():
-			expr = "".join(parts).to_lower()
-		if not _valid_dice(expr):
-			chat_received.emit("[color=#ff9c8f]Can't roll \"%s\". Try /roll 1d20+5, /roll 2d6+3, or /roll 1d20+4 adv.[/color]" % expr.replace("[", "("))
+		var rolled := _chat_roll(who, Array(words.slice(1)), private)
+		if rolled == "":
+			_chat_to(peer, "[color=#ff9c8f]Can't roll \"%s\". Try /roll 1d20+5, /roll 2d6+3, or /roll 1d20+4 adv.[/color]" % " ".join(words.slice(1)).replace("[", "("))
 			return
-		var r = Dice.roll(expr)
-		var shown: String = str(r.rolls)
-		if adv != 0 and expr.begins_with("1d20"):
-			# Advantage / disadvantage: roll the d20 twice and keep the higher / lower.
-			var r2 = Dice.roll(expr)
-			var keep = r if (r.total >= r2.total) == (adv > 0) else r2
-			shown = "%s / %s (%s)" % [str(r.rolls), str(r2.rolls), "adv" if adv > 0 else "dis"]
-			r = keep
-		out = "[b]%s[/b] rolls %s%s: %s = [b][color=#ffd166]%d[/color][/b]" % [safe_name, expr, " (to the DM)" if private else "", shown, r.total]
 		if private:
 			# Only the roller and the DM see it.
-			chat_received.emit("[color=#a59cb5][i](private)[/i][/color] " + out)
-			if not is_server():
-				_rpc_chat.rpc_id(1, "[color=#a59cb5][i](private)[/i][/color] " + out)
+			_whisper(peer, [1], "[color=#a59cb5][i](private)[/i][/color] " + rolled)
 			return
-	_rpc_chat.rpc(out)
+		line = rolled
+	var picked: Array = to.filter(func(p): return players.has(int(p)) and int(p) != peer)
+	if not to.is_empty():
+		if picked.is_empty():
+			_chat_to(peer, "[color=#ff9c8f]They have left the game.[/color]")
+			return
+		var names: Array = picked.map(func(p): return str(players[int(p)].name).replace("[", "("))
+		_whisper(peer, picked, "[color=#c8a0ff][i](whisper to %s)[/i][/color] %s" % [", ".join(names), line])
+		return
+	# For everyone: into the log (saved with the game, read by late joiners) and out to every screen.
+	var lines: Array = state.get("log", [])
+	lines.append("[color=#9fe6ff]%s[/color]" % line)
+	if lines.size() > 300:
+		lines = lines.slice(lines.size() - 300)
+	state.log = lines
+	_rpc_chat.rpc(line)
+
+## The roll a chat command asks for, as a line ("" when the dice can't be read).
+func _chat_roll(who: String, parts: Array, private: bool) -> String:
+	var expr := "1d20"
+	var adv := 0
+	if not parts.is_empty() and str(parts[-1]).to_lower() in ["adv", "advantage", "dis", "disadvantage"]:
+		adv = 1 if str(parts[-1]).to_lower().begins_with("adv") else -1
+		parts.pop_back()
+	if not parts.is_empty():
+		expr = "".join(parts).to_lower()
+	if not _valid_dice(expr):
+		return ""
+	var r = Dice.roll(expr)
+	var shown: String = str(r.rolls)
+	if adv != 0 and expr.begins_with("1d20"):
+		# Advantage / disadvantage: roll the d20 twice and keep the higher / lower.
+		var r2 = Dice.roll(expr)
+		var keep = r if (r.total >= r2.total) == (adv > 0) else r2
+		shown = "%s / %s (%s)" % [str(r.rolls), str(r2.rolls), "adv" if adv > 0 else "dis"]
+		r = keep
+	return "[b]%s[/b] rolls %s%s: %s = [b][color=#ffd166]%d[/color][/b]" % [who, expr, " (to the DM)" if private else "", shown, r.total]
+
+## Send a whisper line to its sender, the people it is for and the DM, and keep it for when they rejoin.
+func _whisper(from: int, to: Array, line: String) -> void:
+	var peers := {from: true, 1: true}
+	for p in to:
+		peers[int(p)] = true
+	var names: Array = []
+	for p in peers:
+		if players.has(p):
+			names.append(str(players[p].name))
+		_chat_to(p, line)
+	_whispers.append({"line": line, "names": names})
+	if _whispers.size() > WHISPER_KEEP:
+		_whispers = _whispers.slice(_whispers.size() - WHISPER_KEEP)
+
+## One line to one screen.
+func _chat_to(peer: int, line: String) -> void:
+	if peer == 1 or not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		if peer == 1 or peer == my_peer():
+			chat_received.emit(line)
+	elif peer in multiplayer.get_peers():
+		_rpc_chat.rpc_id(peer, line)
+
+## The peer whose player name starts with `nm` (case doesn't matter; an exact name wins), 0 if none or several.
+func _peer_named(nm: String) -> int:
+	var key := nm.to_lower()
+	var hits: Array = []
+	for p in players:
+		var pn := str(players[p].name).to_lower()
+		if pn == key or pn.trim_suffix(" (dm)") == key:
+			return int(p)
+		if pn.begins_with(key):
+			hits.append(int(p))
+	return hits[0] if hits.size() == 1 else 0
+
+## A player who has just (re)joined gets the whispers they were part of.
+func _send_whispers(peer: int) -> void:
+	var nm := str(players.get(peer, {}).get("name", ""))
+	for w in _whispers:
+		if nm in w.names:
+			_chat_to(peer, w.line)
 
 ## A dice expression we're willing to roll: terms like 2d6, d20, +3, at most 100 dice of up to d1000.
 func _valid_dice(expr: String) -> bool:
@@ -393,27 +1136,51 @@ func _broadcast(events: Array) -> void:
 		# A backstage edit: saved straight into the scene book and shown to the DM only (see _handle_backstage).
 		_commit_backstage()
 		_edit_events = events.duplicate()
+		_save_dirty = true
 		return
+	# Lines only the DM sees (secret rolls, hidden DCs): shown once the request is really through.
+	var notes: Array = _dm_notes
+	_dm_notes = []
 	if not engine.fix_wait.is_empty():
 		_fix_ask_player()
 		events = []
+		notes = []
+	elif not _fix_mutes.is_empty():
+		_fix_keep_mutes()
+	for n in notes:
+		chat_received.emit("[color=#a59cb5][i](only you see this)[/i][/color] " + str(n))
+	# The request is through: the state it started from is now an undo step (see "undo").
+	_undo_push()
+	_undo_publish()
 	# Movement left is derived from speed; refresh the cached number before clients see it
 	# (a DM-applied condition or a reaction may have changed the mover's speed).
+	# Riders stay on their mounts, and summons that have vanished or run out leave the map.
+	engine.settle_mounts()
 	if state.in_combat:
 		engine.sync_move(engine.current())
 	# Creatures that drop let go of what they hold; then, on an endless map, new ground appears where the party
 	# can see the edge (which may move everything: the events' cells move with it).
 	MapObjects.sweep(engine)
+	# Hidden traps and secret doors that have come into view: the party's passive Perception spots them.
+	var before_notice: int = engine.events.size()
+	MapObjects.notice(engine)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before_notice))
 	# Loot picked up, potions drunk, scrolls read: save what changed to the characters' sheets.
 	_sync_gear()
 	_stream_update(events)
 	# Fog of war: whatever the party sees now (or saw along the way) is remembered.
 	Fog.update_seen(engine, events)
 	_publish_scenes()
+	# Something happened: the next autosave has work to do. A fight that just ended is saved right away.
+	_save_dirty = true
+	if _was_fighting and not state.in_combat and _roster_on():
+		_autosave.call_deferred(true)
+	_was_fighting = state.in_combat
 	# The DM working backstage keeps the live game's log, but its moves and effects belong to another map.
 	state_changed.emit(events if _edit.is_empty() else events.filter(func(e): return e.get("t", "") == "log"))
 	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
-		_rpc_state.rpc(state, events)
+		_rpc_state.rpc(_player_state(), events)
 
 ## Endless maps (MapStream): grow the map toward any edge the party can see, place wandering monsters that
 ## turned up in the new ground, and tell clients how far everything moved.
@@ -425,6 +1192,11 @@ func _stream_update(events: Array) -> void:
 	if d != Vector2i.ZERO:
 		MapStream.shift_in_place(events, d)
 		events.append({"t": "map_shift", "d": d})
+		# Characters away from this map come back to the spot they left, which has moved like everything else.
+		for e in roster.values():
+			if str(e.get("scene", "")) == active_scene and _pc_on_map(str(e.id)).is_empty():
+				MapStream.shift_in_place(e.c, d)
+				MapStream.shift_in_place(e.get("companions", []), d)
 	for id in res.get("remove", []):
 		var t: Dictionary = engine.C(str(id))
 		if not t.is_empty():
@@ -466,6 +1238,15 @@ func add_character(ch: Dictionary, owner: int, at = null) -> String:
 	Inventory.ensure(ch)
 	if str(ch.get("id", "")) == "":
 		ch.id = CharacterStore.new_id()  # so its progress can be saved later
+	if _roster_on():
+		if not _pc_on_map(str(ch.id)).is_empty():
+			# A second copy of a character already in play is a character of its own in the campaign.
+			ch.id = CharacterStore.new_id()
+		elif roster.has(str(ch.id)):
+			# It has been in this game before: it comes back as it left, with this sheet's build.
+			var back := _roster_enter(roster[str(ch.id)], owner, at)
+			_merge_build(engine.C(back), ch)
+			return back
 	for k in ["xp", "level_cap"]:
 		if not ch.has(k):
 			ch[k] = 0
@@ -529,11 +1310,41 @@ func _handle(peer: int, req: Dictionary) -> void:
 			return
 	if not state.get("pending_fix", {}).is_empty():
 		return  # a player is deciding whether to use an ability: the game waits for the answer
+	# Undo: keep the state this request starts from (not again when it is re-run after a question's answer).
+	if not _fix_replaying:
+		_undo_mark(peer, req)
 	_fix_begin(func(): _handle(peer, req))
 	_in_handle = true
+	var before: Dictionary = _undo_open
+	var seq := _undo_seq
+	_errors.begin()
 	_handle_op(peer, req)
+	var broke := _errors.end()
 	_in_handle = false
 	engine.fix_ask = false
+	if broke > 0:
+		_roll_back(peer, req, before, seq)
+	_undo_discard()
+
+## A request hit a script error part way through (ErrorWatch): put the game back as it was before it, using
+## the copy undo keeps, so nobody is left with half a move or half an attack.
+func _roll_back(peer: int, req: Dictionary, before: Dictionary, seq: int) -> void:
+	var typ := str(req.get("type", ""))
+	var who := "you" if peer == 1 else str(players.get(peer, {}).get("name", "a player"))
+	if not before.has("state"):
+		status.emit("⚠ Something went wrong in the game while handling \"%s\" from %s (%s). It couldn't be undone by itself: check the map, and use Undo if it looks wrong." % [typ, who, _errors.last])
+		return
+	while not _undo.is_empty() and int(_undo[-1].get("id", -1)) > seq:
+		_undo.pop_back()
+	_restore(before.state.duplicate(true))
+	sheets = before.sheets.duplicate(true)
+	_undo_open = {}
+	engine.fix_wait = {}
+	status.emit("⚠ \"%s\" from %s hit an error in the game (%s), so it was undone: nothing changed." % [typ, who, _errors.last])
+	if peer != 1:
+		_tell(peer, "That didn't work: something went wrong in the DM's game, so nothing changed.")
+	_broadcast([])
+	_broadcast_sheets()
 
 # ================================================================ roll-fixing choices
 # Lucky, Indomitable and friends are the player's call (see EngineBase.FIX_NAMES). The engine resolves a
@@ -551,10 +1362,16 @@ func _fix_begin(redo: Callable) -> void:
 	if _fix_replaying:
 		_fix_replaying = false
 		engine.fix_answers = _fix_answers
+		engine.fix_mutes = _fix_mutes
 		engine.fix_ask = true
 		return
 	engine.fix_answers = []
+	engine.refresh_reactions()
+	# Monsters the game plays spend their legendary actions by themselves (CombatEngine._legendary_window).
+	state.legendary_auto = auto_monsters
 	_fix_answers = []
+	_fix_mutes = {}
+	engine.fix_mutes = _fix_mutes
 	_fix_snap = {}
 	_fix_redo = redo
 	if not is_server() or not engine.fix_any_manual():
@@ -580,21 +1397,56 @@ func _fix_ask_player() -> void:
 	_fix_answers = w.answers
 	engine.events = []
 	state.pending_fix = {"id": engine.new_id("fix"), "cid": w.cid, "key": w.key, "title": w.title, "detail": w.detail}
+	if w.has("options"):
+		state.pending_fix.options = w.options
 
+## The answer to the open question: {"use": bool}, or {"value": n} when it offered choices (0 = no). With
+## {"never": true} the answer is no and the ability is switched off for that character from here on.
 func _answer_fix(peer: int, req: Dictionary) -> void:
 	var p: Dictionary = state.get("pending_fix", {})
 	if p.is_empty() or str(req.get("id", "")) != str(p.id) or not _fix_redo.is_valid():
 		return
 	if not can_control(peer, engine.C(str(p.cid))):
 		return
+	var never: bool = bool(req.get("never", false))
+	var ans: Variant = bool(req.get("use", false)) and not never
+	if p.has("options"):
+		var v: int = 0 if never else int(req.get("value", 0))
+		ans = v if (p.options as Array).any(func(o): return int(o[1]) == v) else 0
 	state.erase("pending_fix")
 	_fix_answers = _fix_answers.duplicate()
-	_fix_answers.append(bool(req.get("use", false)))
+	_fix_answers.append(ans)
+	if never:
+		_fix_mutes["%s|%s" % [str(p.cid), str(p.key)]] = _fix_answers.size()
 	_fix_replaying = true
 	_fix_redo.call()
 
+## The request is through: an ability a player switched off from its question stays off (c.toggles.auto_fix,
+## and the sheet).
+func _fix_keep_mutes() -> void:
+	var changed := false
+	for mk in _fix_mutes:
+		var parts: PackedStringArray = str(mk).split("|")
+		var c: Dictionary = engine.C(parts[0])
+		if c.is_empty() or parts.size() < 2 or EngineBase.fix_mode(c, parts[1]) == "never":
+			continue
+		_set_fix_mode(c, parts[1], "never")
+		engine.log_line("[color=#a59cb5]%s won't be asked about %s again (🎲 menu to turn it back on).[/color]" % [c.name, EngineBase.FIX_NAMES.get(parts[1], parts[1])])
+		changed = true
+	if changed:
+		_broadcast_sheets()
+
+func _set_fix_mode(c: Dictionary, fid: String, mode: String) -> void:
+	var af: Dictionary = c.toggles.get("auto_fix", {})
+	af[fid] = EngineBase.fix_mode_value(mode)
+	c.toggles["auto_fix"] = af
+	if sheets.has(c.id):
+		sheets[c.id].auto_fix = af.duplicate()
+		_store_for_owner(c, sheets[c.id], "", {})
+
 func _handle_op(peer: int, req: Dictionary) -> void:
 	engine.events = []
+	_dm_notes = []
 	var dm = peer == 1
 	var typ: String = req.get("type", "")
 	var c = engine.C(req.get("cid", ""))
@@ -604,7 +1456,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				var free: bool = dm and (not state.in_combat or req.get("free", false))
 				if state.in_combat and not free and not engine.is_turn_of(c):
 					return
-				engine.move(c, req.to, free)
+				engine.move(c, req.to, free, dm and bool(req.get("free", false)))
 		"action":
 			if can_control(peer, c):
 				# A player acting for themselves is asked about on-hit choices (Divine Smite...).
@@ -630,11 +1482,26 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"roll":
 			# A check or save for one or more creatures. Players may roll for their own characters;
 			# only the DM can attach a DC and damage (traps, hazards, spells the engine doesn't run).
+			# Anyone may give a roll advantage, disadvantage or a flat modifier; only the DM rolls in secret.
 			var who: Array = _targets(req).filter(func(t): return dm or can_control(peer, t))
 			if not dm:
-				req.erase("dc")
-				req.erase("damage")
+				for k in ["dc", "damage", "hidden", "group"]:
+					req.erase(k)
 			_group_roll(who, req)
+		"dm_call_check":
+			# The DM calls for a check: each player rolls their own (see "called checks").
+			if not dm or not _call_check(req):
+				return
+		"call_roll":
+			if not _call_roll(peer, req):
+				return
+		"dm_call_close":
+			if not dm or not _call_close(str(req.get("id", ""))):
+				return
+		"dm_contest":
+			# A contest between any two creatures (PHB p.174): each rolls its own check, the higher total wins.
+			if not dm or not _contest(req):
+				return
 		"set_sheet":
 			_set_sheet(peer, c, req.get("sheet", {}), str(req.get("label", "")))
 		"inv":
@@ -653,19 +1520,31 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"craft":
 			_craft(peer, c, req)
 		"set_auto_fix":
-			# Switch one roll-fixing ability (Lucky...) between "ask me" and "use it automatically".
+			# Set one ask-first ability (Lucky, Shield...) to "ask" (ask me), "auto" (use it for me) or "never"
+			# (switched off). {"on": bool} is the older form: automatic or ask.
 			var fid := str(req.get("id", ""))
 			if can_control(peer, c) and c.kind == "pc" and EngineBase.FIX_NAMES.has(fid):
-				var af: Dictionary = c.toggles.get("auto_fix", {})
-				af[fid] = bool(req.get("on", false))
-				c.toggles["auto_fix"] = af
-				if sheets.has(c.id):
-					sheets[c.id].auto_fix = af.duplicate()
-					_store_for_owner(c, sheets[c.id], "", {})
-					_broadcast_sheets()
+				var mode: String = str(req.get("mode", "auto" if bool(req.get("on", false)) else "ask"))
+				_set_fix_mode(c, fid, mode if mode in ["ask", "auto", "never"] else "ask")
+				_broadcast_sheets()
+		"prepare":
+			if not _prepare_spells(peer, c, req.get("spells", {})):
+				return
+		"undo", "undo_ask", "undo_answer":
+			_undo_op(peer, req)
+			return
 		# ---------------- DM tools
 		"dm_scene_add", "dm_scene_copy", "dm_scene_blank", "dm_scene_go", "dm_scene_edit", "dm_scene_set", "dm_scene_move", "dm_scene_remove", "dm_scene_show", "dm_scene_import":
 			if dm: _scene_op(req)
+		"dm_roster":
+			if dm: _roster_op(req)
+		"dm_save":
+			if dm:
+				if campaign_name == "":
+					status.emit("A solo game isn't saved. Host a game to have it saved under its name.")
+				elif _save_campaign():
+					status.emit("Game saved.")
+				return
 		"dm_advancement":
 			if dm and str(req.get("mode", "")) in ["xp", "milestone"]:
 				state.advancement = req.mode
@@ -699,10 +1578,18 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm:
 				state.attune_free = bool(req.get("on", false))
 				engine.log_line("[color=#a59cb5]Attunement: %s.[/color]" % ("the DM allows attuning without a rest" if state.attune_free else "attuning or ending an attunement takes a short rest (DMG)"))
+		"dm_loot_spellbooks":
+			if dm:
+				state.loot_spellbooks = bool(req.get("on", false))
+				engine.log_line("[color=#a59cb5]Spellbooks: %s.[/color]" % ("a slain wizard-type spellcaster (a mage, an archmage) carries a spellbook with its spells" if state.loot_spellbooks else "found only where the DM puts them"))
 		"dm_fabricate_free":
 			if dm:
 				state.fabricate_free = bool(req.get("on", false))
 				engine.log_line("[color=#a59cb5]Fabricate: %s.[/color]" % ("the party has raw materials on hand, so it costs nothing" if state.fabricate_free else "raw materials cost half the item's price"))
+		"dm_auto_cover":
+			if dm:
+				state.auto_cover = bool(req.get("on", true))
+				engine.log_line("[color=#a59cb5]Cover: %s.[/color]" % ("walls, closed doors and solid objects between an attacker and its target give half or three-quarters cover (DMG p.251)" if state.auto_cover else "only the cover the DM sets by hand counts"))
 		"dm_encumbrance":
 			if dm and str(req.get("mode", "")) in ["standard", "variant"]:
 				state.encumbrance = str(req.mode)
@@ -725,7 +1612,11 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"dm_remove":
 			if dm:
 				for t in _targets(req):
-					_remove_creature(t)
+					# In a saved game a player character taken off the map isn't lost: it waits on the away list.
+					if _roster_on() and t.kind == "pc" and sheets.has(t.id):
+						_send_away(t)
+					else:
+						_remove_creature(t)
 				for id in [req.get("cid", "")] + req.get("cids", []):
 					state.get("reserve", {}).erase(str(id))
 		"dm_hidden":
@@ -780,6 +1671,68 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm:
 				for t in _targets(req):
 					_set_hp(t, int(req.hp))
+		"dm_fall":
+			# The chosen creatures fall {"feet"}: 1d6 per 10 ft, prone. Feather Fall is offered first.
+			if dm:
+				engine.fall(_targets(req).map(func(t): return t.id), clampi(int(req.get("feet", 0)), 0, 2000))
+		"dm_edit":
+			# Fix any number on a creature by hand (see _dm_edit): temp HP, max HP, slots, resources, hit dice,
+			# death saves; end its concentration or take an effect off it.
+			if dm and not c.is_empty():
+				if not _dm_edit(c, req):
+					return
+		"dm_inspiration":
+			# Grant ({"on": true}) or take away Inspiration (PHB p.125) for the chosen characters.
+			if dm:
+				var on: bool = bool(req.get("on", true))
+				var names: PackedStringArray = []
+				for t in _targets(req):
+					if t.kind == "pc" and bool(t.get("inspiration", false)) != on:
+						t.inspiration = on
+						if not on:
+							t.toggles.erase("use_insp")
+						names.append(str(t.name))
+				if names.is_empty():
+					return
+				engine.log_line("[color=#ffd166]✨ %s %s Inspiration.[/color]" % [", ".join(names), "gains" if on else "loses"])
+		"give_inspiration":
+			# A player hands their Inspiration to another player character who has none (PHB p.125).
+			var to: Dictionary = engine.C(str(req.get("to", "")))
+			if not can_control(peer, c) or not c.get("inspiration", false) or to.is_empty() or to.kind != "pc" or to.id == c.id or to.get("inspiration", false):
+				return
+			c.inspiration = false
+			c.toggles.erase("use_insp")
+			to.inspiration = true
+			engine.log_line("[color=#ffd166]✨ %s gives their Inspiration to %s.[/color]" % [c.name, to.name])
+		"cover":
+			# Cover by hand (PHB p.196): {"value": 2} half, 5 three-quarters, 0 none. The DM sets it on any creature,
+			# a player on their own. It lasts until the creature moves.
+			var cv: int = int(req.get("value", 0))
+			if not cv in [0, 2, 5]:
+				return
+			var covered: PackedStringArray = []
+			for t in _targets(req):
+				if (dm or can_control(peer, t)) and engine.manual_cover(t) != cv:
+					if cv == 0:
+						t.erase("cover")
+					else:
+						t.cover = cv
+					covered.append(str(t.name))
+			if covered.is_empty():
+				return
+			engine.log_line("[color=#a59cb5]%s: %s%s.[/color]" % [", ".join(covered), EngineBase.COVER_NAMES[cv], (" (+%d AC and DEX saves until moving)" % cv) if cv > 0 else ""])
+		"dm_prepare":
+			# Let these characters change their prepared spells again (normally once per long rest).
+			if dm:
+				var names: PackedStringArray = []
+				for t in _pc_targets(req):
+					if sheets.has(t.id) and engine.prepares_spells(t):
+						t.prep_open = true
+						names.append(str(t.name))
+				if names.is_empty():
+					status.emit("None of them prepares spells.")
+					return
+				engine.log_line("[color=#c8a0ff]📖 The DM lets %s prepare spells again.[/color]" % ", ".join(names))
 		"dm_condition":
 			if dm:
 				var cond: String = req.cond
@@ -809,6 +1762,17 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm and not c.is_empty():
 				c.owner = int(req.owner)
 				c.erase("orphan")
+				# Handed to a player: the campaign roster remembers them as the one who plays it.
+				if c.kind == "pc" and int(req.owner) != 1 and players.has(int(req.owner)):
+					c.player = str(players[int(req.owner)].name)
+		"dm_mount_mode":
+			# The DM lets a rider's mount act for itself ("independent"), or puts it back under the rider's
+			# control ("controlled"), whatever the mount's wits. {"cid": the rider}
+			if dm and not c.is_empty():
+				var why: String = engine.set_mount_mode(c, str(req.get("mode", "controlled")), true)
+				if why != "":
+					status.emit(why)
+					return
 		"dm_init":
 			if dm and state.in_combat and not c.is_empty():
 				_set_initiative(c, int(req.init))
@@ -822,7 +1786,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				if engine.all_combatants().filter(func(o): return engine.alive(o) and o.kind != "summon").is_empty():
 					status.emit("Place some creatures first.")
 					return
-				engine.start_combat()
+				# {"surprised": [cids]}: the creatures caught unaware (the Start Combat dialog's ticks).
+				engine.start_combat(req.get("surprised", []) if req.get("surprised", []) is Array else [])
 		"dm_end_combat":
 			if dm and state.in_combat: engine.end_combat()
 		"dm_next_turn":
@@ -872,6 +1837,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				state.ground = PackedByteArray()
 				state.props = []
 				state.labels = []
+				state.drawings = []
 				state.objects = []
 				state.stream = {}
 		"dm_object":
@@ -898,7 +1864,121 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 						if k == "chest" and req.get("locked", false):
 							extra.locked = true
 							extra.dc = clampi(int(req.get("dc", 15)), 5, 30)
-					MapObjects.place(engine, MapObjects.make(k, at, EngineBase.FLOOR, extra))
+					var under := EngineBase.FLOOR
+					if MapObjects.KINDS[k].get("door", false):
+						# A door set into a wall gives the wall back if it is taken away again.
+						under = EngineBase.WALL if engine.cell(at) == EngineBase.WALL else EngineBase.FLOOR
+						if req.get("locked", false):
+							extra.locked = true
+							extra.dc = clampi(int(req.get("dc", 15)), 5, 30)
+						if MapObjects.KINDS[k].get("secret", false):
+							extra.spot = clampi(int(req.get("spot", 15)), 1, 30)
+					if k == "trap":
+						var trp := MapObjects.make_trap(str(req.get("trap", "pit")), at)
+						if req.get("params", null) is Dictionary:
+							MapObjects.clean_trap_into(trp, req.params)
+						MapObjects.place(engine, trp)
+					else:
+						MapObjects.place(engine, MapObjects.make(k, at, under, extra))
+		"dm_door":
+			# Open, close, lock, unlock a door; reveal a secret door to the players or hide it again.
+			if not dm:
+				return
+			var door := MapObjects.door_at(state, req.get("at", Vector2i(-1, -1)))
+			if door.is_empty():
+				return
+			match str(req.get("op", "")):
+				"open", "close":
+					var opening := str(req.op) == "open"
+					if not opening and MapObjects.close_blocked(engine, door) != "":
+						status.emit("Can't close it: %s." % MapObjects.close_blocked(engine, door))
+						return
+					MapObjects.set_door(engine, door, opening)
+					engine.sfx("door")
+				"lock":
+					door.locked = true
+					door.dc = clampi(int(req.get("dc", door.get("dc", 15))), 5, 30)
+					if door.get("open", false) and MapObjects.close_blocked(engine, door) == "":
+						MapObjects.set_door(engine, door, false)
+				"unlock":
+					door.locked = false
+				"reveal", "hide":
+					if not MapObjects.is_secret(door):
+						return
+					door.found = str(req.op) == "reveal"
+					if door.found:
+						engine.log_line("[color=#ffd166]🔍 A secret door is found.[/color]")
+				"spot":
+					door.spot = clampi(int(req.get("value", 15)), 1, 30)
+				"dc":
+					door.dc = clampi(int(req.get("value", 15)), 5, 30)
+				_:
+					return
+		"draw":
+			# Anyone draws a line on the map (Drawings): pts = [x0, y0, x1, y1, ...] in squares.
+			if Drawings.add(state, _drawer(peer), req.get("pts", []), req.get("col", ""), req.get("w", 3)).is_empty():
+				return
+		"draw_erase":
+			# Erase one line: your own, or (the DM) anyone's.
+			var dl := Drawings.find(state, int(req.get("id", -1)))
+			if dl.is_empty() or not Drawings.can_erase(dl, _drawer(peer), dm):
+				return
+			Drawings.erase(state, int(dl.id))
+		"draw_clear":
+			# Clear your own lines; the DM may clear every line (all: true).
+			if Drawings.clear(state, "" if dm and req.get("all", false) else _drawer(peer)) == 0:
+				return
+		"dm_lamp":
+			# Change a lamp's light (bright / dim ft), light it or put it out, or mark it part of the background picture.
+			if not dm:
+				return
+			var lamp: Dictionary = {}
+			for o in MapObjects.at(state, req.get("at", Vector2i(-1, -1))):
+				if MapObjects.is_lamp(o):
+					lamp = o
+			if lamp.is_empty() or not req.get("params", null) is Dictionary:
+				return
+			MapObjects.clean_lamp_into(lamp, req.params)
+		"dm_trap":
+			# Change a trap's settings, show it to the players or hide it, arm or disarm it, or set it off.
+			if not dm:
+				return
+			var trap: Dictionary = {}
+			for o in MapObjects.at(state, req.get("at", Vector2i(-1, -1))):
+				if MapObjects.is_trap(o):
+					trap = o
+			if trap.is_empty():
+				return
+			match str(req.get("op", "")):
+				"edit":
+					var p: Dictionary = req.get("params", {}) if req.get("params", null) is Dictionary else {}
+					if p.has("trap") and str(p.trap) != str(trap.get("trap", "")) and MapObjects.TRAPS.has(str(p.trap)):
+						# Another kind of trap: start from its preset, keeping where it is and whether it was found.
+						var fresh := MapObjects.make_trap(str(p.trap), trap.pos)
+						for key in trap.keys():
+							if not key in ["id", "k", "pos", "under", "hp", "max_hp", "found", "armed"]:
+								trap.erase(key)
+						for key in fresh:
+							if not key in ["pos", "found", "armed"]:
+								trap[key] = fresh[key]
+						trap.erase("name")
+					MapObjects.clean_trap_into(trap, p)
+				"reveal", "hide":
+					trap.found = str(req.op) == "reveal"
+				"arm", "disarm":
+					trap.armed = str(req.op) == "arm"
+					if trap.armed and int(trap.get("cell", -1)) == EngineBase.PIT:
+						# A pit made ready again: its lid back over it.
+						trap.erase("cell")
+						engine.set_cell(trap.pos, int(trap.get("under", EngineBase.FLOOR)))
+				"spring":
+					var victim: Dictionary = engine.creature_at(trap.pos)
+					if victim.is_empty():
+						status.emit("Nobody is standing on the trap.")
+						return
+					MapObjects.spring(engine, trap, victim)
+				_:
+					return
 		"dm_stream":
 			# Switch an endless map's growing on or off.
 			if dm and not state.get("stream", {}).is_empty():
@@ -938,6 +2018,43 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"dm_bg_layer":
 			# true: the background image is drawn instead of the terrain (which still sets the rules).
 			if dm: state.bg_top = bool(req.get("on", false))
+		"dm_bg_rect":
+			if dm:
+				_set_bg_rect(req)
+				_settle_creatures()
+		"dm_grid_style":
+			# The grid lines over the map: shown or hidden, colour and opacity ({} = the default look).
+			if dm:
+				var gs := BgAlign.clean_style(req.get("style", {}))
+				if gs.is_empty():
+					state.erase("grid_style")
+				else:
+					state.grid_style = gs
+		"dm_kick":
+			# Party tab: Kick (they may come back) or Kick and bar (not until the game closes).
+			if not dm or not _kick(int(req.get("pid", 0)), bool(req.get("bar", false))):
+				return
+			players_changed.emit()
+		"dm_unbar":
+			if not dm or not _unbar(str(req.get("name", ""))):
+				return
+			players_changed.emit()
+			return
+		"dm_allow_extra":
+			# "Players may bring a second character": checked when a player joins.
+			if dm:
+				state.allow_extra = bool(req.get("on", false))
+				engine.log_line("[color=#a59cb5]Players %s bring a second character when they join.[/color]" % ("may now" if state.allow_extra else "may no longer"))
+		"dm_handout", "dm_journal", "dm_note":
+			if dm:
+				_table_op(req)
+		"zz_fault":
+			# Tests only: change something, then hit a script error, to check the game rolls the request back.
+			if not debug_faults:
+				return
+			state.zz_touched = true
+			var broken: Dictionary = {}
+			state.zz_after = broken.no_such_field
 	_check_victory()
 	_broadcast(engine.events)
 	_maybe_run_ai()
@@ -1069,9 +2186,285 @@ func _set_hp(t: Dictionary, hp: int) -> void:
 		return
 	if before <= 0 and hp > 0:
 		engine.heal_creature(t, hp, {}, "DM")
+		# A creature knocked out wakes up (heal_creature only clears that when it gains hit points).
+		engine.remove_effects_where(t, func(e): return e.get("until_healed", false))
 		return
 	t.hp = hp
 	engine.log_line("DM sets %s to %d HP." % [t.name, hp])
+
+## dm_edit: the DM corrects a creature by hand. Any of these keys may be in the request:
+##   temp_hp: n · max_hp: n (kept through sheet changes as max_hp_adj) · slots: {level: slots left} · pact: left
+##   res: {resource id: uses left} · hd: {die: hit dice left} · death: {"s", "f", "stable"} (a dying character)
+##   end_conc: true · remove_effect: an effect's eid
+## Returns false when nothing changed.
+func _dm_edit(c: Dictionary, req: Dictionary) -> bool:
+	var notes: PackedStringArray = []
+	if req.has("temp_hp") and int(req.temp_hp) != int(c.temp_hp):
+		c.temp_hp = clampi(int(req.temp_hp), 0, 999)
+		notes.append("temporary HP %d" % c.temp_hp)
+	if req.has("max_hp"):
+		var want: int = clampi(int(req.max_hp), 1, 9999)
+		var diff: int = want - int(c.max_hp)
+		if diff != 0:
+			c.max_hp_adj = int(c.get("max_hp_adj", 0)) + diff
+			c.max_hp = want
+			c.hp = mini(int(c.hp), engine.eff_max_hp(c))
+			notes.append("hit point maximum %d" % want)
+	if req.get("slots", null) is Dictionary:
+		for k in req.slots:
+			var lv: int = int(k)
+			if lv < 1 or lv > c.slots_max.size():
+				continue
+			var mx: int = int(c.slots_max[lv - 1])
+			var left: int = clampi(int(req.slots[k]), 0, mx)
+			if mx - left != int(c.slots_used[lv - 1]):
+				c.slots_used[lv - 1] = mx - left
+				notes.append("level %d slots %d/%d" % [lv, left, mx])
+	if req.has("pact") and int(c.pact_max) > 0:
+		var pl: int = clampi(int(req.pact), 0, int(c.pact_max))
+		if int(c.pact_max) - pl != int(c.pact_used):
+			c.pact_used = int(c.pact_max) - pl
+			notes.append("pact slots %d/%d" % [pl, int(c.pact_max)])
+	if req.get("res", null) is Dictionary:
+		for k in req.res:
+			var r: Variant = c.resources.get(str(k), null)
+			if not r is Dictionary:
+				continue
+			var cur: int = clampi(int(req.res[k]), 0, int(r.get("max", 0)))
+			if cur != int(r.get("cur", 0)):
+				r.cur = cur
+				notes.append("%s %d/%d" % [str(r.get("name", k)), cur, int(r.get("max", 0))])
+	if req.get("hd", null) is Dictionary and c.get("hd_max", null) is Dictionary:
+		var used: Dictionary = c.get("hd_used", {}) if c.get("hd_used", null) is Dictionary else {}
+		for die in req.hd:
+			if not c.hd_max.has(die):
+				continue
+			var mx2: int = int(c.hd_max[die])
+			var left2: int = clampi(int(req.hd[die]), 0, mx2)
+			if mx2 - left2 != int(used.get(die, 0)):
+				used[die] = mx2 - left2
+				notes.append("hit dice %s %d/%d" % [str(die), left2, mx2])
+		c.hd_used = used
+	if req.get("death", null) is Dictionary and c.kind == "pc" and int(c.hp) <= 0 and not c.death.get("dead", false):
+		var ds: Dictionary = req.death
+		var s2: int = clampi(int(ds.get("s", c.death.s)), 0, 2)
+		var f2: int = clampi(int(ds.get("f", c.death.f)), 0, 2)
+		var st: bool = bool(ds.get("stable", c.death.get("stable", false)))
+		if s2 != int(c.death.s) or f2 != int(c.death.f) or st != bool(c.death.get("stable", false)):
+			c.death.s = s2
+			c.death.f = f2
+			c.death.stable = st
+			notes.append("death saves ✓%d ✗%d%s" % [s2, f2, ", stable" if st else ""])
+	if req.get("end_conc", false) and not c.get("conc", {}).is_empty():
+		var spn: String = str(c.conc.get("name", c.conc.get("spell", "a spell")))
+		engine.end_concentration(c, true)
+		notes.append("concentration on %s ended" % spn)
+	var eid: String = str(req.get("remove_effect", ""))
+	if eid != "":
+		for e in c.effects:
+			if str(e.get("eid", "")) == eid:
+				var en: String = str(e.get("name", "an effect"))
+				engine.remove_effect(c, eid)
+				notes.append("%s removed" % (en if en != "" else "an effect"))
+				break
+	if notes.is_empty():
+		return false
+	engine.log_line("[color=#a59cb5]DM edits %s: %s.[/color]" % [c.name, ", ".join(notes)])
+	return true
+
+# ================================================================ undo
+# Before each request the server keeps a copy of the state (and the character sheets). When the request has
+# gone through (_broadcast), that copy becomes an undo step, named after what was done; the last UNDO_MAX
+# are kept. A request that stops for a player's question (Shield? Counterspell?) or an on-hit choice (Divine
+# Smite?) stays one step with its answer. The DM undoes the newest step; a player may ask the DM to undo
+# their own last move, and the DM decides (undo_ask / undo_answer). The dice and log lines already shown stay
+# in each player's log, followed by a line saying what was undone.
+
+const UNDO_MAX := 20
+## Requests that change nothing worth undoing (or the undo machinery itself).
+const UNDO_SKIP := ["undo", "undo_ask", "undo_answer", "dm_save", "dm_kick", "dm_unbar", "set_auto_fix", "dm_auto_monsters",
+	"dm_scene_add", "dm_scene_copy", "dm_scene_blank", "dm_scene_edit", "dm_scene_set", "dm_scene_move", "dm_scene_remove", "dm_scene_show", "dm_scene_import",
+	"dm_handout", "dm_journal", "dm_note", "draw", "draw_erase", "draw_clear"]
+## Requests that change things outside the state (another scene, the roster, a character file's history):
+## going back past them would tear the game apart, so the steps before them are dropped.
+const UNDO_BREAK := ["dm_scene_go", "dm_roster", "set_sheet"]
+const UNDO_NAMES := {"dm_hp": "hit points", "dm_set_hp": "set hit points", "dm_fall": "a fall", "dm_edit": "an edit",
+	"dm_condition": "a condition", "dm_exhaustion": "exhaustion", "dm_start_combat": "start of combat", "dm_end_combat": "end of combat",
+	"dm_next_turn": "next turn", "dm_place_monster": "a monster placed", "dm_remove": "a creature removed", "dm_cells": "terrain painted",
+	"dm_bg_rect": "map picture aligned", "dm_inspiration": "Inspiration", "dm_short_rest": "a short rest", "dm_long_rest": "a long rest",
+	"dm_finish_rest": "the end of a rest", "dm_object": "an object", "dm_team": "a side switched", "dm_hidden": "hidden or revealed",
+	"roll": "a roll", "dm_call_check": "a check called", "call_roll": "a called check rolled", "dm_call_close": "a called check closed",
+	"dm_contest": "a contest", "dm_door": "a door", "dm_trap": "a trap", "dm_lamp": "a light"}
+
+var _undo: Array = []            # steps, newest last: {"id", "state", "sheets", "label", "peer", "type", "cid"}
+var _undo_open: Dictionary = {}  # the step the request now running will become
+var _undo_seq := 0
+var _ai_hold: Dictionary = {}    # after an undo: {"cid", "round"} of a turn the AI waits on until the DM plays it
+
+func _undo_clear() -> void:
+	_undo = []
+	_undo_open = {}
+	state.erase("undo_ask")
+	state.erase("undo")
+
+## Before a request: keep the state it starts from.
+func _undo_mark(peer: int, req: Dictionary) -> void:
+	var typ := str(req.get("type", ""))
+	if typ in UNDO_SKIP:
+		return
+	if typ in UNDO_BREAK:
+		_undo_clear()
+		return
+	# An on-hit choice (or anything else) while a hit waits for one finishes the attack: the same step.
+	if not state.get("pending_hit", {}).is_empty() and not _undo_open.is_empty():
+		return
+	# Dragging the map picture into place sends many requests; Done (final) closes the one step they make.
+	if typ == "dm_bg_rect" and not _undo.is_empty() and str(_undo[-1].get("merge", "")) == "bg_rect":
+		if bool(req.get("final", false)):
+			_undo[-1].erase("merge")
+		return
+	_undo_open = {"state": state.duplicate(true), "sheets": sheets.duplicate(true), "label": _undo_label(peer, req),
+		"peer": peer, "type": typ, "cid": str(req.get("cid", ""))}
+	if typ == "dm_bg_rect" and not bool(req.get("final", false)):
+		_undo_open.merge = "bg_rect"
+
+## A monster's (or an absent player's) turn played by the AI is a step of its own.
+func _undo_mark_ai(cur: Dictionary) -> void:
+	_undo_open = {"state": state.duplicate(true), "sheets": sheets.duplicate(true), "label": "%s's turn (AI)" % str(cur.get("name", "?")),
+		"peer": 1, "type": "ai", "cid": str(cur.get("id", ""))}
+
+## In _broadcast: the request is through (not waiting on a question), so its copy becomes the newest step.
+func _undo_push() -> void:
+	if _undo_open.is_empty() or not state.get("pending_fix", {}).is_empty() or not state.get("pending_hit", {}).is_empty():
+		return
+	# Nothing changed (a refused rename, a toggle set to what it was): nothing to undo.
+	if _undo_open.state == state and _undo_open.sheets == sheets:
+		_undo_open = {}
+		return
+	_undo_seq += 1
+	_undo_open.id = _undo_seq
+	_undo.append(_undo_open)
+	_undo_open = {}
+	while _undo.size() > UNDO_MAX:
+		_undo.pop_front()
+	# A player's request to undo their move lapses once something else has happened.
+	var ask: Dictionary = state.get("undo_ask", {})
+	if not ask.is_empty():
+		state.erase("undo_ask")
+		engine.log_line("[color=#a59cb5]%s's request to undo a move lapsed: the game moved on.[/color]" % str(ask.get("name", "A player")))
+
+## What players see of the undo list (state.undo): the newest step's name, whose it was, and how many there are.
+func _undo_publish() -> void:
+	if _undo.is_empty():
+		state.erase("undo")
+		return
+	var top: Dictionary = _undo[-1]
+	state.undo = {"n": _undo.size(), "id": int(top.id), "label": str(top.label), "peer": int(top.peer), "type": str(top.type), "cid": str(top.cid)}
+
+## A request left nothing to undo (it was refused, or changed nothing): forget its copy.
+func _undo_discard() -> void:
+	if state.get("pending_fix", {}).is_empty() and state.get("pending_hit", {}).is_empty():
+		_undo_open = {}
+
+func _undo_label(peer: int, req: Dictionary) -> String:
+	var typ := str(req.get("type", ""))
+	var c: Dictionary = engine.C(str(req.get("cid", "")))
+	var who: String = str(c.get("name", "someone"))
+	match typ:
+		"move":
+			return "%s moves" % who
+		"face":
+			return "%s turns to face another way" % who
+		"action":
+			var a: Dictionary = engine.find_action(c, str(req.get("aid", ""))) if not c.is_empty() else {}
+			return "%s: %s" % [who, str(a.get("name", str(req.get("aid", "an action"))))]
+		"end_turn":
+			return "%s ends the turn" % str(engine.current().get("name", who))
+		"ai_turn":
+			return "%s's turn (Auto Turn)" % str(engine.current().get("name", who))
+		"roll":
+			return "a %s roll" % str(req.get("kind", "check"))
+		"dm_edit":
+			return "DM: %s edited" % who
+	var nm2: String = str(UNDO_NAMES.get(typ, typ.trim_prefix("dm_").replace("_", " ")))
+	if typ.begins_with("dm_"):
+		return "DM: %s" % nm2
+	return "%s: %s" % [who, nm2] if not c.is_empty() else nm2
+
+## Go back one step. `by` names who did it in the log.
+func _undo_last(by: String) -> bool:
+	if _undo.is_empty():
+		status.emit("Nothing to undo.")
+		return false
+	var step: Dictionary = _undo.pop_back()
+	var old_sheets: Dictionary = sheets
+	var snap: Dictionary = step.state
+	# The log is history (chat lines too): it stays as it is.
+	var keep_log: Array = state.get("log", []).duplicate()
+	# The engine keeps a reference to this very dictionary, so it is refilled rather than replaced.
+	state.clear()
+	for k in snap:
+		state[k] = snap[k]
+	state.log = keep_log
+	_publish_journal()
+	sheets = step.sheets
+	state.erase("pending_fix")
+	state.erase("undo_ask")
+	_undo_open = {}
+	engine.fix_wait = {}
+	# Players who have left since: their creatures wait with the DM, as when a connection drops.
+	for o in engine.all_combatants():
+		if int(o.owner) != 1 and not players.has(int(o.owner)):
+			o.owner = 1
+			o.orphan = true
+	# The players' character files follow their sheets back.
+	for cid in sheets:
+		if not old_sheets.has(cid) or old_sheets[cid] != sheets[cid]:
+			var pc: Dictionary = engine.C(str(cid))
+			if not pc.is_empty():
+				_store_for_owner(pc, sheets[cid], "", {})
+	engine.events = []
+	engine.log_line("[color=#ffd166]↶ %s undid: %s. Rolls shown for it no longer count.[/color]" % [by, str(step.label)])
+	# A monster's turn that comes back waits for the DM (Run AI turn) instead of replaying straight away.
+	_ai_hold = {"cid": str(engine.current().get("id", "")), "round": int(state.get("round", 0))} if state.in_combat else {}
+	if state.in_combat and _should_auto(engine.current()):
+		engine.log_line("[color=#a59cb5]%s's turn waits: press Run AI turn (or play it) when ready.[/color]" % str(engine.current().get("name", "")))
+	var events: Array = [{"t": "undo", "id": int(step.id)}]
+	events.append_array(engine.events)
+	_broadcast(events)
+	_broadcast_sheets()
+	return true
+
+## undo / undo_ask / undo_answer requests (see _handle_op).
+func _undo_op(peer: int, req: Dictionary) -> void:
+	match str(req.get("type", "")):
+		"undo":
+			if peer == 1:
+				_undo_last(my_name if my_name != "" else "The DM")
+		"undo_ask":
+			# A player asks the DM to take back their own last move. Only while it is still the newest step.
+			if peer == 1 or _undo.is_empty() or not state.get("undo_ask", {}).is_empty():
+				return
+			var top: Dictionary = _undo[-1]
+			if str(top.type) != "move" or int(top.peer) != peer:
+				_tell(peer, "Only your own last move can be undone, and only before anything else happens.")
+				return
+			var pname: String = str(players.get(peer, {}).get("name", "A player"))
+			state.undo_ask = {"id": int(top.id), "peer": peer, "name": pname, "label": str(top.label)}
+			engine.events = []
+			engine.log_line("[color=#a59cb5]%s asks the DM to undo: %s.[/color]" % [pname, str(top.label)])
+			_broadcast(engine.events)
+		"undo_answer":
+			var ask: Dictionary = state.get("undo_ask", {})
+			if peer != 1 or ask.is_empty():
+				return
+			state.erase("undo_ask")
+			if bool(req.get("ok", false)) and not _undo.is_empty() and int(_undo[-1].id) == int(ask.id):
+				_undo_last("The DM (asked by %s)" % str(ask.name))
+				return
+			engine.events = []
+			engine.log_line("[color=#a59cb5]The DM keeps %s's move.[/color]" % str(ask.name))
+			_broadcast(engine.events)
 
 ## Exhaustion levels are stacked effects carrying mods.exhaustion = 1 each.
 func _change_exhaustion(t: Dictionary, delta: int) -> void:
@@ -1102,6 +2495,10 @@ func _set_initiative(c: Dictionary, val: int) -> void:
 ## Ability check, skill check or saving throw for each creature in `who`.
 ## req: kind ("check" | "save"), ability, skill (optional), dc (optional), damage (dice, optional),
 ## dtype, half (save for half). Damage is rolled once and applied to every creature that fails.
+## adv (+1 / -1) and mod (a flat bonus) come from the roll box; hidden (DM only): the DM rolls behind the
+## screen and players only see that a roll was made; group (DM only, a check with a DC): the group succeeds
+## when at least half succeed (PHB p.175). Checks go through CombatEngine.ability_check, saves through
+## EngineBase.saving_throw, so every buff and penalty counts.
 func _group_roll(who: Array, req: Dictionary) -> void:
 	if who.is_empty():
 		return
@@ -1113,6 +2510,14 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 		skill = ""
 	var ab: String = str(req.get("ability", Crafting.TOOL_ABILITY.get(tool, Data.SKILLS.get(skill, "dex"))))
 	var dc: int = int(req.get("dc", 0))
+	var adv: int = clampi(int(req.get("adv", 0)), -1, 1)
+	var mod: int = clampi(int(req.get("mod", 0)), -20, 20)
+	var hidden: bool = bool(req.get("hidden", false))
+	var group: bool = bool(req.get("group", false)) and kind == "check" and dc > 0 and who.size() > 1
+	var ev0: int = engine.events.size()
+	var was_ask: bool = engine.fix_ask
+	if hidden:
+		engine.fix_ask = false   # a secret roll asks the player nothing (that would give it away)
 	var dmg_expr: String = str(req.get("damage", "")).strip_edges()
 	var dmg_total := 0
 	if dmg_expr != "" and dc > 0:
@@ -1124,46 +2529,37 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 	var what: String = (skill.replace("_", " ").capitalize() if skill != "" else Data.ABILITY_NAMES.get(ab, ab)) + (" save" if kind == "save" else " check")
 	if tool != "":
 		what = "%s (%s) check" % [Data.ABILITY_NAMES.get(ab, ab), Crafting.tool_name(tool)]
-	engine.log_line("[color=#ffd166]%s%s[/color]" % [what, (" (DC %d)" % dc) if dc > 0 else ""])
+	var extras: PackedStringArray = []
+	if adv != 0:
+		extras.append("with advantage" if adv > 0 else "with disadvantage")
+	if mod != 0:
+		extras.append(Rules.fmt_mod(mod))
+	engine.log_line("[color=#ffd166]%s%s%s%s[/color]" % [what, (" (DC %d)" % dc) if dc > 0 else "", (", %s" % ", ".join(extras)) if not extras.is_empty() else "",
+		" (group check)" if group else ""])
+	var rolled := 0
+	var passed := 0
 	for t in who:
 		if not engine.alive(t):
 			continue
 		var ok := true
 		if kind == "save":
 			if dc > 0:
-				ok = engine.saving_throw(t, ab, dc, {}, {})
+				ok = engine.saving_throw(t, ab, dc, {}, {"adv": adv, "mod": mod})
 			else:
-				var b: int = int(t.save_bonus.get(ab, engine.ability_mod(t, ab))) + engine._aura_of_protection(t)
-				var adv: int = -1 if engine.exhaustion(t) >= 3 or (ab == "dex" and engine.has_cond(t, "restrained")) else 0
-				var r = Dice.roll_d20(adv, t.tags.has("halfling_lucky"))
+				var b: int = int(t.save_bonus.get(ab, engine.ability_mod(t, ab))) + engine._aura_of_protection(t) + mod
+				var sdis: bool = adv < 0 or engine.exhaustion(t) >= 3 or (ab == "dex" and engine.has_cond(t, "restrained"))
+				var sadv: bool = adv > 0 or (not hidden and engine.spend_inspiration(t, "%s save" % ab.to_upper()))
+				var a: int = 1 if sadv and not sdis else (-1 if sdis and not sadv else 0)
+				var r = Dice.roll_d20(a, t.tags.has("halfling_lucky"))
 				engine.dice_event(t.id, ab.to_upper() + " save", EngineBase.d20_faces(r), b, int(r.roll) + b)
-				engine.log_line("  %s %s save: %d%s %s = [b]%d[/b]" % [engine.nm(t), ab.to_upper(), r.roll, " (dis)" if adv < 0 else "", Rules.fmt_mod(b), int(r.roll) + b])
+				engine.log_line("  %s %s save: %d%s %s = [b]%d[/b]" % [engine.nm(t), ab.to_upper(), r.roll, " (adv)" if a > 0 else (" (dis)" if a < 0 else ""), Rules.fmt_mod(b), int(r.roll) + b])
 		else:
-			var b2: int = engine.ability_mod(t, ab)
-			if skill != "":
-				b2 = engine.skill_bonus(t, skill)   # Knowledge of the Ages adds proficiency
-			var note := ""
-			if tool != "" and t.get("kind", "") == "pc":
-				b2 = Crafting.check_bonus(t, tool, ab)
-				if tool in t.get("tool_exp", []):
-					note = " (expertise)"
-				elif tool in t.get("tools", []):
-					note = " (proficient)"
-				# PHB p.154: the check is made with the tool. Without it, the DM decides; the log says so.
-				if t.get("inventory", null) is Array and not Crafting.VEHICLES.has(tool) and not Inventory.has_item(t, tool):
-					note += " [color=#e8b84a](no %s in the pack)[/color]" % Crafting.tool_name(tool).to_lower()
-			# Disadvantage on ability checks: exhaustion, poisoned, frightened (5e 2014).
-			var dis: bool = engine.exhaustion(t) >= 1 or engine.has_cond(t, "poisoned") or engine.has_cond(t, "frightened")
-			# Blessing of the Trickster: advantage on Stealth checks.
-			var adv2: int = (1 if engine.skill_adv(t, skill) or (skill == "" and tool == "" and engine.check_adv(t, ab)) else 0) - (1 if dis else 0)
-			var r2 = Dice.roll_d20(adv2, t.tags.has("halfling_lucky"))
-			var tot: int = int(r2.roll) + b2
-			# Emboldening Bond's d4 on a check that falls short.
-			tot += engine.check_helpers(t, tot, dc, what.replace(" check", ""))
-			ok = dc <= 0 or tot >= dc
-			engine.dice_event(t.id, what.replace(" check", "") + ((" · DC %d" % dc) if dc > 0 else ""), EngineBase.d20_faces(r2), b2, tot, ("SUCCESS" if ok else "FAIL") if dc > 0 else "")
-			engine.log_line("  %s: %d%s %s = [b]%d[/b]%s%s" % [engine.nm(t), r2.roll, " (dis)" if dis else "", Rules.fmt_mod(b2), tot, note,
-				("  [color=%s]%s[/color]" % ["#7fdc7f" if ok else "#ff7f7f", "SUCCESS" if ok else "FAIL"]) if dc > 0 else ""])
+			var res: Dictionary = engine.ability_check(t, {"ability": ab, "skill": skill, "tool": tool, "dc": dc, "adv": adv, "mod": mod,
+				"hidden": hidden, "label": what.replace(" check", ""), "note": _tool_note(t, tool)})
+			ok = bool(res.ok)
+		rolled += 1
+		if ok:
+			passed += 1
 		if dmg_total > 0:
 			var amt: int = dmg_total if not ok else (dmg_total / 2 if req.get("half", true) else 0)
 			# Evasion: no damage on a successful DEX save for half, half on a failure.
@@ -1171,6 +2567,213 @@ func _group_roll(who: Array, req: Dictionary) -> void:
 				amt = 0 if ok else dmg_total / 2
 			if amt > 0:
 				engine.apply_damage(t, [{"amount": amt, "type": str(req.get("dtype", "untyped"))}], {}, {"magic": true})
+	if group and rolled > 0:
+		engine.log_line(_group_verdict(passed, rolled))
+	if hidden:
+		engine.fix_ask = was_ask
+		_hide_rolls(ev0, "[color=#a59cb5]🎲 The DM rolls behind the screen.[/color]")
+
+## A group check (PHB p.175): the group succeeds if at least half its members succeed.
+func _group_verdict(passed: int, rolled: int) -> String:
+	var ok: bool = passed * 2 >= rolled
+	return "[color=%s]Group check: %d of %d succeed, so the group %s.[/color]" % ["#7fdc7f" if ok else "#ff7f7f", passed, rolled, "succeeds" if ok else "fails"]
+
+## The log line's note for a check with a tool: proficiency, expertise, or no such tool in the pack (PHB p.154:
+## the check is made with the tool; without it the DM decides, so the log says so).
+func _tool_note(t: Dictionary, tool: String) -> String:
+	if tool == "" or t.get("kind", "") != "pc":
+		return ""
+	var note := ""
+	if tool in t.get("tool_exp", []):
+		note = " (expertise)"
+	elif tool in t.get("tools", []):
+		note = " (proficient)"
+	if t.get("inventory", null) is Array and not Crafting.VEHICLES.has(tool) and not Inventory.has_item(t, tool):
+		note += " [color=#e8b84a](no %s in the pack)[/color]" % Crafting.tool_name(tool).to_lower()
+	return note
+
+## A roll the DM made in secret: everything it put in the log and the dice tray since event `ev0` goes to the
+## DM alone (the chat panel), and players see `public` instead.
+func _hide_rolls(ev0: int, public: String) -> void:
+	var kept: Array = []
+	var gone := 0
+	for i in engine.events.size():
+		var e: Dictionary = engine.events[i]
+		if i >= ev0 and str(e.get("t", "")) in ["log", "dice", "float"]:
+			if e.t == "log":
+				_dm_notes.append(str(e.text).strip_edges())
+				gone += 1
+			continue
+		kept.append(e)
+	engine.events = kept
+	state.log = state.log.slice(0, maxi(0, state.log.size() - gone))
+	engine.log_line(public)
+
+# ================================================================ called checks
+# The DM calls for a check (Session request dm_call_check): picks the check, an optional DC and the creatures.
+# Each creature's player gets a prompt and rolls their own (call_roll), with everything their character brings
+# (CombatEngine.ability_check). The DC stays on the host (_call_dc): the shared state carries only who has rolled
+# and their totals, so players see totals and never the DC or the verdict (user's poll, 2026-11-29); the DM
+# sees each verdict privately and the group verdict once everyone has rolled. Nothing times out: the DM can roll
+# for anyone still waiting (cid "*"). state.check_calls: [{id, label, ability, skill, tool, cids, rolled
+# {cid: total}, group, adv, mod, has_dc}].
+
+var _call_dc: Dictionary = {}   # called check id -> DC (0 = none). Host only.
+var _dm_notes: Array = []       # lines for the DM alone, shown when the request goes through (_broadcast)
+
+## The DC of an open called check (0 if none, or on a player's machine).
+func call_dc(id: String) -> int:
+	return int(_call_dc.get(id, 0))
+
+## What a check request rolls: {ability, skill, tool, label} from kind/ability/skill/tool, or from a roll-box
+## pick ("skill:stealth", "check:str", "tool:thieves_tools"). {} for anything else (a save).
+func _check_spec(req: Dictionary) -> Dictionary:
+	var pick: String = str(req.get("pick", ""))
+	var tool := ""
+	var skill := ""
+	var ab := ""
+	if pick != "":
+		var parts: PackedStringArray = pick.split(":")
+		if parts.size() != 2:
+			return {}
+		match parts[0]:
+			"skill": skill = parts[1]
+			"check": ab = parts[1]
+			"tool": tool = parts[1]
+			_: return {}
+	else:
+		if str(req.get("kind", "check")) != "check":
+			return {}
+		tool = str(req.get("tool", ""))
+		skill = str(req.get("skill", ""))
+		ab = str(req.get("ability", ""))
+	if tool != "":
+		if not Crafting.is_tool_id(tool):
+			return {}
+		skill = ""
+		ab = str(Crafting.TOOL_ABILITY.get(tool, "dex"))
+	elif skill != "":
+		if not Data.SKILLS.has(skill):
+			return {}
+		if ab == "":
+			ab = str(Data.SKILLS[skill])
+	if not ab in Data.ABILITIES:
+		return {}
+	var label: String = Crafting.tool_name(tool) if tool != "" else (skill.replace("_", " ").capitalize() if skill != "" else str(Data.ABILITY_NAMES.get(ab, ab)))
+	return {"ability": ab, "skill": skill, "tool": tool, "label": label}
+
+func _find_call(id: String) -> Dictionary:
+	for cl in state.get("check_calls", []):
+		if str(cl.id) == id:
+			return cl
+	return {}
+
+## The creatures a called check still waits on (on the map, alive, not yet rolled).
+func call_waiting(cl: Dictionary) -> Array:
+	return cl.get("cids", []).filter(func(cid): return not cl.get("rolled", {}).has(str(cid)) and engine.alive(engine.C(str(cid))))
+
+## dm_call_check {cids, kind/ability/skill/tool, dc, group, adv, mod, helper}: open a called check.
+func _call_check(req: Dictionary) -> bool:
+	var who: Array = _targets(req).filter(func(t): return engine.alive(t))
+	var spec := _check_spec(req)
+	if who.is_empty() or spec.is_empty():
+		return false
+	var dc: int = clampi(int(req.get("dc", 0)), 0, 40)
+	var id: String = engine.new_id("call")
+	var cids: Array = []
+	var names: PackedStringArray = []
+	for t in who:
+		cids.append(str(t.id))
+		names.append(str(t.name))
+	var cl := {"id": id, "label": spec.label, "ability": spec.ability, "skill": spec.skill, "tool": spec.tool, "cids": cids, "rolled": {},
+		"group": bool(req.get("group", false)) and cids.size() > 1, "adv": clampi(int(req.get("adv", 0)), -1, 1),
+		"mod": clampi(int(req.get("mod", 0)), -20, 20), "has_dc": dc > 0}
+	_call_dc[id] = dc
+	var calls: Array = state.get("check_calls", [])
+	calls.append(cl)
+	state.check_calls = calls
+	engine.log_line("[color=#ffd166]📣 The DM calls for a %s check%s from %s.[/color]" % [spec.label, " (group check)" if cl.group else "", ", ".join(names)])
+	# A helper the DM ticked (PHB p.175): advantage on the helped creature's roll.
+	var helper: Dictionary = engine.C(str(req.get("helper", "")))
+	if not helper.is_empty() and who.size() == 1 and helper.id != who[0].id and engine.conscious(helper):
+		engine.give_help(helper, who[0])
+	if dc > 0:
+		_dm_notes.append("%s check: DC %d (hidden from the players)." % [spec.label, dc])
+	return true
+
+## call_roll {id, cid}: roll a called check for a creature you control; the DM can roll for anyone, or with
+## cid "*" for everyone still waiting.
+func _call_roll(peer: int, req: Dictionary) -> bool:
+	var cl := _find_call(str(req.get("id", "")))
+	if cl.is_empty():
+		return false
+	var cid: String = str(req.get("cid", ""))
+	var ids: Array = call_waiting(cl) if cid == "*" and peer == 1 else [cid]
+	var dc: int = call_dc(str(cl.id))
+	var any := false
+	for id in ids:
+		var t: Dictionary = engine.C(str(id))
+		if t.is_empty() or not str(id) in cl.cids or cl.rolled.has(str(id)) or not can_control(peer, t) or not engine.alive(t):
+			continue
+		var res: Dictionary = engine.ability_check(t, {"ability": cl.ability, "skill": cl.skill, "tool": cl.tool, "dc": dc,
+			"adv": int(cl.adv), "mod": int(cl.mod), "show_dc": false, "label": str(cl.label), "note": _tool_note(t, str(cl.tool))})
+		cl.rolled[str(id)] = int(res.total)
+		if dc > 0:
+			_dm_notes.append("%s's %s: %d against DC %d: %s." % [t.name, cl.label, int(res.total), dc, "success" if res.ok else "FAIL"])
+		any = true
+	if not any:
+		return false
+	if call_waiting(cl).is_empty():
+		engine.log_line("[color=#a59cb5]Everyone has rolled the %s check.[/color]" % cl.label)
+		if dc > 0:
+			var passed := 0
+			for k in cl.rolled:
+				if int(cl.rolled[k]) >= dc:
+					passed += 1
+			_dm_notes.append(_group_verdict(passed, cl.rolled.size()) if cl.group else "%d of %d succeed against DC %d." % [passed, cl.rolled.size(), dc])
+	return true
+
+## dm_call_close {id}: the DM is done with a called check (its prompt goes away for anyone who hadn't rolled).
+func _call_close(id: String) -> bool:
+	var calls: Array = state.get("check_calls", [])
+	for i in calls.size():
+		if str(calls[i].id) == id:
+			calls.remove_at(i)
+			state.check_calls = calls
+			return true
+	return false
+
+## dm_contest {a, b, a_pick, b_pick, hidden, adv_a, adv_b}: a contest (PHB p.174). Both roll; the higher total
+## wins; a tie leaves things as they were. The second creature knows the total to beat, so its bonus dice are
+## only spent automatically when they could win it.
+func _contest(req: Dictionary) -> bool:
+	var a: Dictionary = engine.C(str(req.get("a", "")))
+	var b: Dictionary = engine.C(str(req.get("b", "")))
+	var oa := _check_spec({"pick": str(req.get("a_pick", ""))})
+	var ob := _check_spec({"pick": str(req.get("b_pick", ""))})
+	if a.is_empty() or b.is_empty() or a.id == b.id or oa.is_empty() or ob.is_empty() or not engine.alive(a) or not engine.alive(b):
+		return false
+	var hidden: bool = bool(req.get("hidden", false))
+	var ev0: int = engine.events.size()
+	var was_ask: bool = engine.fix_ask
+	if hidden:
+		engine.fix_ask = false
+	engine.log_line("[color=#ffd166]Contest: %s (%s) against %s (%s)[/color]" % [a.name, oa.label, b.name, ob.label])
+	oa.merge({"against": b, "hidden": hidden, "adv": clampi(int(req.get("adv_a", 0)), -1, 1)}, true)
+	var ra: Dictionary = engine.ability_check(a, oa)
+	ob.merge({"against": a, "hidden": hidden, "adv": clampi(int(req.get("adv_b", 0)), -1, 1), "vs": int(ra.total)}, true)
+	var rb: Dictionary = engine.ability_check(b, ob)
+	var ta: int = int(ra.total)
+	var tb: int = int(rb.total)
+	if ta == tb:
+		engine.log_line("[color=#a59cb5]A tie (%d each): the situation stays as it was.[/color]" % ta)
+	else:
+		var w: Dictionary = a if ta > tb else b
+		engine.log_line("[color=#7fdc7f]%s wins the contest (%d to %d).[/color]" % [w.name, maxi(ta, tb), mini(ta, tb)])
+	if hidden:
+		engine.fix_ask = was_ask
+		_hide_rolls(ev0, "[color=#a59cb5]🎲 The DM rolls a contest behind the screen.[/color]")
+	return true
 
 func _check_victory() -> void:
 	var side = engine.side_defeated()
@@ -1200,6 +2803,9 @@ func _maybe_run_ai() -> void:
 	var cur = engine.current()
 	if not _should_auto(cur):
 		return
+	# The DM just undid back into this turn: it waits for them (Run AI turn) instead of replaying at once.
+	if str(_ai_hold.get("cid", "")) == str(cur.id) and int(_ai_hold.get("round", -1)) == int(state.get("round", 0)):
+		return
 	_ai_busy = true
 	await get_tree().create_timer(AI_DELAY).timeout
 	_ai_busy = false
@@ -1214,10 +2820,14 @@ func _run_ai_now(use_resources := true, allow_move := true) -> void:
 		return
 	# Called from _handle (Auto Turn), the request has already begun; on its own (a monster's turn) it starts here.
 	if not _in_handle:
+		if not _fix_replaying:
+			_undo_mark_ai(cur)
 		_fix_begin(func(): _run_ai_now(use_resources, allow_move))
+	_ai_hold = {}
 	engine.events = []
 	ai.use_resources = use_resources
 	ai.allow_move = allow_move
+	state.legendary_auto = auto_monsters
 	ai.run_turn(cur)
 	ai.use_resources = true
 	ai.allow_move = true
@@ -1228,6 +2838,7 @@ func _run_ai_now(use_resources := true, allow_move := true) -> void:
 	_broadcast(engine.events)
 	if not _in_handle:
 		engine.fix_ask = false
+		_undo_discard()
 	_maybe_run_ai()
 
 ## Set (or clear, with "") the map's background image and push its bytes to every player.
@@ -1235,6 +2846,10 @@ func _set_background(key: String, fit := false) -> void:
 	if key != "" and CharacterStore.bg_texture(key) == null:
 		status.emit("That image could not be loaded.")
 		return
+	# A different picture starts stretched over the map again (a re-made copy of the same one keeps its place).
+	if key != str(state.get("bg", "")) and (key == "" or CharacterStore.bg_original_of(key) == "" \
+			or CharacterStore.bg_original_of(key) != CharacterStore.bg_original_of(str(state.get("bg", "")))):
+		state.erase("bg_rect")
 	state.bg = key
 	if key == "":
 		return
@@ -1245,12 +2860,29 @@ func _set_background(key: String, fit := false) -> void:
 
 func _send_bg(key: String) -> void:
 	# Backstage, the image waits: the players get it when the party arrives there (_load_map sends it).
-	if key != "" and not _backstage and multiplayer.multiplayer_peer is ENetMultiplayerPeer:
-		_rpc_bg.rpc(key, CharacterStore.get_bg_bytes(key))
+	if key != "" and not _backstage:
+		_offer_bg(key)
+
+## dm_bg_rect: where the picture sits, in squares ([] = stretched over the map). With w and h the map is resized in
+## the same step ("this image is 30 by 20 squares", "crop map to image"). `final` (the DM pressed Done) also
+## re-makes the stored copy at the right resolution for that placement.
+func _set_bg_rect(req: Dictionary) -> void:
+	if req.has("w") and req.has("h"):
+		_resize(int(req.w), int(req.h))
+	var r := BgAlign.clean_rect(req.get("rect", []))
+	if r.is_empty():
+		state.erase("bg_rect")
+	else:
+		state.bg_rect = r
+	if bool(req.get("final", false)) and str(state.get("bg", "")) != "" and not r.is_empty():
+		var nk := CharacterStore.rebake(str(state.bg), r)
+		if nk != str(state.bg) and CharacterStore.bg_texture(nk) != null:
+			state.bg = nk
+			_send_bg(nk)
 
 func _resize(w: int, h: int) -> void:
-	w = clampi(w, 8, 80)
-	h = clampi(h, 8, 60)
+	w = clampi(w, BgAlign.MIN_MAP, BgAlign.MAX_MAP_W)
+	h = clampi(h, BgAlign.MIN_MAP, BgAlign.MAX_MAP_H)
 	var cells = PackedByteArray()
 	cells.resize(w * h)
 	cells.fill(EngineBase.FLOOR)
@@ -1334,6 +2966,10 @@ func map_snapshot() -> Dictionary:
 		if Data.custom_monsters.has(m.mid):
 			custom[m.mid] = Data.custom_monsters[m.mid]
 	var snap := {"name": state.name, "w": state.w, "h": state.h, "cells": Array(state.cells), "monsters": mons, "spawns": spawns, "theme": state.get("theme", "stone"), "bg": state.get("bg", ""), "bg_top": bool(state.get("bg_top", false)), "custom_monsters": custom, "fog": Fog.settings(state), "light": Lighting.ambient_name(state)}
+	if not BgAlign.clean_rect(state.get("bg_rect", [])).is_empty():
+		snap.bg_rect = BgAlign.clean_rect(state.bg_rect)
+	if not BgAlign.clean_style(state.get("grid_style", {})).is_empty():
+		snap.grid_style = BgAlign.clean_style(state.grid_style)
 	var ground: PackedByteArray = state.get("ground", PackedByteArray())
 	if ground.size() == state.w * state.h or not state.get("props", []).is_empty() or not state.get("labels", []).is_empty():
 		snap.ground = Array(ground) if ground.size() == state.w * state.h else []
@@ -1341,6 +2977,8 @@ func map_snapshot() -> Dictionary:
 		snap.labels = state.get("labels", []).duplicate(true)
 	if not MapObjects.list(state).is_empty():
 		snap.objects = MapObjects.to_map(state.objects)
+	if not state.get("drawings", []).is_empty():
+		snap.drawings = state.drawings.duplicate(true)
 	if not state.get("stream", {}).is_empty():
 		snap.stream = state.stream.duplicate(true)
 	return snap
@@ -1363,6 +3001,13 @@ func _load_dressing(m: Dictionary, w: int, h: int) -> void:
 			labels.append({"text": str(l.text).left(60), "x": clampf(float(l.get("x", 0)), 0, w), "y": clampf(float(l.get("y", 0)), 0, h),
 				"kind": str(l.get("kind", "")).left(16), "style": str(l.get("style", "")).left(8)})
 	state.labels = labels.slice(0, 200)
+	state.drawings = Drawings.load_from(m.get("drawings", []), w, h)
+	state.draw_seq = state.drawings.size()
+
+## Who owns a line drawn by `peer` (Drawings): "DM" for the DM, otherwise the player's name, which stays the same
+## from one session to the next (a peer id doesn't).
+func _drawer(peer: int) -> String:
+	return "DM" if peer == 1 else str(players.get(peer, {}).get("name", "player %d" % peer))
 
 ## Load a map. `live` (from the scene book, see _capture_scene) brings back a scene as the party left it: its
 ## creatures with their wounds, hidden monsters, objects (opened chests, smashed walls), things on the ground
@@ -1398,6 +3043,17 @@ func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 			CharacterStore.save_custom_monster(m.custom_monsters[mid])
 	state.bg = str(m.get("bg", ""))
 	state.bg_top = bool(m.get("bg_top", false))
+	# Where the picture sits and how the grid looks (maps saved before these existed: stretched, default grid).
+	var br := BgAlign.clean_rect(m.get("bg_rect", []))
+	if br.is_empty():
+		state.erase("bg_rect")
+	else:
+		state.bg_rect = br
+	var gst := BgAlign.clean_style(m.get("grid_style", {}))
+	if gst.is_empty():
+		state.erase("grid_style")
+	else:
+		state.grid_style = gst
 	if state.bg != "" and CharacterStore.bg_texture(state.bg) == null:
 		state.bg = ""
 	_send_bg(state.bg)
@@ -1415,6 +3071,11 @@ func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 	for c in engine.all_combatants():
 		engine.remove_effects_where(c, func(e): return e.get("tag", "") == "rope_trick")
 	state.ropes = []
+	# A game saved where it stood (not a scene the party walked out of) resumes with its spell zones and ropes.
+	if live.get("zones", null) is Array:
+		state.zones = live.zones.duplicate(true)
+	if live.get("ropes", null) is Array:
+		state.ropes = live.ropes.duplicate(true)
 	var sp: Array = []
 	for p in m.get("spawns", []):
 		sp.append(Vector2i(int(p[0]), int(p[1])))
@@ -1480,6 +3141,10 @@ func _ensure_active_scene() -> void:
 	scenes[id] = {"id": id, "name": str(state.name), "shown": true, "map": {}, "live": {}}
 	scene_order.push_front(id)
 	active_scene = id
+	# Characters that went away before the game had a scene book left from this very map.
+	for e in roster.values():
+		if str(e.get("scene", "")) == "":
+			e.scene = id
 
 ## Add a map (MapGenerator output, a saved map, a snapshot) to the book, hidden from players. A map without
 ## fog settings gets the default (heavy) fog, so loading it later never reveals more than the party sees.
@@ -1509,20 +3174,29 @@ func _travelers() -> Dictionary:
 	while grew:
 		grew = false
 		for c in engine.all_combatants():
-			if not out.has(c.id) and out.has(str(c.get("summoner", ""))):
+			# Their summons, and whatever they are riding.
+			if not out.has(c.id) and (out.has(str(c.get("summoner", ""))) or (c.has("rider") and out.has(str(c.rider)) and not engine.rider_of(c).is_empty())):
 				out[c.id] = true
 				grew = true
 	return out
 
 ## Write the live map back into its scene record: the terrain as a map snapshot, plus everything that has
 ## changed since it was loaded (see _load_map's `live`).
-func _capture_scene() -> void:
+## `leaving`: the party is moving on (go_to_scene). Otherwise the game is being saved where it stands, and the
+## scene keeps everything the campaign roster doesn't (see _capture_into).
+func _capture_scene(leaving := true) -> void:
 	if active_scene == "" or not scenes.has(active_scene):
 		return
-	var sc: Dictionary = scenes[active_scene]
+	_capture_into(scenes[active_scene], leaving)
+
+## Fill a scene record from the live map. When the party leaves, the travellers go with it and nothing of
+## theirs stays (their spells on the creatures here, their spell zones). When the game is saved in place, the
+## player characters and their companions go to the roster instead (_capture_roster), every other creature
+## stays as it is, and the spell zones and open Rope Tricks are kept for the game to resume with.
+func _capture_into(sc: Dictionary, leaving: bool) -> void:
 	sc.map = map_snapshot()
 	sc.name = str(state.name)
-	var travel := _travelers()
+	var travel: Dictionary = _travelers() if leaving else _roster_keeps()
 	var stay: Array = []
 	var stay_ids := {}
 	for c in engine.all_combatants():
@@ -1532,11 +3206,15 @@ func _capture_scene() -> void:
 		if travel.has(c.id):
 			continue
 		var d: Dictionary = c.duplicate(true)
-		# Effects that came from someone leaving with the party (a PC's Hex, a grapple) don't stay behind.
-		d.effects = d.get("effects", []).filter(func(e): return str(e.get("src", "")) == "" or stay_ids.has(str(e.src)) or state.get("reserve", {}).has(str(e.src)))
+		if leaving:
+			# Effects that came from someone leaving with the party (a PC's Hex, a grapple) don't stay behind.
+			d.effects = d.get("effects", []).filter(func(e): return str(e.get("src", "")) == "" or stay_ids.has(str(e.src)) or state.get("reserve", {}).has(str(e.src)))
 		stay.append(d)
 	sc.live = {"creatures": stay, "reserve": state.get("reserve", {}).duplicate(true), "items": state.get("items", []).duplicate(true),
 		"objects": state.get("objects", []).duplicate(true), "seen": state.get("fog_seen", {}).duplicate(true)}
+	if not leaving:
+		sc.live.zones = state.get("zones", []).duplicate(true)
+		sc.live.ropes = state.get("ropes", []).duplicate(true)
 
 ## Put a scene's creatures back on the map. An id already in use (a scene from an earlier session) gets a new
 ## one; new ids always come after every id in the book.
@@ -1558,6 +3236,12 @@ func _bump_next_id() -> void:
 		for c in live.get("creatures", []):
 			ids.append(c.id)
 		ids.append_array(live.get("reserve", {}).keys())
+	# Characters on the away list come back under their old ids (spells on others still point at them).
+	for cid in roster:
+		var e: Dictionary = roster[cid]
+		ids.append(str(e.get("c", {}).get("id", "")))
+		for m in e.get("companions", []):
+			ids.append(str(m.get("id", "")))
 	for id in ids:
 		var digits := str(id).substr(1)
 		if digits.is_valid_int():
@@ -1571,7 +3255,7 @@ func go_to_scene(id: String) -> void:
 		return
 	if state.in_combat:
 		engine.end_combat()
-	_capture_scene()
+	_capture_scene(true)
 	var travel := _travelers()
 	# Familiars, summons and the players' other creatures are set aside so loading the map doesn't drop them.
 	var carried: Array = []
@@ -1586,9 +3270,13 @@ func go_to_scene(id: String) -> void:
 	_load_map(sc.map, sc.live)
 	state.name = str(sc.name)
 	for c in carried:
-		var lead: Dictionary = engine.C(str(c.get("summoner", "")))
 		state.combatants[c.id] = c
+		# A mount arrives under its rider; a familiar or summon beside whoever called it.
+		var lead: Dictionary = engine.rider_of(c) if c.has("rider") else {}
+		if lead.is_empty():
+			lead = engine.C(str(c.get("summoner", "")))
 		c.pos = _fit_near(c, lead.pos if not lead.is_empty() else _spawn_cell())
+	engine.settle_mounts()
 	for c in engine.all_combatants():
 		if travel.has(c.id):
 			engine.remove_effects_where(c, func(e): return str(e.get("src", "")) != "" and not travel.has(str(e.src)))
@@ -1653,6 +3341,8 @@ func scene_view(id: String, full: bool) -> Dictionary:
 			for c in live.get("reserve", {}).values():
 				v.monsters.append({"mid": str(c.get("monster_id", "")), "x": c.pos.x, "y": c.pos.y, "hidden": true})
 		return v
+	# Players never see a hidden trap or secret door in a scene picture either.
+	v.objects = v.objects.filter(func(o): return not (o is Dictionary and MapObjects.hidden(o)))
 	if fog.mode == "hard":
 		var mask := PackedByteArray()
 		mask.resize(w * h)
@@ -1706,7 +3396,7 @@ func _scene_op(req: Dictionary) -> void:
 			snap.name = "%s (copy)" % state.name
 			add_scene(snap)
 		"dm_scene_blank":
-			var nid := add_scene(_blank_map(clampi(int(req.get("w", state.w)), 8, 80), clampi(int(req.get("h", state.h)), 8, 60)))
+			var nid := add_scene(_blank_map(clampi(int(req.get("w", state.w)), BgAlign.MIN_MAP, BgAlign.MAX_MAP_W), clampi(int(req.get("h", state.h)), BgAlign.MIN_MAP, BgAlign.MAX_MAP_H)))
 			if req.get("edit", false):
 				open_backstage(nid)
 		"dm_scene_go":
@@ -1767,6 +3457,7 @@ func _scene_op(req: Dictionary) -> void:
 				status.emit("Scene removed: %s." % scenes[id].name)
 				scenes.erase(id)
 				scene_order.erase(id)
+				scene_notes.erase(id)   # its DM notes go with it
 		"dm_scene_show":
 			# Put a scene on every player's screen (fog of war applied, no monsters).
 			if scenes.has(id):
@@ -1796,14 +3487,23 @@ func open_campaign(name: String) -> void:
 	if campaign_name.validate_filename() == "":
 		campaign_name = ""
 		return
+	roster = {}
+	_save_dirty = false
+	_was_fighting = false
+	last_save = {"t": 0, "ok": true, "error": ""}
 	var book: Dictionary = CharacterStore.load_campaign(campaign_name)
 	if book.is_empty():
+		start_rested = false
 		return
+	var from_backup := CharacterStore.campaign_loaded_from
+	# Tonight's starting point is kept beside the save, whatever happens to the save from here on.
+	CharacterStore.campaign_session_start(campaign_name)
 	scenes = {}
 	scene_order = []
 	for sid in book.get("order", []):
 		var sc = book.get("scenes", {}).get(sid, null)
 		if sc is Dictionary and sc.get("map", null) is Dictionary and not sc.map.is_empty():
+			_disown(sc.get("live", {}))
 			scenes[str(sid)] = sc
 			scene_order.append(str(sid))
 	_scene_seq = int(book.get("seq", scenes.size()))
@@ -1812,29 +3512,488 @@ func open_campaign(name: String) -> void:
 		active_scene = ""
 		if not scene_order.is_empty():
 			active_scene = scene_order[0]
+	_load_roster(book.get("roster", {}))
 	_bump_next_id()
 	if active_scene != "":
 		var sc: Dictionary = scenes[active_scene]
 		_load_map(sc.map, sc.live)
+	# A game saved without a scene book had just the one map: it comes back the same way.
+	var implicit: bool = book.get("implicit", false) and scenes.size() == 1
+	if implicit:
+		scenes = {}
+		scene_order = []
+		active_scene = ""
+		_scene_seq = 0
+	_load_game_state(book.get("game", {}))
+	_load_table(book.get("table", {}))
+	_enter_dm_characters()
+	var fight = book.get("game", {}).get("combat", null) if book.get("game", null) is Dictionary else null
+	if from_backup != "":
+		engine.log_line("[color=#ff9c8f]The save for \"%s\" couldn't be read, so the game resumes from an older copy (%s). Anything after that copy is lost.[/color]" % [campaign_name, from_backup])
+	var away := roster_rows().filter(func(r): return r.away).size()
+	if not implicit:
 		engine.log_line("[color=#a59cb5]Scene book for \"%s\": %d scene%s. The game resumes at %s.[/color]" % [campaign_name, scenes.size(), "" if scenes.size() == 1 else "s", state.name])
+	else:
+		engine.log_line("[color=#a59cb5]\"%s\" resumes at %s.[/color]" % [campaign_name, state.name])
+	if not roster.is_empty():
+		engine.log_line("[color=#a59cb5]%d character%s in this game%s. Each comes back as it was left when its player joins%s.[/color]" % [roster.size(), "" if roster.size() == 1 else "s",
+			(", %d waiting for a player" % away) if away > 0 else "", "; everyone starts rested" if start_rested else ""])
+	# Starting rested means a new day: a fight that was under way is over.
+	if not start_rested:
+		_resume_fight(fight)
+	start_rested = false
 	engine.events = []
+	_save_dirty = false
 	scenes_changed.emit()
-
-## Server: save the scene book (the live scene as it is now) under the game's name.
-func _save_campaign() -> void:
-	if campaign_name == "" or scenes.is_empty() or not is_server():
-		return
-	_capture_scene()
-	CharacterStore.save_campaign(campaign_name, {"version": 1, "scenes": scenes, "order": scene_order, "active": active_scene, "seq": _scene_seq})
+	roster_changed.emit()
 
 func _clear_scenes() -> void:
 	scenes = {}
+	_clear_table()
 	scene_order = []
 	active_scene = ""
 	campaign_name = ""
 	_scene_seq = 0
 	edit_scene = ""
 	_edit = {}
+	roster = {}
+	_save_dirty = false
+	_was_fighting = false
+
+# ================================================================ saving the game
+# A hosted game is saved under its name (CharacterStore.save_campaign): the scene book, the campaign roster
+# and the table's settings. It is written when the DM leaves or closes the window, on scene changes, when a
+# player drops out, after each fight, and every AUTOSAVE_SECONDS while something has changed, so a crash
+# costs a minute at most. Hosting the same name again resumes it (open_campaign).
+
+## Party-wide settings and the table's clock, kept in `state` and saved with the game.
+const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks"]
+
+func _game_state() -> Dictionary:
+	var out := {"auto_monsters": auto_monsters}
+	for k in SAVED_STATE:
+		if state.has(k):
+			out[k] = state[k].duplicate(true) if state[k] is Dictionary or state[k] is Array else state[k]
+	# A fight in progress: the initiative order, whose turn it is, and what each creature has left this turn.
+	if state.in_combat and not state.order.is_empty():
+		var turns := {}
+		for cid in state.order:
+			turns[str(cid)] = engine.C(str(cid)).get("turn", {}).duplicate(true)
+		out.combat = {"order": state.order.duplicate(), "turn": int(state.turn), "round": int(state.round),
+			"serial": int(state.get("turn_serial", 0)), "turns": turns}
+		if state.get("pending_hit", null) is Dictionary:
+			out.combat.pending_hit = state.pending_hit.duplicate(true)
+	return out
+
+## A game saved in the middle of a fight (a crash, most likely) picks the fight up where it stopped: the same
+## initiative order, round and turn. Everyone who was in it is put back on the map at once, the players'
+## characters too (the DM holds each until its player joins and takes it over). Monsters stop playing
+## themselves, so nothing happens to a character before its player is back; the DM switches that on again.
+func _resume_fight(cb) -> void:
+	if not cb is Dictionary or not cb.get("order", null) is Array or cb.order.is_empty() or not cb.get("turns", null) is Dictionary:
+		return
+	for id in roster.keys():
+		var e: Dictionary = roster[id]
+		if _pc_on_map(str(id)).is_empty() and str(e.c.get("id", "")) in cb.order:
+			_roster_enter(e, 1)
+	var order: Array = cb.order.filter(func(cid): return state.combatants.has(str(cid)))
+	if order.is_empty() or not order.any(func(cid): return engine.C(str(cid)).kind == "pc"):
+		return
+	var cur_id := str(cb.order[clampi(int(cb.get("turn", 0)), 0, cb.order.size() - 1)])
+	state.order = order
+	state.turn = maxi(0, order.find(cur_id))
+	state.round = maxi(1, int(cb.get("round", 1)))
+	state.turn_serial = int(cb.get("serial", 0))
+	state.in_combat = true
+	for cid in order:
+		var c: Dictionary = engine.C(str(cid))
+		var t = cb.turns.get(str(cid), null)
+		c.turn = t.duplicate(true) if t is Dictionary and t.has("action") and t.has("reaction") else engine.new_turn(c)
+	var ph = cb.get("pending_hit", null)
+	if ph is Dictionary and state.combatants.has(str(ph.get("cid", ""))) and state.combatants.has(str(ph.get("tid", ""))):
+		state.pending_hit = ph.duplicate(true)
+	_was_fighting = true
+	var was_auto := auto_monsters
+	auto_monsters = false
+	engine.log_line("[color=#ffd166][b]⚔ The fight picks up where it stopped: round %d, %s's turn.[/b][/color]" % [int(state.round), engine.nm(engine.current())])
+	engine.log_line("[color=#a59cb5]Everyone who was in it is back on the map. You hold the players' characters until they join%s[/color]" % (
+		"; monsters wait too (tick \"Monsters play automatically\" on the Combat tab when the table is ready)." if was_auto else "."))
+
+## Put saved settings back, taking nothing on trust: a damaged or hand-edited file must not break the game.
+func _load_game_state(g) -> void:
+	if not g is Dictionary:
+		return
+	if str(g.get("advancement", "")) in ["xp", "milestone"]:
+		state.advancement = str(g.advancement)
+	if Inventory.TREASURE_MODES.any(func(m): return m[0] == str(g.get("treasure", ""))):
+		state.treasure = str(g.treasure)
+	if str(g.get("encumbrance", "")) in ["standard", "variant"]:
+		state.encumbrance = str(g.encumbrance)
+	for k in ["attune_free", "fabricate_free", "allow_extra", "auto_cover"]:
+		if g.has(k):
+			state[k] = bool(g[k])
+	var sh = g.get("shop", {})
+	if sh is Dictionary and sh.get("open", false) and sh.get("stock", null) is Array and Inventory.SHOPS.has(str(sh.get("kind", ""))):
+		state.shop = sh.duplicate(true)
+	state.clock = maxi(int(state.get("clock", 0)), int(g.get("clock", 0)))
+	if g.get("log", null) is Array:
+		var lines: Array = g.log.filter(func(l): return l is String)
+		state.log = lines.slice(maxi(0, lines.size() - 300))
+	var r = g.get("resting", {})
+	if r is Dictionary and str(r.get("kind", "")) in ["short", "long"] and r.get("who", null) is Array:
+		state.resting = r.duplicate(true)
+	if g.has("auto_monsters"):
+		auto_monsters = bool(g.auto_monsters)
+
+## Server: save the game under its name. Returns false if it has no name (a solo game) or the write failed
+## (see last_save; the DM is told once, and again when saving works).
+func _save_campaign() -> bool:
+	if campaign_name == "" or not is_server() or _backstage or role != "dm":
+		return false
+	var book := {"version": 2, "app": VERSION, "saved": int(Time.get_unix_time_from_system()), "seq": _scene_seq}
+	if scenes.is_empty():
+		# No scene book: the one map the game has is saved as a scene, and loads back without a book.
+		var only := {"id": "s0", "name": str(state.name), "shown": true, "map": {}, "live": {}}
+		_capture_into(only, false)
+		book.merge({"implicit": true, "scenes": {"s0": only}, "order": ["s0"], "active": "s0"})
+	else:
+		_capture_scene(false)
+		book.merge({"scenes": scenes, "order": scene_order, "active": active_scene})
+	_capture_roster()
+	book.roster = roster
+	book.game = _game_state()
+	# Handouts, the journal and the DM's notes on each scene.
+	book.table = _table_record()
+	# The password stays in the DM's file: it is never part of the state players are sent.
+	book.password = game_password
+	var ok := CharacterStore.save_campaign(campaign_name, book)
+	var was_ok: bool = last_save.ok
+	last_save = {"t": int(book.saved) if ok else int(last_save.t), "ok": ok, "error": CharacterStore.campaign_error}
+	if ok:
+		_save_dirty = false
+		if not was_ok:
+			status.emit("Saving works again: the game is saved.")
+	elif was_ok:
+		status.emit("⚠ The game could NOT be saved: %s. It will keep trying; your last good save is untouched." % CharacterStore.campaign_error)
+	campaign_saved.emit(ok)
+	return ok
+
+## Save the game, then write all of it to one file at `path` for another computer (CharacterStore.export_campaign).
+func export_campaign(path: String) -> bool:
+	if campaign_name == "" or not is_server():
+		status.emit("Only a game hosted under a name can be exported.")
+		return false
+	_save_campaign()
+	var ok := CharacterStore.export_campaign(campaign_name, path)
+	status.emit(("Exported \"%s\" to %s." % [campaign_name, path]) if ok else ("Couldn't export the game: %s." % CharacterStore.export_error))
+	return ok
+
+## The timer's tick (or, with `now`, a fight just ended): save if anything changed since the last save.
+func _autosave(now := false) -> void:
+	if not autosave_on and not now:
+		return
+	if _save_dirty and role == "dm" and is_server() and campaign_name != "" and not _in_handle and not _backstage:
+		_save_campaign()
+
+# ================================================================ campaign roster
+# The host's own record of every player character that has been in a saved game: its sheet and its combatant
+# exactly as it last stood (hit points, temporary hit points, spell slots, class resources, hit dice, death
+# saves, conditions, exhaustion, lasting spells), where it stood, who played it, and the creatures that go
+# with it (a familiar, a steed, summons). Characters on the map are written to it on every save; the rest are
+# "away". When a player joins, their character comes back from the roster as it was left (_join_character),
+# with the build from the player's own file (_merge_build). The DM's own characters come back when the game
+# is opened. Away characters can still be given XP, levels, downtime and loot (_pc_targets "away"), which
+# reach the player's file the next time they join (_deliver_sheet); the DM can also bring one onto the map
+# to run it, send one away, or drop one from the game (_roster_op).
+
+func _roster_on() -> bool:
+	return campaign_name != "" and is_server()
+
+## The player character on the map with this character id ({} if it is away or unknown).
+func _pc_on_map(char_id: String) -> Dictionary:
+	if char_id == "":
+		return {}
+	for c in state.combatants.values():
+		if c.kind == "pc" and str(c.get("char_id", "")) == char_id:
+			return c
+	return {}
+
+## Creatures the roster keeps when the game is saved: combatant id -> the character id it belongs with. Player
+## characters belong with themselves; a familiar, steed or summon with its summoner's character; a creature a
+## player was handed with that player's character.
+func _roster_keeps() -> Dictionary:
+	var out := {}
+	var by_owner := {}
+	for c in engine.all_combatants():
+		if c.kind == "pc" and sheets.has(c.id) and str(c.get("char_id", "")) != "":
+			out[c.id] = str(c.char_id)
+			if int(c.owner) != 1 and not by_owner.has(int(c.owner)):
+				by_owner[int(c.owner)] = str(c.char_id)
+	var grew := true
+	while grew:
+		grew = false
+		for c in engine.all_combatants():
+			if out.has(c.id) or c.kind == "pc":
+				continue
+			var root := ""
+			if out.has(str(c.get("summoner", ""))):
+				root = out[str(c.summoner)]
+			elif c.has("rider") and out.has(str(c.rider)) and not engine.rider_of(c).is_empty():
+				root = out[str(c.rider)]   # the horse it rides goes where the character goes
+			elif str(c.get("team", "")) == "party" and by_owner.has(int(c.get("owner", 1))):
+				root = by_owner[int(c.owner)]
+			if root != "":
+				out[c.id] = root
+				grew = true
+	return out
+
+## Write every player character on the map (and what goes with it) into the roster, as it stands now.
+func _capture_roster() -> void:
+	if not _roster_on():
+		return
+	var keeps := _roster_keeps()
+	for cid in keeps:
+		var c: Dictionary = state.combatants[cid]
+		if c.kind != "pc":
+			continue
+		var e: Dictionary = roster.get(keeps[cid], {})
+		e.id = keeps[cid]
+		e.sheet = sheets[cid].duplicate(true)
+		e.c = c.duplicate(true)
+		e.player = str(c.get("player", ""))
+		e.scene = active_scene
+		e.companions = []
+		e.erase("rest_due")
+		roster[e.id] = e
+	for cid in keeps:
+		var m: Dictionary = state.combatants[cid]
+		if m.kind != "pc" and roster.has(keeps[cid]):
+			roster[keeps[cid]].companions.append(m.duplicate(true))
+
+## Creatures from a save belong to nobody at the table yet: peer ids are new every time a player connects.
+func _disown(live) -> void:
+	if not live is Dictionary:
+		return
+	for c in live.get("creatures", []) + live.get("reserve", {}).values():
+		if c is Dictionary and int(c.get("owner", 1)) != 1:
+			c.owner = 1
+
+## Read the roster from a saved game, dropping anything that isn't a whole character.
+func _load_roster(saved) -> void:
+	roster = {}
+	if not saved is Dictionary:
+		return
+	for id in saved:
+		var e = saved[id]
+		if not e is Dictionary or not e.get("sheet", null) is Dictionary or not e.get("c", null) is Dictionary:
+			continue
+		if _sheet_problem(e.sheet) != "" or str(e.c.get("kind", "")) != "pc" or not e.c.get("effects", null) is Array:
+			continue
+		e.id = str(id)
+		e.sheet.id = str(id)
+		e.c.char_id = str(id)
+		e.c.owner = 1
+		e.c.turn = {}
+		e.c.erase("orphan")
+		var mates: Array = []
+		for m in e.get("companions", []):
+			if m is Dictionary and m.has("id") and m.get("effects", null) is Array:
+				m.owner = 1
+				m.turn = {}
+				mates.append(m)
+		e.companions = mates
+		e.player = str(e.get("player", ""))
+		e.scene = str(e.get("scene", ""))
+		if start_rested:
+			e.rest_due = true
+		roster[str(id)] = e
+
+## Server, after the map is loaded: the DM's own characters (nobody will join to bring them in) step back in.
+func _enter_dm_characters() -> void:
+	for id in roster.keys():
+		var e: Dictionary = roster[id]
+		if str(e.get("player", "")) == "" and _pc_on_map(str(id)).is_empty():
+			_roster_enter(e, 1)
+
+## The away character a joining player's sheet belongs to ({} if there is none). A premade gets a new id each
+## time it is picked on the join screen, so the same player with a character of the same name is the same one.
+func _roster_match(incoming: Dictionary, player_name: String) -> Dictionary:
+	if not _roster_on():
+		return {}
+	var id := str(incoming.get("id", ""))
+	if roster.has(id):
+		return roster[id] if _pc_on_map(id).is_empty() else {}
+	for e in roster.values():
+		if player_name != "" and str(e.get("player", "")) == player_name and _pc_on_map(str(e.id)).is_empty() \
+				and str(e.sheet.get("name", "")) == str(incoming.get("name", "")):
+			return e
+	return {}
+
+## A long rest for creatures that aren't on the map (the host screen's "start everyone rested"): the same
+## rules as the DM's long rest, run on them alone, so the monsters on the map get nothing from it.
+func _rest_apart(who: Array) -> void:
+	var st := EngineBase.new_state(8, 8)
+	for c in who:
+		st.combatants[str(c.id)] = c
+	var eng := CombatEngine.new(st)
+	# "Rested" is a fresh start: someone left dying or unconscious last time was seen to first. (By the book a
+	# long rest does nothing for a creature at 0 hit points.) The dead stay dead.
+	for c in who:
+		if int(c.get("hp", 1)) <= 0 and not c.get("dead", false) and not c.get("death", {}).get("dead", false):
+			eng.heal_creature(c, 1, {}, "a night's care")
+	eng.long_rest()
+	for c in who:
+		c.turn = {}
+
+## Put an away character back on the map, exactly as it was left, under `owner`'s control. It stands where
+## it stood if the party is still in that scene, otherwise with the party. Returns its combatant id.
+func _roster_enter(e: Dictionary, owner: int, at = null) -> String:
+	var c: Dictionary = e.c.duplicate(true)
+	var old_id := str(c.id)
+	if state.combatants.has(c.id) or state.get("reserve", {}).has(c.id):
+		c.id = engine.new_id("p")
+	c.owner = owner
+	c.turn = {}
+	c.player = str(e.get("player", ""))
+	c.erase("orphan")
+	if owner == 1 and c.player != "":
+		c.orphan = true   # the DM holds it; its player takes it back by joining
+	var mates: Array = []
+	var new_ids := {old_id: str(c.id)}
+	for m0 in e.get("companions", []):
+		var m: Dictionary = m0.duplicate(true)
+		var was_id := str(m.id)
+		if state.combatants.has(m.id) or state.get("reserve", {}).has(m.id):
+			m.id = engine.new_id(str(m.id).left(1))
+		new_ids[was_id] = str(m.id)
+		m.owner = owner
+		m.turn = {}
+		m.erase("orphan")
+		if c.get("orphan", false):
+			m.orphan = true
+		mates.append(m)
+	# Ties between them follow any new ids: who summoned whom, who rides what.
+	for x in [c] + mates:
+		for k in ["summoner", "mount", "rider"]:
+			if x.has(k) and new_ids.has(str(x[k])):
+				x[k] = new_ids[str(x[k])]
+	if e.get("rest_due", false):
+		_rest_apart([c] + mates)
+		e.erase("rest_due")
+	sheets[c.id] = e.sheet.duplicate(true)
+	var here: bool = str(e.get("scene", "")) == active_scene
+	var anchor: Vector2i = _spawn_cell()
+	if at is Vector2i:
+		anchor = at
+	elif here and c.get("pos", null) is Vector2i:
+		anchor = c.pos
+	# A Rope Trick it was hiding in is only still there if the game resumed in the same place.
+	if not here or engine.ropes().is_empty():
+		engine.remove_effects_where(c, func(x): return x.get("tag", "") == "rope_trick")
+	state.combatants[c.id] = c
+	c.pos = _fit_near(c, anchor)
+	for m in mates:
+		state.combatants[m.id] = m
+		m.pos = _fit_near(m, m.pos if here and at == null and m.get("pos", null) is Vector2i else c.pos)
+	# The stats come from the sheet again (the rules data may have changed since the save); what has happened to
+	# the character stays: damage, spent slots and features, conditions, lasting spells.
+	_apply_sheet(c, sheets[c.id])
+	if state.in_combat and engine.alive(c):
+		_join_initiative(c)
+	e.c = c.duplicate(true)
+	_save_dirty = true
+	roster_changed.emit()
+	return str(c.id)
+
+## Take a player character off the map and onto the away list, with the creatures that go with it. Its
+## concentration ends (the spell's caster has left); everything else about it is kept.
+func _send_away(c: Dictionary) -> void:
+	var id := str(c.get("char_id", ""))
+	if not _roster_on() or c.kind != "pc" or id == "" or not sheets.has(c.id):
+		_remove_creature(c)
+		return
+	if not c.get("conc", {}).is_empty():
+		engine.end_concentration(c, true)
+	var keeps := _roster_keeps()
+	var e: Dictionary = roster.get(id, {})
+	e.id = id
+	e.sheet = sheets[c.id].duplicate(true)
+	e.player = str(c.get("player", ""))
+	e.scene = active_scene
+	e.companions = []
+	e.erase("rest_due")
+	for cid in keeps:
+		if keeps[cid] == id and cid != c.id:
+			var m: Dictionary = state.combatants[cid]
+			_remove_creature(m)
+			var md: Dictionary = m.duplicate(true)
+			md.owner = 1
+			md.turn = {}
+			e.companions.append(md)
+	_remove_creature(c)
+	var snap: Dictionary = c.duplicate(true)
+	snap.owner = 1
+	snap.turn = {}
+	snap.erase("orphan")
+	e.c = snap
+	roster[id] = e
+	engine.log_line("[color=#a59cb5]%s steps away from the party.[/color]" % c.name)
+	_save_dirty = true
+	roster_changed.emit()
+
+## DM roster requests: {"op": "enter", "id"} brings an away character onto the map under the DM's control
+## (its player takes it back by joining); {"op": "away", "cid"} sends a character on the map away;
+## {"op": "forget", "id"} drops an away character from the game for good.
+func _roster_op(req: Dictionary) -> void:
+	if not _roster_on():
+		status.emit("A solo game has no roster. Host a game to keep its characters between sessions.")
+		return
+	var id := str(req.get("id", ""))
+	match str(req.get("op", "")):
+		"enter":
+			if roster.has(id) and _pc_on_map(id).is_empty():
+				# If its player is at the table (the DM sent it away by mistake), it goes straight back to them.
+				var to := 1
+				for pid in players:
+					if int(pid) != 1 and str(roster[id].get("player", "")) != "" and str(players[pid].name) == str(roster[id].player):
+						to = int(pid)
+				var cid := _roster_enter(roster[id], to)
+				engine.log_line("[color=#8fd0ff]%s is back with the party%s.[/color]" % [engine.C(cid).name, "" if to != 1 or str(roster[id].get("player", "")) == "" else " (the DM plays them until their player joins)"])
+		"away":
+			var c: Dictionary = engine.C(str(req.get("cid", "")))
+			if not c.is_empty() and c.kind == "pc" and sheets.has(c.id):
+				_send_away(c)
+		"forget":
+			if roster.has(id) and _pc_on_map(id).is_empty():
+				status.emit("%s is no longer part of this game." % str(roster[id].sheet.get("name", "That character")))
+				roster.erase(id)
+				_save_dirty = true
+				roster_changed.emit()
+	_broadcast_sheets()
+
+## The DM's list of the game's characters: on the map first, then away. Each: {"id", "name", "player",
+## "level", "summary", "hp", "max_hp", "xp", "pending", "away", "cid", "companions"}.
+func roster_rows() -> Array:
+	var out: Array = []
+	if not _roster_on():
+		return out
+	var seen := {}
+	for c in state.combatants.values():
+		if c.kind == "pc" and sheets.has(c.id) and str(c.get("char_id", "")) != "":
+			seen[str(c.char_id)] = true
+			out.append(_roster_row(str(c.char_id), sheets[c.id], c, str(c.get("player", "")), false))
+	for id in roster:
+		if not seen.has(id):
+			var e: Dictionary = roster[id]
+			var row := _roster_row(str(id), e.sheet, e.c, str(e.get("player", "")), true)
+			row.companions = e.get("companions", []).size()
+			out.append(row)
+	return out
+
+func _roster_row(id: String, sheet: Dictionary, c: Dictionary, player: String, away: bool) -> Dictionary:
+	return {"id": id, "name": str(sheet.get("name", c.get("name", "?"))), "player": player, "level": Rules.total_level(sheet),
+		"summary": Rules.class_summary(sheet), "hp": int(c.get("hp", 0)), "max_hp": int(c.get("max_hp", 0)), "xp": int(sheet.get("xp", 0)),
+		"pending": Progression.pending_levels(sheet, advancement()), "away": away, "cid": str(c.get("id", "")), "companions": 0}
 
 # ================================================================ backstage
 # The DM can work on any scene in the book while the party plays elsewhere: paint it, place and hide monsters,
@@ -1848,9 +4007,10 @@ func _clear_scenes() -> void:
 const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remove", "dm_hidden", "dm_reveal_all", "dm_move_hidden", "dm_cells",
 	"dm_spawn", "dm_hp", "dm_set_hp", "dm_condition", "dm_exhaustion", "dm_team", "dm_rename", "dm_clear_dead", "dm_resize", "dm_load_map",
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
-	"dm_background", "dm_bg_layer"]
+	"dm_background", "dm_bg_layer", "dm_bg_rect", "dm_grid_style", "dm_door", "dm_trap", "dm_lamp", "draw", "draw_erase", "draw_clear"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
-	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "dm_place_character", "dm_owner", "dm_init"]
+	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "dm_place_character", "dm_owner", "dm_init",
+	"dm_fall", "prepare", "dm_prepare", "dm_mount_mode", "dm_call_check", "call_roll", "dm_call_close", "dm_contest"]
 
 func is_backstage() -> bool:
 	return not _edit.is_empty()
@@ -1939,13 +4099,32 @@ func _commit_backstage() -> void:
 # ================================================================ character advancement
 
 ## The PCs a DM request is about: the selected ones, or every PC on the party's side if none were picked.
+## "away" adds characters from the campaign's away list (by character id): absent players' characters can be
+## given XP, levels, downtime and loot too. Their sheets are found with _sheet_of.
 func _pc_targets(req: Dictionary) -> Array:
 	var out: Array = _targets(req).filter(func(t): return t.kind == "pc" and sheets.has(t.id))
 	if out.is_empty() and req.get("cids", []).is_empty() and str(req.get("cid", "")) == "":
 		for t in engine.all_combatants():
 			if t.kind == "pc" and t.team == "party" and sheets.has(t.id):
 				out.append(t)
+	var away = req.get("away", [])
+	if away is Array and _roster_on():
+		for id in away:
+			if roster.has(str(id)) and _pc_on_map(str(id)).is_empty() and not roster[str(id)].c in out:
+				out.append(roster[str(id)].c)
 	return out
+
+## The sheet behind a player character: one on the map (sheets) or one waiting on the away list (the roster).
+func _sheet_of(c: Dictionary) -> Dictionary:
+	if sheets.has(c.get("id", "")) and is_same(state.combatants.get(c.id, null), c):
+		return sheets[c.id]
+	var e: Dictionary = roster.get(str(c.get("char_id", "")), {})
+	if not e.is_empty() and is_same(e.get("c", null), c):
+		return e.sheet
+	return sheets.get(c.get("id", ""), {})
+
+func _is_away(c: Dictionary) -> bool:
+	return not is_same(state.combatants.get(c.get("id", ""), null), c)
 
 func advancement() -> String:
 	return str(state.get("advancement", "milestone"))
@@ -1976,6 +4155,7 @@ func _tell(peer: int, text: String) -> void:
 ## Have the character's owner save the new sheet. `label` names the backup of the old version
 ## (empty for small updates such as XP, which don't make a backup).
 func _store_for_owner(c: Dictionary, sheet: Dictionary, label: String, old_sheet: Dictionary) -> void:
+	_save_dirty = true
 	var owner := int(c.owner)
 	if owner == 1 or not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
 		store_local(sheet, label, old_sheet)
@@ -1984,12 +4164,13 @@ func _store_for_owner(c: Dictionary, sheet: Dictionary, label: String, old_sheet
 
 ## Save a sheet from the game into this machine's character store, backing up the version it replaces.
 ## Characters that were never saved here (premades) are only written for real changes, not XP ticks.
-func store_local(sheet: Dictionary, label: String, old_sheet: Dictionary = {}) -> void:
+## `always` saves even those (a character that has joined a saved campaign must be there to come back with).
+func store_local(sheet: Dictionary, label: String, old_sheet: Dictionary = {}, always := false) -> void:
 	var id := str(sheet.get("id", ""))
 	if id == "":
 		return
 	var full: Dictionary = CharacterStore.get_character(id)
-	if full.is_empty() and label == "":
+	if full.is_empty() and label == "" and not always:
 		return
 	var old: Dictionary = full if not full.is_empty() else old_sheet.duplicate(true)
 	var hist: Array = full.get("history", [])
@@ -2005,6 +4186,45 @@ func store_local(sheet: Dictionary, label: String, old_sheet: Dictionary = {}) -
 	CharacterStore.persist_portrait(str(out.get("portrait", "")))
 	out.history = hist
 	CharacterStore.save_character(out)
+
+## A character changes its prepared spells ({class id: [leveled spell ids]}, one list per class that prepares):
+## once after each long rest (c.prep_open, set as the rest begins so the restcasting pause counts), never in a
+## fight. The DM can do it for anyone at any time, or open it again with dm_prepare. Returns true when done.
+func _prepare_spells(peer: int, c: Dictionary, lists) -> bool:
+	if c.is_empty() or c.kind != "pc" or not can_control(peer, c) or not sheets.has(c.id) or not lists is Dictionary:
+		return false
+	if state.in_combat:
+		_tell(peer, "Spells are prepared outside a fight.")
+		return false
+	if peer != 1 and not c.get("prep_open", false):
+		_tell(peer, "%s has already prepared spells since the last long rest. The next change comes after the next one (or when the DM allows it)." % c.name)
+		return false
+	var old: Dictionary = sheets[c.id]
+	var why: String = Rules.prepare_problem(old, lists)
+	if why != "":
+		_tell(peer, "Spells not prepared: " + why)
+		return false
+	var was: Array = []
+	for i in Rules.prepare_info(old):
+		was.append_array(i.prepared)
+	var sheet: Dictionary = Rules.with_prepared(old, lists)
+	var now: Array = []
+	for i in Rules.prepare_info(sheet):
+		now.append_array(i.prepared)
+	var added: Array = now.filter(func(x): return not x in was).map(func(x): return str(Data.spell(x).get("name", x)))
+	var dropped: Array = was.filter(func(x): return not x in now).map(func(x): return str(Data.spell(x).get("name", x)))
+	sheets[c.id] = sheet
+	_apply_sheet(c, sheet)
+	c.erase("prep_open")
+	c.erase("prep_new")
+	var what: String = "keeps the same spells prepared"
+	if not added.is_empty() or not dropped.is_empty():
+		what = "prepares new spells" + ((": " + ", ".join(added)) if not added.is_empty() else "") \
+			+ ((" (no longer: %s)" % ", ".join(dropped)) if not dropped.is_empty() else "")
+	engine.log_line("[color=#c8a0ff]📖 %s %s.[/color]" % [c.name, what])
+	_store_for_owner(c, sheet, "", {})
+	_broadcast_sheets()
+	return true
 
 ## A player (or the DM) replaces a PC's sheet: a level-up, a restore from history or a plan edit.
 func _set_sheet(peer: int, c: Dictionary, incoming, label: String) -> void:
@@ -2032,21 +4252,15 @@ func _set_sheet(peer: int, c: Dictionary, incoming, label: String) -> void:
 			_tell(peer, "%s can't go above level %d yet: %s" % [old.get("name", "That character"), Progression.allowed_level(old, advancement()),
 				"not enough XP." if advancement() == "xp" else "the DM hasn't granted that level."])
 			return
-	# The DM's grants and XP aren't the player's to change.
-	sheet.xp = int(old.get("xp", 0))
-	sheet.level_cap = int(old.get("level_cap", 0))
-	sheet.id = str(old.get("id", sheet.get("id", "")))
+		# A wizard's spellbook grows by two spells a level; more come only from copying (Inventory) or the DM.
+		if Rules.class_level(sheet, "wizard") > 0:
+			sheet.book_extra = Rules.spellbook_extra(old)
+			var book_why: String = Rules.spellbook_problem(sheet)
+			if book_why != "" and Rules.wizard_spellbook(sheet).size() > Rules.wizard_spellbook(old).size():
+				_tell(peer, "Sheet not accepted: " + book_why)
+				return
 	sheet.portrait = str(old.get("portrait", ""))
-	# What a character carries is the game's to change (loot, the shop), not an old copy of the sheet's.
-	sheet.inventory = old.get("inventory", []).duplicate(true)
-	sheet.coins = old.get("coins", {}).duplicate()
-	# So are downtime days (the DM grants them) and crafting projects (worked on with them).
-	for k in ["downtime", "dt_half", "crafting", "craft_seq"]:
-		if old.has(k):
-			sheet[k] = old[k].duplicate(true) if old[k] is Array else old[k]
-		else:
-			sheet.erase(k)
-	Inventory.sync_equipment(sheet)
+	_keep_game_fields(sheet, old)
 	sheets[c.id] = sheet
 	_apply_sheet(c, sheet)
 	if after > before:
@@ -2057,6 +4271,56 @@ func _set_sheet(peer: int, c: Dictionary, incoming, label: String) -> void:
 		engine.log_line("[color=#ffd166]%s restores an earlier version of their sheet.[/color]" % c.name)
 	_store_for_owner(c, sheet, label, old)
 	_broadcast_sheets()
+
+## What the game owns on a sheet, copied from the game's copy `old` onto a new version of it: the player's
+## side decides the build, never these.
+func _keep_game_fields(sheet: Dictionary, old: Dictionary) -> void:
+	# The DM's grants and XP aren't the player's to change.
+	sheet.xp = int(old.get("xp", 0))
+	sheet.level_cap = int(old.get("level_cap", 0))
+	sheet.id = str(old.get("id", sheet.get("id", "")))
+	# What a character carries is the game's to change (loot, the shop), not an old copy of the sheet's.
+	sheet.inventory = old.get("inventory", []).duplicate(true)
+	sheet.coins = old.get("coins", {}).duplicate()
+	# So are downtime days (the DM grants them) and crafting projects (worked on with them).
+	for k in ["downtime", "dt_half", "crafting", "craft_seq"]:
+		if old.has(k):
+			sheet[k] = old[k].duplicate(true) if old[k] is Array else old[k]
+		else:
+			sheet.erase(k)
+	Inventory.sync_equipment(sheet)
+
+## A character comes back with the sheet from its player's own machine (see the campaign roster). The player's
+## file decides the build: class levels, spells, feats, scores, portrait. The game's copy decides what the game
+## owns (_keep_game_fields), and the character keeps its wounds and spent slots (_apply_sheet).
+func _merge_build(c: Dictionary, incoming: Dictionary) -> void:
+	if c.is_empty() or not sheets.has(c.id):
+		return
+	var old: Dictionary = sheets[c.id]
+	var sheet: Dictionary = Progression.strip_history(incoming)
+	var base := Rules.new_character()
+	for k in base:
+		if not sheet.has(k):
+			sheet[k] = base[k]
+	sheet.erase("history")
+	var err := _sheet_problem(sheet)
+	if err != "":
+		status.emit("%s's own copy of the sheet wasn't used (%s) The game's copy stands." % [c.name, err])
+		return
+	_keep_game_fields(sheet, old)
+	if str(sheet.get("portrait", "")) == "":
+		sheet.portrait = str(old.get("portrait", ""))
+	if sheet == old:
+		return
+	var before := Rules.total_level(old)
+	var after := Rules.total_level(sheet)
+	sheets[c.id] = sheet
+	_apply_sheet(c, sheet)
+	_save_dirty = true
+	if after != before:
+		engine.log_line("[color=#ffd166]%s arrives at level %d (%s); the game had them at level %d.[/color]" % [c.name, after, Rules.class_summary(sheet), before])
+	else:
+		status.emit("%s's player changed the sheet since last time (spells, feats, scores or looks)." % c.name)
 
 func _sheet_problem(sheet: Dictionary) -> String:
 	var classes = sheet.get("classes", [])
@@ -2090,8 +4354,11 @@ func _apply_sheet(c: Dictionary, sheet: Dictionary) -> void:
 	for k in fresh:
 		if not k in keep:
 			c[k] = fresh[k]
+	# Aid's boost and Harm's cut to the hit point maximum are still in force (they end with a long rest).
+	# The DM's own change to the maximum (dm_edit max_hp) stays too.
+	c.max_hp = maxi(1, int(fresh.max_hp) + int(c.get("aid_bonus", 0)) - int(c.get("max_hp_cut", 0)) + int(c.get("max_hp_adj", 0)))
 	if int(c.hp) > 0:
-		c.hp = clampi(int(fresh.max_hp) - (old_max - int(c.hp)), 1, int(fresh.max_hp))
+		c.hp = clampi(int(c.max_hp) - (old_max - int(c.hp)), 1, int(c.max_hp))
 	var used: Array = []
 	for i in fresh.slots_max.size():
 		used.append(mini(int(old_slots[i]) if i < old_slots.size() else 0, int(fresh.slots_max[i])))
@@ -2118,7 +4385,7 @@ func _award_xp(targets: Array, amount: int, split: bool) -> void:
 	var each: int = amount / targets.size() if split else amount
 	var names: PackedStringArray = []
 	for t in targets:
-		var sh: Dictionary = sheets[t.id]
+		var sh: Dictionary = _sheet_of(t)
 		var was := Progression.pending_levels(sh, "xp")
 		sh.xp = maxi(0, int(sh.get("xp", 0)) + each)
 		names.append(str(t.name))
@@ -2155,7 +4422,7 @@ func _unawarded_kill(o: Dictionary) -> bool:
 func _grant_level(targets: Array) -> void:
 	var names: PackedStringArray = []
 	for t in targets:
-		var sh: Dictionary = sheets[t.id]
+		var sh: Dictionary = _sheet_of(t)
 		var cur_allowed := Progression.allowed_level(sh, advancement())
 		if cur_allowed >= Progression.MAX_LEVEL:
 			continue
@@ -2196,7 +4463,9 @@ func _sync_gear() -> void:
 
 ## A PC's changed belongings: rebuild its stats from the sheet (AC, attacks, magic items, load) and save.
 func _commit_gear(c: Dictionary) -> void:
-	var sh: Dictionary = sheets[c.id]
+	var sh: Dictionary = _sheet_of(c)
+	if sh.is_empty():
+		return
 	sh.inventory = c.inventory.duplicate(true)
 	sh.coins = c.get("coins", {}).duplicate()
 	Inventory.sync_equipment(sh)
@@ -2278,7 +4547,7 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 		"swap":
 			engine.log_line("%s swaps weapons: now holding %s." % [c.name, Inventory.set_text(Inventory.held(c, false))])
 		"copy":
-			engine.log_line("[color=#c8a0ff]%s copies a scroll: %s[/color]" % [c.name, str(ctx.get("result", ""))])
+			engine.log_line("[color=#c8a0ff]%s copies a spell: %s[/color]" % [c.name, str(ctx.get("result", ""))])
 		"infuse":
 			var inf := str(req.get("infusion", ""))
 			if inf == "":
@@ -2478,9 +4747,9 @@ func _grant_downtime(targets: Array, days: int) -> void:
 		return
 	var names: Array = []
 	for t in targets:
-		if not sheets.has(t.id):
+		var sh: Dictionary = _sheet_of(t)
+		if sh.is_empty():
 			continue
-		var sh: Dictionary = sheets[t.id]
 		sh.downtime = maxi(0, Crafting.downtime(sh) + days)
 		names.append("%s (%d)" % [t.name, int(sh.downtime)])
 		_store_for_owner(t, sh, "", {})
@@ -2626,8 +4895,13 @@ func _dm_give(targets: Array, req: Dictionary) -> void:
 		if req.get("coins", null) is Dictionary:
 			Inventory.give_coins(t, req.coins)
 		else:
-			var err := Inventory.apply_op(t, {"op": "add", "id": probe.id, "qty": int(req.get("qty", 1)), "base": probe.base,
-				"spell": probe.spell, "dtype": probe.dtype}, {"free": true})
+			var addop := {"op": "add", "id": probe.id, "qty": int(req.get("qty", 1)), "base": probe.base,
+				"spell": probe.spell, "dtype": probe.dtype}
+			# A spellbook with spells in it: named ones, or random wizard spells up to a level.
+			for k in ["book", "book_level", "book_n", "owner"]:
+				if req.has(k):
+					addop[k] = req[k]
+			var err := Inventory.apply_op(t, addop, {"free": true})
 			if err != "":
 				status.emit(err)
 				return
@@ -2642,3 +4916,503 @@ func _dm_give(targets: Array, req: Dictionary) -> void:
 		var qn := int(req.get("qty", 1))
 		what = (("%d× " % qn) if qn > 1 else "") + Inventory.display_name(probe)
 	engine.log_line("[color=#ffd166]The DM gives %s: %s.[/color]" % [", ".join(names), what])
+
+# ================================================================ handouts, notes and the journal
+# Handouts: a picture and/or text the DM shows to everyone or to chosen characters. Each screen keeps a list of
+# the handouts it was shown (my_handouts) to open again; the host keeps them all (handouts) and saves them with
+# the game, and a player who joins later gets theirs. A handout picture travels like a map picture (by the
+# hash of its bytes, see "background pictures over the network"). Who a handout is for is kept by character id,
+# so it still reaches them next session.
+# The DM's notes: a page of notes per scene and a campaign journal, saved with the game, never sent to players.
+# A journal entry ticked "Players see this" is shown to everyone (state.journal) as a shared page.
+
+const HANDOUT_TEXT_MAX := 8000
+const NOTE_MAX := 20000
+const JOURNAL_MAX := 400
+var handouts := {}            # server: id -> {"id", "title", "text", "image", "to": [character ids] (empty: everyone), "at"}
+var handout_order: Array = []
+var journal: Array = []       # server: [{"id", "title", "text", "shared", "at"}], oldest first
+var scene_notes := {}         # server: scene id ("" when the game has no scene book) -> text
+var my_handouts: Array = []   # this screen: the handouts it may open, oldest first
+var _table_seq := 0
+
+func _clear_table() -> void:
+	handouts = {}
+	handout_order = []
+	journal = []
+	scene_notes = {}
+	my_handouts = []
+	_whispers = []
+	_table_seq = 0
+
+func _table_id(prefix: String) -> String:
+	_table_seq += 1
+	return "%s%d" % [prefix, _table_seq]
+
+## The character ids `peer` plays (on the map now).
+func _peer_char_ids(peer: int) -> Array:
+	var out: Array = []
+	for c in engine.all_combatants():
+		if c.get("kind", "") == "pc" and int(c.get("owner", 1)) == peer and str(c.get("char_id", "")) != "":
+			out.append(str(c.char_id))
+	return out
+
+## The handouts `peer` may open: all of them for the DM.
+func handouts_for(peer: int) -> Array:
+	var mine := _peer_char_ids(peer)
+	var out: Array = []
+	for id in handout_order:
+		var h: Dictionary = handouts.get(id, {})
+		if h.is_empty():
+			continue
+		if peer == 1 or h.to.is_empty() or h.to.any(func(cid): return str(cid) in mine):
+			out.append({"id": str(h.id), "title": str(h.title), "text": str(h.text), "image": str(h.image), "to": h.to.duplicate()})
+	return out
+
+## Send every screen (or just `only`) its handouts; `show` pops that one up on the screens it is for.
+func _push_handouts(show := "", only := 0) -> void:
+	for p in players.keys():
+		if only != 0 and int(p) != only:
+			continue
+		var list := handouts_for(int(p))
+		var pop := show if list.any(func(h): return h.id == show) else ""
+		if int(p) == 1 or not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+			my_handouts = list
+			handouts_changed.emit()
+			continue
+		if not int(p) in multiplayer.get_peers():
+			continue
+		for h in list:
+			if str(h.image) != "":
+				_offer_bg(str(h.image), int(p))
+		_rpc_handouts.rpc_id(int(p), list, pop)
+
+@rpc("authority", "reliable")
+func _rpc_handouts(list: Array, show: String) -> void:
+	my_handouts = []
+	for h in list:
+		if h is Dictionary and h.has("id"):
+			my_handouts.append({"id": str(h.id), "title": str(h.get("title", "")).left(120), "text": str(h.get("text", "")).left(HANDOUT_TEXT_MAX),
+				"image": str(h.get("image", "")), "to": h.get("to", []) if h.get("to", []) is Array else []})
+	handouts_changed.emit()
+	if show != "":
+		for h in my_handouts:
+			if h.id == show:
+				handout_shown.emit(h)
+
+## The shared journal pages, as players see them.
+func _publish_journal() -> void:
+	var out: Array = []
+	for e in journal:
+		if e.get("shared", false):
+			out.append({"id": str(e.id), "title": str(e.title), "text": str(e.text)})
+	if out.is_empty():
+		state.erase("journal")
+	else:
+		state.journal = out
+
+## The scene the DM's notes go with: the scene being edited backstage, else the party's ("" with no scene book).
+func notes_scene() -> String:
+	if edit_scene != "":
+		return edit_scene
+	return active_scene
+
+## dm_handout / dm_journal / dm_note (see _handle_op). DM only.
+func _table_op(req: Dictionary) -> void:
+	match str(req.type):
+		"dm_handout":
+			var id := str(req.get("id", ""))
+			match str(req.get("op", "")):
+				"add", "edit":
+					var h: Dictionary = handouts.get(id, {}) if str(req.op) == "edit" else {}
+					if str(req.op) == "edit" and h.is_empty():
+						return
+					if h.is_empty():
+						id = _table_id("h")
+						h = {"id": id, "at": int(Time.get_unix_time_from_system())}
+						handouts[id] = h
+						handout_order.append(id)
+					h.title = str(req.get("title", h.get("title", ""))).strip_edges().left(120)
+					if h.title == "":
+						h.title = "Handout"
+					h.text = str(req.get("text", h.get("text", ""))).left(HANDOUT_TEXT_MAX)
+					var img := str(req.get("image", h.get("image", "")))
+					h.image = img if img == "" or CharacterStore.has_bg(img) else ""
+					var to = req.get("targets", h.get("to", []))
+					h.to = to.map(func(x): return str(x)).slice(0, 40) if to is Array else []
+					var show: bool = str(req.op) == "add" and bool(req.get("on", true))
+					_push_handouts(id if show else "")
+					if show:
+						engine.log_line("[color=#ffd166]📜 The DM shows %s a handout: %s.[/color]" % [_handout_audience(h), str(h.title).replace("[", "(")])
+				"show":
+					if not handouts.has(id):
+						return
+					_push_handouts(id)
+					engine.log_line("[color=#ffd166]📜 The DM shows %s a handout: %s.[/color]" % [_handout_audience(handouts[id]), str(handouts[id].title).replace("[", "(")])
+				"remove":
+					if not handouts.has(id):
+						return
+					handouts.erase(id)
+					handout_order.erase(id)
+					_push_handouts()
+				_:
+					return
+		"dm_journal":
+			var id := str(req.get("id", ""))
+			var at := -1
+			for i in journal.size():
+				if str(journal[i].id) == id:
+					at = i
+			match str(req.get("op", "")):
+				"add":
+					if journal.size() >= JOURNAL_MAX:
+						return
+					journal.append({"id": _table_id("j"), "title": str(req.get("title", "")).strip_edges().left(120), "text": str(req.get("text", "")).left(NOTE_MAX),
+						"shared": bool(req.get("on", false)), "at": int(Time.get_unix_time_from_system())})
+				"edit":
+					if at < 0:
+						return
+					var e: Dictionary = journal[at]
+					e.title = str(req.get("title", e.title)).strip_edges().left(120)
+					e.text = str(req.get("text", e.text)).left(NOTE_MAX)
+					if req.has("on"):
+						e.shared = bool(req.on)
+				"remove":
+					if at < 0:
+						return
+					journal.remove_at(at)
+				_:
+					return
+			_publish_journal()
+		"dm_note":
+			var sid := str(req.get("scene", notes_scene()))
+			var txt := str(req.get("text", "")).left(NOTE_MAX)
+			if txt.strip_edges() == "":
+				scene_notes.erase(sid)
+			else:
+				scene_notes[sid] = txt
+	_save_dirty = true
+	notes_changed.emit()
+
+## "everyone" or the names of the characters a handout is for.
+func _handout_audience(h: Dictionary) -> String:
+	if h.get("to", []).is_empty():
+		return "everyone"
+	var names: Array = []
+	for cid in h.to:
+		var c := _pc_on_map(str(cid))
+		if not c.is_empty():
+			names.append(str(c.name))
+		elif roster.has(str(cid)):
+			names.append(str(roster[str(cid)].get("sheet", {}).get("name", "?")))
+	return ", ".join(names) if not names.is_empty() else "nobody here yet"
+
+## The characters a handout can be for: [{"id", "name", "here"}], those on the map first, then the away list.
+func handout_people() -> Array:
+	var out: Array = []
+	var seen := {}
+	for c in engine.all_combatants():
+		if c.get("kind", "") == "pc" and str(c.get("char_id", "")) != "" and not seen.has(str(c.char_id)):
+			seen[str(c.char_id)] = true
+			out.append({"id": str(c.char_id), "name": str(c.name), "here": true})
+	for id in roster:
+		if not seen.has(str(id)):
+			out.append({"id": str(id), "name": str(roster[id].get("sheet", {}).get("name", "?")), "here": false})
+	return out
+
+## The table's records as saved with the game.
+func _table_record() -> Dictionary:
+	var hs: Array = []
+	for id in handout_order:
+		if handouts.has(id):
+			hs.append(handouts[id].duplicate(true))
+	return {"handouts": hs, "journal": journal.duplicate(true), "notes": scene_notes.duplicate(), "seq": _table_seq}
+
+## Put saved handouts, journal and notes back, checked.
+func _load_table(t) -> void:
+	_clear_table()
+	if not t is Dictionary:
+		return
+	_table_seq = int(t.get("seq", 0))
+	for h in t.get("handouts", []):
+		if h is Dictionary and str(h.get("id", "")) != "" and not handouts.has(str(h.id)):
+			var id := str(h.id)
+			var to: Array = []
+			if h.get("to", []) is Array:
+				for x in h.to:
+					to.append(str(x))
+			handouts[id] = {"id": id, "title": str(h.get("title", "Handout")).left(120), "text": str(h.get("text", "")).left(HANDOUT_TEXT_MAX),
+				"image": str(h.get("image", "")), "to": to, "at": int(h.get("at", 0))}
+			handout_order.append(id)
+	for e in t.get("journal", []):
+		if e is Dictionary and str(e.get("id", "")) != "" and journal.size() < JOURNAL_MAX:
+			journal.append({"id": str(e.id), "title": str(e.get("title", "")).left(120), "text": str(e.get("text", "")).left(NOTE_MAX),
+				"shared": bool(e.get("shared", false)), "at": int(e.get("at", 0))})
+	var n = t.get("notes", {})
+	if n is Dictionary:
+		for k in n:
+			if str(n[k]).strip_edges() != "":
+				scene_notes[str(k)] = str(n[k]).left(NOTE_MAX)
+	_publish_journal()
+	my_handouts = handouts_for(1)
+	handouts_changed.emit()
+
+# ---------------------------------------------------------------- pings
+# Anyone can ping a square: everyone's map shows a ring there for a moment. The host passes it on (at most a few
+# a second from each player).
+
+const PING_GAP_MS := 400
+var _last_ping := {}   # server: peer -> Time.get_ticks_msec() of their last ping
+
+func ping(cell: Vector2i) -> void:
+	if is_server():
+		_ping_in(1, cell)
+	elif multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_rpc_ping_in.rpc_id(1, cell)
+
+@rpc("any_peer", "unreliable_ordered")
+func _rpc_ping_in(cell) -> void:
+	if not is_server() or not cell is Vector2i:
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	if players.has(peer):
+		_ping_in(peer, cell)
+
+func _ping_in(peer: int, cell: Vector2i) -> void:
+	if not engine.in_bounds(cell) or (peer == 1 and is_backstage()):
+		return
+	var now := Time.get_ticks_msec()
+	if now - int(_last_ping.get(peer, -100000)) < PING_GAP_MS:
+		return
+	_last_ping[peer] = now
+	var who := str(players.get(peer, {}).get("name", my_name))
+	var col := "#ffd166"
+	for c in engine.all_combatants():
+		if c.get("kind", "") == "pc" and int(c.get("owner", 1)) == peer:
+			col = str(c.get("color", col))
+			break
+	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_rpc_ping.rpc(cell, who, col)
+	else:
+		pinged.emit(cell, who, col)
+
+@rpc("authority", "call_local", "unreliable_ordered")
+func _rpc_ping(cell: Vector2i, who: String, col: String) -> void:
+	pinged.emit(cell, who, col)
+
+# ---------------------------------------------------------------- shared ruler
+# While someone measures with the ruler (R), everyone else sees it too, faded, with their name. The host passes it
+# on (a few dozen times a second at most); from = (-1, -1) takes it away. Screens drop a ruler that hasn't moved
+# for a few seconds, so one lost message can't leave it on the map.
+
+const RULER_GAP_MS := 30
+var _last_ruler := {}   # server: peer -> Time.get_ticks_msec() of their last ruler update
+
+func share_ruler(from: Vector2i, to: Vector2i) -> void:
+	if is_server():
+		_ruler_in(1, from, to)
+	elif multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_rpc_ruler_in.rpc_id(1, from, to)
+
+@rpc("any_peer", "unreliable_ordered")
+func _rpc_ruler_in(from, to) -> void:
+	if not is_server() or not from is Vector2i or not to is Vector2i:
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	if players.has(peer):
+		_ruler_in(peer, from, to)
+
+func _ruler_in(peer: int, from: Vector2i, to: Vector2i) -> void:
+	var clear := from == Vector2i(-1, -1)
+	if not clear and (not engine.in_bounds(from) or not engine.in_bounds(to)):
+		return
+	if peer == 1 and is_backstage():
+		return
+	var now := Time.get_ticks_msec()
+	if not clear and now - int(_last_ruler.get(peer, -100000)) < RULER_GAP_MS:
+		return
+	_last_ruler[peer] = now
+	if not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		return   # a solo game: nobody else to show it to
+	var who := str(players.get(peer, {}).get("name", my_name))
+	var col := "#ffd166"
+	for c in engine.all_combatants():
+		if c.get("kind", "") == "pc" and int(c.get("owner", 1)) == peer:
+			col = str(c.get("color", col))
+			break
+	_rpc_ruler.rpc(peer, from, to, who, col)
+
+@rpc("authority", "call_local", "unreliable_ordered")
+func _rpc_ruler(peer: int, from: Vector2i, to: Vector2i, who: String, col: String) -> void:
+	if multiplayer.get_unique_id() == peer:
+		return   # the one measuring draws its own ruler
+	ruler_shared.emit(peer, from, to, who, col)
+
+# ================================================================ remembered join and host details
+# user://settings.cfg [join]: the last address, port, name, password and characters a join worked with (the
+# Join screen fills itself in from them), plus the id this machine gives each premade. [host]: the DM's name,
+# port and UPnP choice.
+
+const SETTINGS := "user://settings.cfg"
+var _premade_ids := {}
+
+static func join_settings() -> Dictionary:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	var out := {}
+	for k in ["ip", "name", "password", "char", "char_name", "extra", "extra_name"]:
+		out[k] = str(cfg.get_value("join", k, ""))
+	out.port = int(cfg.get_value("join", "port", DEFAULT_PORT))
+	return out
+
+func save_join_settings(j: Dictionary) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	for k in ["ip", "name", "password", "char", "char_name", "extra", "extra_name"]:
+		cfg.set_value("join", k, str(j.get(k, "")))
+	cfg.set_value("join", "port", int(j.get("port", DEFAULT_PORT)))
+	cfg.save(SETTINGS)
+
+static func host_settings() -> Dictionary:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	return {"name": str(cfg.get_value("host", "name", "")), "port": int(cfg.get_value("host", "port", DEFAULT_PORT)),
+		"upnp": bool(cfg.get_value("host", "upnp", true))}
+
+static func save_host_settings(d: Dictionary) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	for k in d:
+		cfg.set_value("host", str(k), d[k])
+	cfg.save(SETTINGS)
+
+## The id this machine always gives a premade (by its name), so the DM's game knows the character again after
+## a dropped connection or in the next session. Tests (remember_join off) keep theirs in memory only.
+func premade_id(nm: String) -> String:
+	if _premade_ids.has(nm):
+		return str(_premade_ids[nm])
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	var ids = cfg.get_value("join", "premade_ids", {})
+	if not ids is Dictionary:
+		ids = {}
+	var id := str(ids.get(nm, ""))
+	if id == "":
+		id = CharacterStore.new_id()
+		if remember_join:
+			ids[nm] = id
+			cfg.set_value("join", "premade_ids", ids)
+			cfg.save(SETTINGS)
+	_premade_ids[nm] = id
+	return id
+
+# ================================================================ opening the port (UPnP)
+# Players outside the DM's home reach the game through the DM's router. With "Open the port on my router" the
+# host asks the router (UPnP) to pass the game's port through, on a thread so the screen doesn't freeze, and
+# gives it back when the game closes. net_info says how it went, for the Party tab: "trying", "open", "behind"
+# (the router said yes but sits behind another one, often the internet provider's, so outsiders still can't get
+# in), "failed" or "off".
+
+var _upnp: UPNP
+var _upnp_thread: Thread
+var _upnp_port := 0
+
+func open_port(port: int) -> void:
+	if _upnp_thread != null:
+		return
+	net_info.upnp = "trying"
+	net_info.why = ""
+	net_info_changed.emit()
+	_upnp_thread = Thread.new()
+	_upnp_thread.start(_upnp_work.bind(port))
+
+## On the thread: find the router, ask it for the port, and ask it for the public address.
+func _upnp_work(port: int) -> void:
+	var u := UPNP.new()
+	var res := {"port": port, "ok": false, "why": "", "public": ""}
+	var err := u.discover(2000, 2, "InternetGatewayDevice")
+	var gw: UPNPDevice = u.get_gateway() if err == UPNP.UPNP_RESULT_SUCCESS else null
+	if gw == null or not gw.is_valid_gateway():
+		res.why = "no router on this network answered (UPnP is switched off on the router, or the network doesn't allow it)"
+	else:
+		var m := u.add_port_mapping(port, port, "Dicehollow", "UDP", 0)
+		if m != UPNP.UPNP_RESULT_SUCCESS:
+			m = u.add_port_mapping(port, port, "Dicehollow", "UDP", 86400)
+		if m == UPNP.UPNP_RESULT_SUCCESS:
+			res.ok = true
+			res.public = u.query_external_address()
+		else:
+			res.why = upnp_text(m)
+	call_deferred("_upnp_done", res, u)
+
+static func upnp_text(code: int) -> String:
+	match code:
+		UPNP.UPNP_RESULT_CONFLICT_WITH_OTHER_MAPPING:
+			return "the router has already given that port to another computer: pick another port"
+		UPNP.UPNP_RESULT_NOT_AUTHORIZED:
+			return "the router refused (its UPnP is set to read-only)"
+		UPNP.UPNP_RESULT_NO_GATEWAY, UPNP.UPNP_RESULT_NO_DEVICES:
+			return "no router on this network answered"
+	return "the router said no (UPnP code %d)" % code
+
+func _upnp_done(res: Dictionary, u: UPNP) -> void:
+	if _upnp_thread != null:
+		_upnp_thread.wait_to_finish()
+		_upnp_thread = null
+	if role != "dm" or int(net_info.get("port", -1)) != int(res.port):
+		# The game closed (or moved port) while the router was being asked: give the port straight back.
+		if res.ok:
+			u.delete_port_mapping(int(res.port), "UDP")
+		return
+	var pub := str(res.public)
+	if res.ok:
+		_upnp = u
+		_upnp_port = int(res.port)
+		net_info.public = pub
+		if pub == "" or is_private_ip(pub):
+			net_info.upnp = "behind"
+			net_info.why = "your router opened the port, but it sits behind another router (often your internet provider's), so players outside still can't reach you"
+		else:
+			net_info.upnp = "open"
+	else:
+		net_info.upnp = "failed"
+		net_info.why = str(res.why)
+	net_info_changed.emit()
+	match str(net_info.upnp):
+		"open":
+			status.emit("Your router opened port %d. Players outside your home join with %s (port %d): see the Party tab." % [int(res.port), pub, int(res.port)])
+		"behind":
+			status.emit("Port %d: %s. Use Tailscale instead (see the Party tab)." % [int(res.port), str(net_info.why)])
+		_:
+			status.emit("Couldn't open port %d on your router: %s. Players at home can still join; for players elsewhere see the Party tab." % [int(res.port), str(net_info.why)])
+
+## Give the router its port back (the game is closing). Waits for a request still under way.
+func close_port() -> void:
+	if _upnp_thread != null:
+		_upnp_thread.wait_to_finish()
+		_upnp_thread = null
+	if _upnp != null:
+		_upnp.delete_port_mapping(_upnp_port, "UDP")
+		_upnp = null
+	net_info = {}
+
+## This machine's network addresses players could use: IPv4, not loopback. Tailscale ones start with 100.64-127.
+static func local_addresses() -> Array:
+	var out: Array = []
+	for ip in IP.get_local_addresses():
+		if ip.count(".") == 3 and not ip.begins_with("127.") and not ip.begins_with("169.254"):
+			out.append(ip)
+	return out
+
+static func is_tailscale(ip: String) -> bool:
+	var p := ip.split(".")
+	return p.size() == 4 and p[0] == "100" and int(p[1]) >= 64 and int(p[1]) <= 127
+
+## An address only reachable inside a home or a provider's network (not from the internet).
+static func is_private_ip(ip: String) -> bool:
+	var p := ip.split(".")
+	if p.size() != 4:
+		return false
+	var a := int(p[0])
+	var b := int(p[1])
+	return a == 10 or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31) or (a == 100 and b >= 64 and b <= 127) or (a == 169 and b == 254)

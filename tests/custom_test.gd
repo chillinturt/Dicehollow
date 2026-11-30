@@ -80,6 +80,18 @@ func _ready() -> void:
 	Session.request({"type": "dm_load_map", "map": snap2})
 	if not Session.state.get("bg_top", false) or Session.state.bg != key:
 		return _fail("bg_top/bg not restored by map load")
+	# Lined up (BgAlign; bg_align_test has the rest): the placement and grid look go with the map.
+	Session.request({"type": "dm_bg_rect", "rect": [-0.5, 0.25, 20.0, 10.0]})
+	Session.request({"type": "dm_grid_style", "style": {"show": false}})
+	var snap3: Dictionary = Session.map_snapshot()
+	Session.request({"type": "dm_load_map", "map": snap2})
+	if Session.state.has("bg_rect") or Session.state.has("grid_style"):
+		return _fail("a map saved without a placement should stretch the picture")
+	Session.request({"type": "dm_load_map", "map": snap3})
+	if Session.state.get("bg_rect", []) != [-0.5, 0.25, 20.0, 10.0] or Session.state.get("grid_style", {}).get("show", true):
+		return _fail("placement / grid style not restored by map load: %s" % str(Session.state.get("bg_rect")))
+	await get_tree().process_frame
 	Session.request({"type": "dm_background", "key": ""})
+	CharacterStore.delete_bg(CharacterStore.bg_original_of(key))
 	print("PASS custom_test")
 	get_tree().quit(0)

@@ -61,6 +61,56 @@ func _ready() -> void:
 	b._cancel_mode()
 	await _hover_cell(b, Vector2i(3, 7))
 	await _snap("objects_chest_tip", 0.3)
+	# Plan chat 9: doors, a secret door and traps, as the DM sees them and as the players do; the ruler, a ping,
+	# the DM's door editor and Notes window.
+	Session.request({"type": "dm_clear_map"})
+	for y in 16:
+		for xx in [8, 16]:
+			eng.set_cell(Vector2i(xx, y), EngineBase.WALL)
+	for xx in range(0, 24):
+		eng.set_cell(Vector2i(xx, 9), EngineBase.WALL)
+	Session.request({"type": "dm_object", "k": "door", "at": Vector2i(8, 4)})
+	Session.request({"type": "dm_object", "k": "iron_door", "at": Vector2i(16, 4), "locked": true, "dc": 18})
+	Session.request({"type": "dm_object", "k": "door", "at": Vector2i(4, 9)})
+	Session.request({"type": "dm_door", "at": Vector2i(4, 9), "op": "open"})
+	Session.request({"type": "dm_object", "k": "secret_door", "at": Vector2i(12, 9), "spot": 25})
+	Session.request({"type": "dm_object", "k": "trap", "at": Vector2i(11, 4), "trap": "pit"})
+	Session.request({"type": "dm_object", "k": "trap", "at": Vector2i(13, 6), "trap": "darts"})
+	Session.request({"type": "dm_object", "k": "trap", "at": Vector2i(5, 12), "trap": "glyph"})
+	Session.request({"type": "dm_trap", "at": Vector2i(13, 6), "op": "reveal"})
+	hero.passive = 1
+	Session.request({"type": "move", "cid": hero.id, "to": Vector2i(10, 5), "free": true})
+	b.cam.zoom = Vector2.ONE * 0.75
+	b.cam.position = Vector2(12, 7) * b.CELL
+	await _snap("doors_traps_dm", 0.6)
+	b.fog_preview = true
+	b._update_fog()
+	b._refresh_ui()
+	await _snap("doors_traps_players", 0.4)
+	b.fog_preview = false
+	b._update_fog()
+	await _hover_cell(b, Vector2i(16, 4))
+	await _snap("doors_locked_tip", 0.3)
+	b._set_mode("ruler")
+	b.map_view.ruler = [Vector2i(10, 5), Vector2i(14, 2)]
+	b.map_view.add_ping(Vector2i(13, 6), Color("#4aa3ff"), "Pat")
+	b.map_view.queue_redraw()
+	await _snap("ruler_and_ping", 0.5)
+	b._cancel_mode()
+	b.selected_cid = ""
+	b.sel_obj = Vector2i(13, 6)
+	b._inspect_key = "~"
+	b._refresh_ui()
+	await _snap("trap_editor", 0.4)
+	b.sel_obj = Vector2i(-1, -1)
+	Session.request({"type": "dm_handout", "op": "add", "title": "The letter", "text": "Meet me at midnight by the old well.", "on": false})
+	Session.request({"type": "dm_note", "text": "Read aloud: the corridor smells of wet stone.\nThe goblins in room 2 know about the secret door."})
+	b._open_notes()
+	await _snap("notes_window", 0.5)
+	b.notes_panel.tabs.current_tab = 2
+	b.notes_panel.show_handout(str(Session.handout_order[-1]))
+	await _snap("notes_handouts", 0.4)
+	b.notes_win.close()
 	# A generated tavern with interactables.
 	var tav := MapGenerator.generate({"terrain": "indoor", "interior": "tavern", "seed": 3, "w": 30, "h": 20, "interactables": 1.0, "include_monsters": false})
 	Session.request({"type": "dm_load_map", "map": tav})

@@ -21,6 +21,7 @@ func _ready() -> void:
 		# A player on another release is turned away with a clear message.
 		var why := [""]
 		Session.session_ended.connect(func(r): why[0] = r)
+		Session.join_failed.connect(func(r): why[0] = r)
 		Session.VERSION = "0.0.1"
 		await get_tree().create_timer(0.8).timeout
 		Session.join("127.0.0.1", 7799, "Oldie", CharacterStore.premades()[0])
@@ -36,6 +37,11 @@ func _ready() -> void:
 		for i in 90:
 			await get_tree().create_timer(0.1).timeout
 			if not Session.state.in_combat:
+				continue
+			# An ask-first ability (Precision Attack...) waits for the player's answer: say yes.
+			var q: Dictionary = Session.state.get("pending_fix", {})
+			if not q.is_empty() and int(Session.engine.C(str(q.get("cid", ""))).get("owner", 0)) == Session.my_peer():
+				Session.request({"type": "fix_choice", "id": q.id, "use": true})
 				continue
 			var cur := Session.engine.current()
 			if int(cur.get("owner", 0)) == Session.my_peer():

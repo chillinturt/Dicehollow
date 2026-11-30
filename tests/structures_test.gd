@@ -117,7 +117,7 @@ func _ready() -> void:
 				check(count_type(m, "town") == 1 and m.report.place_name != "" and m.name == m.report.place_name, tag + ": the town has a name and the map takes it (%s)" % m.name)
 				if size[0] >= 30:
 					check(count_type(m, "tavern") >= 1, tag + ": at least one tavern (%d)" % count_type(m, "tavern"))
-					check(count_prop(m, "door") >= 3, tag + ": several buildings with doors")
+					check(count_prop(m, "door") + m.get("objects", []).filter(func(o): return str(o.k) == "door").size() >= 3, tag + ": several buildings with doors (real door objects since 2026-11-29)")
 				if size[0] >= 44:
 					check(count_type(m, "temple") == 1, tag + ": a temple")
 				check(m.theme == MapGenerator.STYLE_THEMES.town[style], tag + ": theme %s" % m.theme)
@@ -235,7 +235,7 @@ func _ready() -> void:
 	check(Session.state.labels.size() == nl - 1, "an empty name takes the label off")
 	var door: Dictionary = {}
 	for p in Session.state.props:
-		if p.k == "door":
+		if int(p.get("w", 1)) == 1 and int(p.get("h", 1)) == 1:   # any one-square prop (doors are objects now)
 			door = p
 			break
 	var np: int = Session.state.props.size()

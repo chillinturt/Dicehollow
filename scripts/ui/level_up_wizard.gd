@@ -91,8 +91,7 @@ func _compute_steps() -> void:
 		steps.append("options")
 	if g.mc_skills > 0 or Progression.expertise_limit(after) > base.get("expertise", []).size():
 		steps.append("skills")
-	var entry := _entry(after, cid)
-	if not entry.is_empty() and Rules.caster_type(entry) != "":
+	if not spell_classes().is_empty():
 		steps.append("spells")
 	steps.append("review")
 
@@ -613,14 +612,91 @@ func _step_skills() -> void:
 
 # ---------------------------------------------------------------- step: spells
 
-func _step_spells() -> void:
+## The classes whose spell lists this level touches: the class gaining the level (if it casts), and any other
+## class whose number of cantrips or spells changed with it (an ability score increase raises what a cleric or
+## an artificer can prepare).
+func spell_classes() -> Array:
+	var out: Array = []
 	var cid: String = pick["class"]
-	var after := _preview()
+	var after := _preview(false)
 	var entry := _entry(after, cid)
+	if not entry.is_empty() and Rules.caster_type(entry) != "":
+		out.append(cid)
+	var s_old := Rules.final_scores(base)
+	var s_new := Rules.final_scores(after)
+	for c in after.get("classes", []):
+		if str(c.id) == cid or Rules.caster_type(c) == "":
+			continue
+		var old_entry := _entry(base, str(c.id))
+		if old_entry.is_empty():
+			continue
+		var a := Rules.spell_counts(base, old_entry, s_old)
+		var b := Rules.spell_counts(after, c, s_new)
+		if int(a.cantrips) != int(b.cantrips) or int(a.spells) != int(b.spells):
+			out.append(str(c.id))
+	return out
+
+## How many spells a wizard writes into the spellbook for free at this level (0 when another class levels).
+func book_free() -> int:
+	if pick["class"] != "wizard":
+		return 0
+	var old_lv: int = Rules.class_level(base, "wizard")
+	return Rules.spellbook_free_spells(old_lv + 1) - (Rules.spellbook_free_spells(old_lv) if old_lv > 0 else 0)
+
+## Spells written into the book at this level so far.
+func book_added() -> int:
+	if not pick.has("spellbook"):
+		return 0
+	var base_book: Array = Rules.wizard_spellbook(base)
+	return (pick.spellbook as Array).filter(func(x): return not x in base_book).size()
+
+## Write spell `sid` into the wizard's book at this level, or take it out again. False (and a reason in the
+## status line) when the level's free spells are used up, or the spell was in the book before this level.
+func set_book(sid: String, on: bool) -> bool:
+	if not pick.has("spellbook"):
+		pick.spellbook = Rules.wizard_spellbook(base).duplicate()
+	var bk: Array = pick.spellbook
+	if sid in Rules.wizard_spellbook(base):
+		return on
+	if on:
+		if sid in bk:
+			return true
+		if book_added() >= book_free():
+			status_lbl.text = ("You write %d new spells into your spellbook at this level and have chosen them. Untick one first. More spells come from copying scrolls you find." % book_free()) if book_free() > 0 \
+				else "This level adds no spells to the spellbook. More come from wizard levels and from copying scrolls you find."
+			return false
+		bk.append(sid)
+	else:
+		bk.erase(sid)
+		if pick.spells.has("wizard"):
+			(pick.spells["wizard"] as Array).erase(sid)
+	return true
+
+func _step_spells() -> void:
+	var after := _preview()
 	var st := Rules.derive(after)
+	var search = UIKit.line(spell_filter, "Filter spells by name or text…")
+	content.add_child(search)
+	var trees: Array = []
+	for cid in spell_classes():
+		trees.append(_spell_section(str(cid), after, st))
+	search.text_changed.connect(func(t):
+		spell_filter = t.to_lower()
+		for pair in trees:
+			var it: TreeItem = (pair[0] as Tree).get_root().get_first_child()
+			while it:
+				it.visible = spell_filter == "" or spell_filter in it.get_text(0).to_lower() or spell_filter in it.get_text(int(pair[1])).to_lower()
+				it = it.get_next())
+	if spell_filter != "":
+		search.text_changed.emit(spell_filter)
+
+## One class's spell list in the spells step. Returns [tree, summary column].
+func _spell_section(cid: String, after: Dictionary, st: Dictionary) -> Array:
+	var entry := _entry(after, cid)
 	var counts := Rules.spell_counts(after, entry, st.scores)
 	var max_lv := Rules.max_spell_level_for(entry)
 	var wiz: bool = cid == "wizard"
+	var leveled_class: bool = cid == pick["class"]
 	if not pick.spells.has(cid):
 		pick.spells[cid] = base.get("spells", {}).get(cid, []).duplicate()
 	if wiz and not pick.has("spellbook"):
@@ -633,16 +709,13 @@ func _step_spells() -> void:
 	var old_entry := _entry(base, cid)
 	if not old_entry.is_empty() and Rules.caster_type(old_entry) != "":
 		old_counts = Rules.spell_counts(base, old_entry, Rules.final_scores(base))
-	var book_free := 0
-	if wiz:
-		book_free = Rules.spellbook_free_spells(int(entry.level)) - (Rules.spellbook_free_spells(int(old_entry.level)) if not old_entry.is_empty() else 0)
+	var free_n: int = book_free() if wiz else 0
 	var base_book: Array = Rules.wizard_spellbook(base) if wiz else []
 	var upd = func():
 		var nc: int = chosen.filter(func(x): return int(Data.spell(x).get("level", 0)) == 0).size()
 		var t := "%s spells (up to level %d) — cantrips %d/%d, %s %d/%d" % [Data.cls(cid).name, max_lv, nc, int(counts.cantrips), "known" if known else "prepared", chosen.size() - nc, int(counts.spells)]
 		if wiz:
-			var added: int = (pick.spellbook as Array).filter(func(x): return not x in base_book).size()
-			t += ", new in spellbook %d/%d" % [added, book_free]
+			t += ", new in spellbook %d/%d" % [book_added(), free_n]
 		head.text = t
 	upd.call()
 	var notes: PackedStringArray = []
@@ -650,18 +723,18 @@ func _step_spells() -> void:
 		notes.append("+%d cantrip" % (int(counts.cantrips) - int(old_counts.cantrips)))
 	if int(counts.spells) > int(old_counts.spells):
 		notes.append("+%d %s spell%s" % [int(counts.spells) - int(old_counts.spells), "known" if known else "prepared", "" if int(counts.spells) - int(old_counts.spells) == 1 else "s"])
-	if wiz and book_free > 0:
-		notes.append("write %d new spells into your spellbook for free" % book_free)
+	if int(counts.spells) < int(old_counts.spells):
+		notes.append("%d fewer %s spell%s" % [int(old_counts.spells) - int(counts.spells), "known" if known else "prepared", "" if int(old_counts.spells) - int(counts.spells) == 1 else "s"])
+	if wiz and free_n > 0:
+		notes.append("write %d new spells into your spellbook for free" % free_n)
 	if not notes.is_empty():
-		content.add_child(UIKit.lbl("This level: " + ", ".join(notes), 15, UIKit.GOOD))
+		content.add_child(UIKit.lbl(("This level: " if leveled_class else "Your %s changed, so your %s list does too: " % [str(counts.ability).to_upper(), Data.cls(cid).name]) + ", ".join(notes), 15, UIKit.GOOD))
 	if known:
 		content.add_child(DialogPanel.wrap_lbl("You may also replace one spell you know with another from your class list (untick it, tick the new one).", 13))
 	elif wiz:
-		content.add_child(DialogPanel.wrap_lbl("Tick Book for spells you write into your spellbook and the first box for the ones you prepare. You can prepare any spell in your book after a long rest.", 13))
+		content.add_child(DialogPanel.wrap_lbl("Tick Book for the %s you write into your spellbook at this level, and the first box for the spells you prepare. Only spells in the book can be prepared; the book also grows by copying scrolls you find. You can change what you prepare after a long rest." % ("%d new spells" % free_n if free_n > 0 else "spells"), 13))
 	else:
 		content.add_child(DialogPanel.wrap_lbl("You can change these after any long rest, so there's no wrong answer here.", 13))
-	var search = UIKit.line(spell_filter, "Filter spells by name or text…")
-	content.add_child(search)
 	var tree = Tree.new()
 	tree.columns = 4 if wiz else 3
 	tree.hide_root = true
@@ -680,8 +753,9 @@ func _step_spells() -> void:
 	tree.set_column_custom_minimum_width(lvl_col, 40)
 	tree.set_column_expand(0, false)
 	tree.set_column_custom_minimum_width(0, 230)
-	tree.custom_minimum_size = Vector2(0, 380)
+	tree.custom_minimum_size = Vector2(0, 380 if spell_classes().size() == 1 else 300)
 	tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	tree.set_meta("spell_class", cid)
 	var root = tree.create_item()
 	var pool: Array = Data.spells_for_class(Rules.spell_list_id(entry), max_lv)
 	var extra_list: String = str(Data.subclass(cid, str(entry.get("subclass", ""))).get("spell_list_extra", ""))
@@ -701,7 +775,8 @@ func _step_spells() -> void:
 		it.set_checked(0, s.id in chosen or s.id in bonus)
 		if wiz and int(s.level) > 0:
 			it.set_cell_mode(book_col, TreeItem.CELL_MODE_CHECK)
-			it.set_editable(book_col, true)
+			# What was in the book before this level stays in it.
+			it.set_editable(book_col, not s.id in base_book)
 			it.set_checked(book_col, s.id in pick.spellbook)
 		it.set_text(lvl_col, "C" if int(s.level) == 0 else str(s.level))
 		it.set_text(sum_col, str(s.get("summary", "")))
@@ -714,31 +789,28 @@ func _step_spells() -> void:
 		var col: int = tree.get_edited_column()
 		var sid: String = it.get_metadata(0)
 		var leveled: bool = int(Data.spell(sid).get("level", 0)) > 0
+		status_lbl.text = ""
 		if col == book_col and book_col >= 0:
-			var bk: Array = pick.spellbook
 			if it.is_checked(book_col):
-				if not sid in bk: bk.append(sid)
+				if not set_book(sid, true):
+					it.set_checked(book_col, false)
 			else:
-				bk.erase(sid)
-				chosen.erase(sid)
+				set_book(sid, false)
 				it.set_checked(0, false)
 		elif it.is_checked(0):
-			if not sid in chosen: chosen.append(sid)
+			# A wizard prepares from the book: a spell that isn't in it is written in, if this level has room.
 			if wiz and leveled and not sid in pick.spellbook:
-				(pick.spellbook as Array).append(sid)
+				if not set_book(sid, true):
+					it.set_checked(0, false)
+					upd.call()
+					return
 				it.set_checked(book_col, true)
+			if not sid in chosen: chosen.append(sid)
 		else:
 			chosen.erase(sid)
 		upd.call())
 	content.add_child(tree)
-	search.text_changed.connect(func(t):
-		spell_filter = t.to_lower()
-		var it: TreeItem = tree.get_root().get_first_child()
-		while it:
-			it.visible = spell_filter == "" or spell_filter in it.get_text(0).to_lower() or spell_filter in it.get_text(sum_col).to_lower()
-			it = it.get_next())
-	if spell_filter != "":
-		search.text_changed.emit(spell_filter)
+	return [tree, sum_col]
 
 # ---------------------------------------------------------------- step: review
 
@@ -764,16 +836,19 @@ func _step_review() -> void:
 ## Things the player may still want to do (fewer picks than allowed and so on). Not blocking.
 func _rules_warnings(after: Dictionary) -> Array:
 	var out: Array = []
-	var cid: String = pick["class"]
-	var entry := _entry(after, cid)
-	if not entry.is_empty() and Rules.caster_type(entry) != "":
+	var several: bool = spell_classes().size() > 1
+	for cid in spell_classes():
+		var entry := _entry(after, str(cid))
 		var counts := Rules.spell_counts(after, entry, Rules.final_scores(after))
 		var arr: Array = after.get("spells", {}).get(cid, [])
 		var nc: int = arr.filter(func(x): return int(Data.spell(x).get("level", 0)) == 0).size()
+		var whose: String = ("%s: " % Data.cls(str(cid)).get("name", cid)) if several else ""
 		if nc < int(counts.cantrips):
-			out.append("%d cantrip%s still to choose (you can pick later in the builder)." % [int(counts.cantrips) - nc, "" if int(counts.cantrips) - nc == 1 else "s"])
+			out.append("%s%d cantrip%s still to choose (you can pick later in the builder)." % [whose, int(counts.cantrips) - nc, "" if int(counts.cantrips) - nc == 1 else "s"])
 		if arr.size() - nc < int(counts.spells):
-			out.append("%d spell%s still to choose." % [int(counts.spells) - (arr.size() - nc), "" if int(counts.spells) - (arr.size() - nc) == 1 else "s"])
+			out.append("%s%d spell%s still to choose." % [whose, int(counts.spells) - (arr.size() - nc), "" if int(counts.spells) - (arr.size() - nc) == 1 else "s"])
+		if str(cid) == "wizard" and book_added() < book_free():
+			out.append("%d more spell%s to write into your spellbook for free." % [book_free() - book_added(), "" if book_free() - book_added() == 1 else "s"])
 	return out
 
 # ---------------------------------------------------------------- validation
@@ -822,20 +897,25 @@ func _validate() -> String:
 				if pick.expertise.size() < exp_new:
 					return "Choose %d skill%s for expertise." % [exp_new, "" if exp_new == 1 else "s"]
 		"spells":
+			# The spellbook's size is the game's to keep (the host refuses a bigger one), DM-approved or not.
+			if book_added() > book_free():
+				return "Your spellbook gains %d spells at this level, not %d: untick %d in the Book column." % [book_free(), book_added(), book_added() - book_free()]
 			if not allow_unmet:
 				var after := _preview()
-				var entry := _entry(after, cid)
-				var counts := Rules.spell_counts(after, entry, Rules.final_scores(after))
-				var arr: Array = pick.spells.get(cid, [])
-				var nc: int = arr.filter(func(x): return int(Data.spell(x).get("level", 0)) == 0).size()
-				if nc > int(counts.cantrips):
-					return "Too many cantrips: %d of %d." % [nc, int(counts.cantrips)]
-				if arr.size() - nc > int(counts.spells):
-					return "Too many spells: %d of %d." % [arr.size() - nc, int(counts.spells)]
-				var max_lv := Rules.max_spell_level_for(entry)
-				for sid in arr:
-					if int(Data.spell(sid).get("level", 0)) > max_lv:
-						return "%s is above the highest spell level you can learn (%d)." % [Data.spell(sid).get("name", sid), max_lv]
+				for scid in spell_classes():
+					var entry := _entry(after, str(scid))
+					var cname: String = str(Data.cls(str(scid)).get("name", scid))
+					var counts := Rules.spell_counts(after, entry, Rules.final_scores(after))
+					var arr: Array = pick.spells.get(scid, after.get("spells", {}).get(scid, []))
+					var nc: int = arr.filter(func(x): return int(Data.spell(x).get("level", 0)) == 0).size()
+					if nc > int(counts.cantrips):
+						return "Too many %s cantrips: %d of %d." % [cname, nc, int(counts.cantrips)]
+					if arr.size() - nc > int(counts.spells):
+						return "Too many %s spells: %d of %d." % [cname, arr.size() - nc, int(counts.spells)]
+					var max_lv := Rules.max_spell_level_for(entry)
+					for sid in arr:
+						if int(Data.spell(sid).get("level", 0)) > max_lv:
+							return "%s is above the highest %s spell level you can learn (%d)." % [Data.spell(sid).get("name", sid), cname, max_lv]
 	return ""
 
 ## Fill in whatever the current step needs so a test (or a hurried player) can move on.

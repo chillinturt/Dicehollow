@@ -336,3 +336,16 @@ static func popup_choice(parent: Node, title: String, items: Array, cb: Callable
 	pm.popup_hide.connect(pm.queue_free)
 	parent.add_child(pm)
 	pm.popup(Rect2i(Vector2i(parent.get_viewport().get_mouse_position()), Vector2i(220, 0)))
+
+## A moment (unix time) in this machine's own time, to follow a verb: "today at 21:14", "on 28 Nov 2026 at 21:14".
+static func when_text(unix: int) -> String:
+	if unix <= 0:
+		return "at an unknown time"
+	var bias: int = int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var d: Dictionary = Time.get_datetime_dict_from_unix_time(unix + bias)
+	var today: Dictionary = Time.get_datetime_dict_from_unix_time(int(Time.get_unix_time_from_system()) + bias)
+	var hm := "%02d:%02d" % [int(d.hour), int(d.minute)]
+	if int(d.year) == int(today.year) and int(d.month) == int(today.month) and int(d.day) == int(today.day):
+		return "today at " + hm
+	var months := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+	return "on %d %s %d at %s" % [int(d.day), months[clampi(int(d.month) - 1, 0, 11)], int(d.year), hm]

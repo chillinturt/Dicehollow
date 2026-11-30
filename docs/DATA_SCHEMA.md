@@ -32,6 +32,8 @@ Conventions
   "ritual": false,
   "duration_rounds": 0,
   "summary": "Hurl a mote of fire: ranged spell attack for 1d10 fire. Damage grows at 5th, 11th, 17th level.",
+  "cost_gp": 10,                     // optional: gold pieces of materials the spell uses up (Find Familiar). Paid from the
+                                     // caster's purse on casting; a creature with no purse (a monster) and a scroll pay nothing
   "combat": { ... }                  // null when the spell has no in-combat automation (utility spells)
 }
 ```
@@ -157,7 +159,34 @@ banishment, rope_trick, hold_person, hold_monster, polymorph, power_word_kill, p
 chill_touch, shocking_grasp, true_strike, resistance, guidance, blade_ward, shillelagh, faerie_fire, healing_word_mass,
 lesser_restoration, life_transference, divine_word, power_word_pain, chaos_bolt, lightning_lure, negative_energy_flood,
 enlarge_reduce, vortex_warp, calm_emotions, reality_break, prismatic_spray, mass_heal, eyebite, summon_beast,
-delayed_blast_fireball, meteor_swarm, gravity_fissure, dispel_magic, command`
+delayed_blast_fireball, meteor_swarm, gravity_fissure, dispel_magic, command, summon`
+
+`"special": "summon"` brings a creature from the bestiary into play under the caster's player's control (Find
+Familiar, Find Steed, Find Greater Steed, Phantom Steed). It reads a `summon` block beside it:
+
+```jsonc
+"combat": {
+  "target": "point",                 // where it appears (the spell's range applies)
+  "special": "summon",
+  "summon": {
+    "forms": ["owl", "cat", "bat"],  // monster ids the caster picks from (ones missing from the bestiary are left out)
+    "spirit": ["fey", "celestial", "fiend"],   // optional: creature types to pick from; replaces the form's own type
+    "role": "familiar",              // optional: "familiar" | "steed" | "phantom". One of each per caster (casting
+                                     //   again replaces it). familiar: own initiative, can't attack, delivers touch
+                                     //   spells, dismissed to a pocket and recalled. steed: shares the rider's
+                                     //   self-only spells. phantom: any damage ends the spell; it fades over a minute
+    "name": "Phantom Steed",         // optional: a name instead of the monster's
+    "speed": 100,                    // optional: walking speed instead of the monster's
+    "min_int": 6,                    // optional: Intelligence is raised to this
+    "count": 1,                      // optional: how many appear
+    "own_init": false, "no_attack": false, "dismissable": true   // optional overrides of the role's defaults
+  }
+}
+```
+
+How long it stays comes from the spell: with `duration_rounds` and no concentration it ends when the time is up
+(rests count); with `concentration` it ends with the concentration; otherwise it stays until it drops to 0 hit
+points (it vanishes) or its summoner dismisses it with an action.
 
 Marker-only `special` values (no handler; the generic path or a hook does the work): `aid` (max HP rise),
 `counterspell`, `hellish_rebuke` (reactions cast automatically), `divine_favor`, `false_life`.
@@ -228,6 +257,7 @@ On the caster
     "max_speed": 10,                    // speed can't exceed this (Power Word Pain)
     "exhaustion": 1,                    // levels of exhaustion (2: half speed, 3: disadvantage on attacks and saves, 5: speed 0)
     "no_invisible": true,               // can't benefit from being invisible (Faerie Fire)
+    "see_invisible": true,              // sees invisible creatures as if by truesight (See Invisibility)
     "no_spells": true,                  // can't cast spells (Feeblemind)
     "weapon_damage_penalty": "1d4",     // weapon damage reduced (Reduce)
     "elemental_bane": {"type": "fire", "dice": "2d6"},   // that type ignores resistance and adds 2d6 once a turn
@@ -274,7 +304,7 @@ On the caster
 ```
 
 ---------------------------------------------------------------------------------------------------
-## monsters*.json  (SRD 5.1 creatures only)
+## monsters*.json  (SRD 5.1 creatures, plus the low-level Monster Manual staples in monsters_low.json)
 
 ```jsonc
 {
@@ -334,6 +364,18 @@ On the caster
 }
 ```
 
+Notes: a monster's `burrow` speed is written as a trait (the engine has no burrowing yet). The monster editor
+(`scripts/ui/monster_editor.gd`) edits saves (proficient ones, ability modifier + the CR's proficiency bonus),
+skills, senses, free-text traits, save abilities (`kind: "save"`) and an attack's `on_hit`; traits copied from a
+bestiary monster keep their `tag`.
+
+---------------------------------------------------------------------------------------------------
+## features.json  (class, subclass and racial feature text)
+
+A list of `{"id", "name", "desc", "auto"?}`. A class or subclass `features` map in `classes.json` names ids; the
+character sheet shows `name` and `desc` for each. An id with no entry shows "See your rulebook". `auto: true`
+marks features the game applies itself. Every id at levels 1 to 5 has an entry (`tests/content_test.gd` checks).
+
 ---------------------------------------------------------------------------------------------------
 ## items*.json  (weapons, armor, gear, magic items)
 
@@ -382,6 +424,8 @@ Variants (`kind: "special"`) and magic items (`kind: "magic"`)
 - `rarity`: `common`, `uncommon`, `rare`, `very_rare` or `legendary`.
 - `attune`: `true`, `"spellcaster"`, or a class id such as `"warlock"` (omit for none). Attuning and ending
   an attunement are queued on the entry (`pend`: `"on"` / `"off"`, `pend_n`: order) and happen at the next rest.
+- `cursed`: `true` for a cursed item (none ships with the game yet; a custom item may set it, and so may a
+  single inventory entry). Remove Curse breaks the owner's attunement to it at once (`Inventory.break_curses`).
 - `slot`: for worn items: `ring` (two allowed), `cloak`, `hands`, `head`, `neck`, `belt`, `boots` or `eyes`.
 - `base_kind`: `weapon`, `armor` or `ammo` for items made from an ordinary one (the inventory entry stores
   which as `base`). Optional limits: `base_ids` (allowed ids), `base_cats` (allowed armor categories),

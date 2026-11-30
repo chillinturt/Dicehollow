@@ -94,6 +94,10 @@ static func sources(eng: EngineBase) -> Array:
 	for o in eng.s.get("objects", []):
 		if str(o.get("k", "")) == "torch" and o.get("pos", null) is Vector2i and int(o.get("hp", 1)) > 0 and not o.get("out", false):
 			out.append({"pos": o.pos, "cells": [o.pos], "ft": 40, "bright": 20, "cone": false, "dir": Vector2i(1, 0), "spell": "", "level": 0, "owner": ""})
+		# A lamp, brazier or sconce fixed to its square (MapObjects "lamps"; also lights from a VTT file).
+		elif MapObjects.lamp_lit(o) and o.get("pos", null) is Vector2i:
+			out.append({"pos": o.pos, "cells": [o.pos], "ft": int(o.bright) + int(o.dim), "bright": int(o.bright), "cone": false, "dir": Vector2i(1, 0),
+				"spell": "", "level": 0, "owner": ""})
 	return out
 
 # ================================================================ the light map
@@ -313,7 +317,7 @@ static func dark_reason(eng: EngineBase, o: Dictionary, t: Dictionary) -> String
 
 ## Passive Perception `o` brings against something on t's cells: -5 in dim light (lightly obscured).
 static func passive_vs(eng: EngineBase, o: Dictionary, t: Dictionary) -> int:
-	var pp := int(o.get("passive", 10))
+	var pp := eng.passive_score(o, "perception")   # -5 when poisoned, frightened or exhausted
 	if creature_level(eng, o, t) == DIM:
 		pp -= 5
 	if sunlit(eng.s) and o.get("tags", {}).has("sunlight_sensitivity"):

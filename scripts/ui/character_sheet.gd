@@ -213,6 +213,7 @@ func _tab_overview() -> void:
 	var cells := [["Armor Class", "%d [color=#8a7fa0](%s)[/color]" % [st.ac, st.ac_note]], ["Hit Points", str(st.max_hp)],
 		["Speed", "%d ft" % st.speed], ["Initiative", Rules.fmt_mod(st.initiative) + (" (adv)" if st.init_advantage else "")],
 		["Proficiency", "+%d" % st.prof], ["Passive Perception", str(st.passive_perception)],
+		["Passive Investigation", str(st.passive_investigation)], ["Passive Insight", str(st.passive_insight)],
 		["Hit Dice", st.hit_dice], ["Darkvision", ("%d ft" % st.darkvision) if st.darkvision > 0 else "—"]]
 	for c in cells:
 		core += "[cell][color=#a59cb5]%s[/color]  [/cell][cell][b]%s[/b]    [/cell]" % [c[0], c[1]]

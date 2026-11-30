@@ -204,8 +204,8 @@ func _build_terrain() -> VBoxContainer:
 	v.add_child(tr)
 	blurb_lbl = _note("")
 	v.add_child(blurb_lbl)
-	_slider(v, "Width", "w", 12, 80, 1, func(x): return "%d sq (%d ft)" % [int(x), int(x) * 5])
-	_slider(v, "Height", "h", 10, 60, 1, func(x): return "%d sq (%d ft)" % [int(x), int(x) * 5])
+	_slider(v, "Width", "w", 12, BgAlign.MAX_MAP_W, 1, func(x): return "%d sq (%d ft)" % [int(x), int(x) * 5])
+	_slider(v, "Height", "h", 10, BgAlign.MAX_MAP_H, 1, func(x): return "%d sq (%d ft)" % [int(x), int(x) * 5])
 	var pr = UIKit.hbox()
 	for p in [["Small", 20, 14], ["Medium", 30, 20], ["Large", 44, 30], ["Huge", 60, 40]]:
 		pr.add_child(UIKit.expand(UIKit.btn(p[0], func():
@@ -782,7 +782,7 @@ class MapPreview extends Control:
 		var cells: Array = map.cells
 		var ground: Array = map.get("ground", [])
 		var has_g := ground.size() == w * h
-		var props: Array = map.get("props", []) + MapObjects.as_props(map.get("objects", []))
+		var props: Array = map.get("props", []) + MapObjects.as_props(map.get("objects", []), true, map)
 		var cov: Dictionary = MapDecor.covered(props)
 		var detail := cs >= 20.0
 		for y in h:

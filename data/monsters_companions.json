@@ -1,0 +1,354 @@
+[
+ {
+  "id": "owl", "name": "Owl", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 11, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 5, "fly": 60, "swim": 0, "climb": 0,
+  "scores": {"str": 3, "dex": 13, "con": 8, "int": 2, "wis": 12, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 3},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 120 ft., passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Flyby", "desc": "Doesn't provoke opportunity attacks when it flies out of an enemy's reach.", "tag": "flyby"},
+   {"name": "Keen Hearing and Sight", "desc": "Advantage on Perception checks that rely on hearing or sight.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Talons", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1", "type": "slashing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#9a8468"
+ },
+ {
+  "id": "bat", "name": "Bat", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 12, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 5, "fly": 30, "swim": 0, "climb": 0,
+  "scores": {"str": 2, "dex": 15, "con": 8, "int": 2, "wis": 12, "cha": 4},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 60 ft., passive Perception 11", "languages": "—",
+  "traits": [
+   {"name": "Echolocation", "desc": "Can't use its blindsight while deafened."},
+   {"name": "Keen Hearing", "desc": "Advantage on Perception checks that rely on hearing.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 0, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#5a4a5e"
+ },
+ {
+  "id": "hawk", "name": "Hawk", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 13, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 10, "fly": 60, "swim": 0, "climb": 0,
+  "scores": {"str": 5, "dex": 16, "con": 8, "int": 2, "wis": 14, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {"perception": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 14", "languages": "—",
+  "traits": [
+   {"name": "Keen Sight", "desc": "Advantage on Perception checks that rely on sight.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Talons", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1", "type": "slashing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#a8763a"
+ },
+ {
+  "id": "rat", "name": "Rat", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 10, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 20, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 2, "dex": 11, "con": 9, "int": 2, "wis": 10, "cha": 4},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 30 ft., passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Keen Smell", "desc": "Advantage on Perception checks that rely on smell.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 0, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#7a6a5a", "icon": "rat"
+ },
+ {
+  "id": "raven", "name": "Raven", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 12, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 10, "fly": 50, "swim": 0, "climb": 0,
+  "scores": {"str": 2, "dex": 14, "con": 8, "int": 2, "wis": 12, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {"perception": 3},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Mimicry", "desc": "Can mimic simple sounds it has heard, such as a person whispering or a baby crying. A DC 10 Wisdom (Insight) check tells them from the real thing."}
+  ],
+  "actions": [
+   {"name": "Beak", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#3a3a4a"
+ },
+ {
+  "id": "weasel", "name": "Weasel", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 13, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 30, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 3, "dex": 16, "con": 8, "int": 2, "wis": 12, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 5},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Keen Hearing and Smell", "desc": "Advantage on Perception checks that rely on hearing or smell.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#a07a4a", "icon": "rat"
+ },
+ {
+  "id": "frog", "name": "Frog", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 0,
+  "ac": 11, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 20, "fly": 0, "swim": 20, "climb": 0,
+  "scores": {"str": 1, "dex": 13, "con": 8, "int": 1, "wis": 8, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {"perception": 1, "stealth": 3},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 30 ft., passive Perception 11", "languages": "—",
+  "traits": [
+   {"name": "Amphibious", "desc": "Can breathe air and water.", "tag": "amphibious"},
+   {"name": "Standing Leap", "desc": "Long jump up to 10 ft and high jump up to 5 ft, with or without a running start."}
+  ],
+  "actions": [],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#4a8a4a"
+ },
+ {
+  "id": "spider", "name": "Spider", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 12, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 20, "fly": 0, "swim": 0, "climb": 20,
+  "scores": {"str": 2, "dex": 14, "con": 8, "int": 1, "wis": 10, "cha": 2},
+  "prof": 2, "saves": {}, "skills": {"stealth": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 30 ft., passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Spider Climb", "desc": "Can climb difficult surfaces, including upside down on ceilings, without an ability check.", "tag": "spider_climb"},
+   {"name": "Web Sense", "desc": "While in contact with a web, knows the exact location of any other creature touching it."},
+   {"name": "Web Walker", "desc": "Ignores movement restrictions caused by webbing."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}],
+    "on_hit": {"save": "con", "dc": 9, "damage": [{"dice": "1d4", "type": "poison"}]}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#4a4a3a", "icon": "spider"
+ },
+ {
+  "id": "crab", "name": "Crab", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 11, "ac_note": "natural armor", "hp": 2, "hit_dice": "1d4", "speed": 20, "fly": 0, "swim": 20, "climb": 0,
+  "scores": {"str": 2, "dex": 11, "con": 10, "int": 1, "wis": 8, "cha": 2},
+  "prof": 2, "saves": {}, "skills": {"stealth": 2},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 30 ft., passive Perception 9", "languages": "—",
+  "traits": [
+   {"name": "Amphibious", "desc": "Can breathe air and water.", "tag": "amphibious"}
+  ],
+  "actions": [
+   {"name": "Claw", "kind": "melee", "to_hit": 0, "reach": 5, "damage": [{"dice": "1", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#b8563a"
+ },
+ {
+  "id": "lizard", "name": "Lizard", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 10, "ac_note": "", "hp": 2, "hit_dice": "1d4", "speed": 20, "fly": 0, "swim": 0, "climb": 20,
+  "scores": {"str": 2, "dex": 11, "con": 10, "int": 1, "wis": 8, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 30 ft., passive Perception 9", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 0, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#6a8a3a", "icon": "snake"
+ },
+ {
+  "id": "poisonous_snake", "name": "Poisonous Snake", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 13, "ac_note": "", "hp": 2, "hit_dice": "1d4", "speed": 30, "fly": 0, "swim": 30, "climb": 0,
+  "scores": {"str": 2, "dex": 16, "con": 11, "int": 1, "wis": 10, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 10 ft., passive Perception 10", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}],
+    "on_hit": {"save": "con", "dc": 10, "damage": [{"dice": "2d4", "type": "poison"}], "half_on_save": true}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#5a8a2a", "icon": "snake"
+ },
+ {
+  "id": "octopus", "name": "Octopus", "size": "small", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 12, "ac_note": "", "hp": 3, "hit_dice": "1d6", "speed": 5, "fly": 0, "swim": 30, "climb": 0,
+  "scores": {"str": 4, "dex": 15, "con": 11, "int": 3, "wis": 10, "cha": 4},
+  "prof": 2, "saves": {}, "skills": {"perception": 2, "stealth": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 30 ft., passive Perception 12", "languages": "—",
+  "traits": [
+   {"name": "Hold Breath", "desc": "Out of water it can hold its breath for 30 minutes."},
+   {"name": "Underwater Camouflage", "desc": "Advantage on Stealth checks made while underwater."},
+   {"name": "Water Breathing", "desc": "Breathes only underwater."}
+  ],
+  "actions": [
+   {"name": "Tentacles", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1", "type": "bludgeoning"}],
+    "on_hit": {"condition": "grappled", "escape_dc": 10}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#9a4a6a"
+ },
+ {
+  "id": "quipper", "name": "Quipper", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 13, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 0, "fly": 0, "swim": 40, "climb": 0,
+  "scores": {"str": 2, "dex": 16, "con": 9, "int": 1, "wis": 7, "cha": 2},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 60 ft., passive Perception 8", "languages": "—",
+  "traits": [
+   {"name": "Blood Frenzy", "desc": "Advantage on melee attack rolls against any creature that doesn't have all its hit points.", "tag": "blood_frenzy"},
+   {"name": "Water Breathing", "desc": "Breathes only underwater: it can't leave the water."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#5a7a9a"
+ },
+ {
+  "id": "sea_horse", "name": "Sea Horse", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 0,
+  "ac": 11, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 0, "fly": 0, "swim": 20, "climb": 0,
+  "scores": {"str": 1, "dex": 12, "con": 8, "int": 1, "wis": 10, "cha": 2},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Water Breathing", "desc": "Breathes only underwater: it can't leave the water."}
+  ],
+  "actions": [],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#d8a040"
+ },
+ {
+  "id": "sprite", "name": "Sprite", "size": "tiny", "type": "fey", "alignment": "neutral good", "cr": 0.25, "xp": 50,
+  "ac": 15, "ac_note": "leather armor", "hp": 2, "hit_dice": "1d4", "speed": 10, "fly": 40, "swim": 0, "climb": 0,
+  "scores": {"str": 3, "dex": 18, "con": 10, "int": 14, "wis": 13, "cha": 11},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 8},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 13", "languages": "Common, Elvish, Sylvan",
+  "traits": [
+   {"name": "Heart Sight", "desc": "By touch it learns a creature's emotional state and alignment (the DM tells you)."}
+  ],
+  "actions": [
+   {"name": "Longsword", "kind": "melee", "to_hit": 2, "reach": 5, "damage": [{"dice": "1", "type": "slashing"}]},
+   {"name": "Shortbow", "kind": "ranged", "to_hit": 6, "range": 40, "long_range": 160, "damage": [{"dice": "1", "type": "piercing"}],
+    "on_hit": {"save": "con", "dc": 10, "condition": "poisoned", "duration_rounds": 10}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8ad0a0"
+ },
+ {
+  "id": "pseudodragon", "name": "Pseudodragon", "size": "tiny", "type": "dragon", "alignment": "neutral good", "cr": 0.25, "xp": 50,
+  "ac": 13, "ac_note": "natural armor", "hp": 7, "hit_dice": "2d4+2", "speed": 15, "fly": 60, "swim": 0, "climb": 0,
+  "scores": {"str": 6, "dex": 15, "con": 13, "int": 10, "wis": 12, "cha": 10},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 10 ft., darkvision 60 ft., passive Perception 13", "languages": "understands Common and Draconic but can't speak",
+  "traits": [
+   {"name": "Keen Senses", "desc": "Advantage on Perception checks that rely on sight, hearing or smell.", "tag": "keen_senses"},
+   {"name": "Magic Resistance", "desc": "Advantage on saving throws against spells and other magical effects.", "tag": "magic_resistance"},
+   {"name": "Limited Telepathy", "desc": "Can magically share simple ideas, emotions and images with any creature within 100 ft that understands a language."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1d4+2", "type": "piercing"}]},
+   {"name": "Sting", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1d4+2", "type": "piercing"}],
+    "on_hit": {"save": "con", "dc": 11, "condition": "poisoned", "duration_rounds": 600,
+     "desc": "DC 11 CON save or poisoned for 1 hour. Failing by 5 or more, the target also sleeps for that time (the DM applies it)."}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#b8683a", "icon": "dragon"
+ },
+ {
+  "id": "warhorse", "name": "Warhorse", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.5, "xp": 100,
+  "ac": 11, "ac_note": "", "hp": 19, "hit_dice": "3d10+3", "speed": 60, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 18, "dex": 12, "con": 13, "int": 2, "wis": 12, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 11", "languages": "—",
+  "traits": [
+   {"name": "Trampling Charge", "desc": "If it moves at least 20 ft straight toward a creature and then hits it with hooves on the same turn, the target makes a DC 14 STR save or is knocked prone. If the target is prone, the horse can make another hooves attack against it as a bonus action. (The DM applies it.)"}
+  ],
+  "actions": [
+   {"name": "Hooves", "kind": "melee", "to_hit": 6, "reach": 5, "damage": [{"dice": "2d6+4", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#7a5a3a"
+ },
+ {
+  "id": "riding_horse", "name": "Riding Horse", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.25, "xp": 50,
+  "ac": 10, "ac_note": "", "hp": 13, "hit_dice": "2d10+2", "speed": 60, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 16, "dex": 10, "con": 12, "int": 2, "wis": 11, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Hooves", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "2d4+3", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#9a7a4a"
+ },
+ {
+  "id": "pony", "name": "Pony", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 10, "ac_note": "", "hp": 11, "hit_dice": "2d8+2", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 15, "dex": 10, "con": 13, "int": 2, "wis": 11, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Hooves", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "2d4+2", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#b89a6a"
+ },
+ {
+  "id": "mule", "name": "Mule", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 10, "ac_note": "", "hp": 11, "hit_dice": "2d8+2", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 14, "dex": 10, "con": 13, "int": 2, "wis": 10, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Beast of Burden", "desc": "Counts as a Large animal for working out its carrying capacity."},
+   {"name": "Sure-Footed", "desc": "Advantage on STR and DEX saving throws against effects that would knock it prone. (The DM applies it.)"}
+  ],
+  "actions": [
+   {"name": "Hooves", "kind": "melee", "to_hit": 2, "reach": 5, "damage": [{"dice": "1d4+2", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a7a6a"
+ },
+ {
+  "id": "mastiff", "name": "Mastiff", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 12, "ac_note": "", "hp": 5, "hit_dice": "1d8+1", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 13, "dex": 14, "con": 12, "int": 3, "wis": 12, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {"perception": 3},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Keen Hearing and Smell", "desc": "Advantage on Perception checks that rely on hearing or smell.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1d6+1", "type": "piercing"}],
+    "on_hit": {"save": "str", "dc": 11, "condition": "prone"}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a6a4a", "icon": "wolf"
+ },
+ {
+  "id": "camel", "name": "Camel", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 9, "ac_note": "", "hp": 15, "hit_dice": "2d10+4", "speed": 50, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 16, "dex": 8, "con": 14, "int": 2, "wis": 8, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 9", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1d4", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#c8a86a"
+ },
+ {
+  "id": "elk", "name": "Elk", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.25, "xp": 50,
+  "ac": 10, "ac_note": "", "hp": 13, "hit_dice": "2d10+2", "speed": 50, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 16, "dex": 10, "con": 12, "int": 2, "wis": 10, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Charge", "desc": "If it moves at least 20 ft straight toward a target and then hits it with a ram on the same turn, the target takes an extra 2d6 damage and makes a DC 13 STR save or is knocked prone. (The DM applies it.)"}
+  ],
+  "actions": [
+   {"name": "Ram", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1d6+3", "type": "bludgeoning"}]},
+   {"name": "Hooves", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "2d4+3", "type": "bludgeoning"}], "desc": "Against a prone creature only."}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a6a3a"
+ }
+]

@@ -162,6 +162,18 @@ func _ready() -> void:
 	check(Session.scenes[village_id].live.creatures.size() == 2, "the village keeps its two goblins")
 	check("
 ".join(Session.state.log).contains("arrives at King's Road"), "the log says where the party arrived")
+	# A horse the hero rides goes where the hero goes, even though it is the DM's and nobody's summon.
+	req({"type": "dm_place_monster", "mid": "warhorse", "at": eng().C(hero.id).pos + Vector2i(1, 0), "team": "party"})
+	var horse: Dictionary = named("Warhorse")
+	check(not horse.is_empty() and not Session._travelers().has(horse.id), "a warhorse standing by doesn't travel by itself")
+	check(eng().mount_up(eng().C(hero.id), horse), "the hero mounts the warhorse")
+	check(Session._travelers().has(horse.id), "ridden, it is one of the travellers")
+	req({"type": "dm_scene_go", "id": village_id})
+	var h2: Dictionary = eng().C(hero.id)
+	check(not eng().C(horse.id).is_empty() and str(eng().mount_of(h2).get("id", "")) == str(horse.id) and h2.pos == eng().C(horse.id).pos, "the hero rides into the next scene, still in the saddle")
+	check(eng().dismount(h2) and not h2.has("mount"), "and gets down there")
+	Session.state.combatants.erase(horse.id)
+	req({"type": "dm_scene_go", "id": road_id})
 
 	print("== scene pictures for players")
 	var v := Session.scene_view(village_id, false)
@@ -219,6 +231,14 @@ func _ready() -> void:
 		for c in Session.scenes[sid].get("live", {}).get("creatures", []):
 			top = maxi(top, int(str(c.id).substr(1)))
 	check(top > 0 and int(Session.state.next_id) > top, "new ids come after every id in the book")
+	# The campaign roster (see campaign_test): the DM's hero and its familiar come back with the book.
+	var heroes: Array = eng().all_combatants().filter(func(c): return c.kind == "pc")
+	check(heroes.size() == 1 and int(heroes[0].hp) == 3 and heroes[0].id == hero.id, "the DM's hero is back with the party, wounds and all")
+	check(not eng().C("m900").is_empty() and str(eng().C("m900").summoner) == str(hero.id), "and so is its familiar")
+	check(not book.scenes[crypt_id].live.creatures.any(func(c): return c.kind == "pc" or c.id == "m900"), "the scene on disk holds neither: the roster does")
+	check(str(book.roster[str(hero.char_id)].scene) == crypt_id, "the roster knows which scene the hero is in")
+	req({"type": "dm_remove", "cid": heroes[0].id})
+	check(Session.roster_rows().size() == 1 and Session.roster_rows()[0].away, "removed from the map, the hero waits on the away list")
 	req({"type": "dm_place_character", "ch": hero_ch})
 	req({"type": "dm_scene_go", "id": village_id})
 	check(not eng().C(gob_id).is_empty() and int(eng().C(gob_id).hp) == 2, "the village is as the party left it, even after a restart")

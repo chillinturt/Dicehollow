@@ -128,8 +128,8 @@ static func generate(settings: Dictionary) -> Dictionary:
 func _run(settings: Dictionary) -> Dictionary:
 	s = defaults_for(str(settings.get("terrain", "dungeon")))
 	s.merge(settings, true)
-	w = clampi(int(s.w), 8, 80)
-	h = clampi(int(s.h), 8, 60)
+	w = clampi(int(s.w), 8, BgAlign.MAX_MAP_W)
+	h = clampi(int(s.h), 8, BgAlign.MAX_MAP_H)
 	rng.seed = hash([int(s.seed), w, h, str(s.terrain)])
 	var t: Dictionary = TERRAINS.get(s.terrain, TERRAINS.dungeon)
 	if not settings.has("habitat"):
@@ -175,6 +175,13 @@ func _run(settings: Dictionary) -> Dictionary:
 	rng = RandomNumberGenerator.new()
 	rng.seed = hash([int(s.seed), w, h, str(s.terrain), "objects"])
 	var objects: Array = MapObjects.scatter(self, float(s.get("interactables", 0.0)), _party_level(), str(t.layout), str(s.get("loot", "normal")))
+	# Building doorways become real doors (closed).
+	for d in MapObjects.doors_from_props(self):
+		# A door with a monster or a start point in it stands open (a closed door is a wall square).
+		var dp := Vector2i(int(d.x), int(d.y))
+		if dp in foes or dp in spawns:
+			d.open = true
+		objects.append(d)
 	rng = keep_rng
 	var sp: Array = []
 	for p in spawns:

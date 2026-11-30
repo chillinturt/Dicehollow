@@ -13,7 +13,11 @@ var base := ""
 var spell := ""
 var dtype := "fire"
 var qty := 1
+var book_level := 1     # a spellbook with spells in it: random wizard spells up to this level...
+var book_n := 0         # ...this many (0: a blank book)
+var book_names := ""    # ...or these, by name, comma-separated
 var _row2: HBoxContainer
+var _book_box: VBoxContainer   # a spellbook's spells (shown only for the Spellbook)
 var _items_opt: OptionButton
 var _show_qty := true
 
@@ -44,6 +48,8 @@ func _init(start_cat := "magic", show_qty := true) -> void:
 	add_child(r1)
 	_row2 = UIKit.hbox(4)
 	add_child(_row2)
+	_book_box = UIKit.vbox(4)
+	add_child(_book_box)
 	_fill()
 
 static func _in_cat(d: Dictionary, k: String) -> bool:
@@ -54,7 +60,7 @@ static func _in_cat(d: Dictionary, k: String) -> bool:
 		"armor": return kind in ["armor", "shield"]
 		"gear": return (kind == "gear" and c in ["adventuring", "food", "light", "clothing", "ammo"]) or (kind == "special" and str(d.get("base_kind", "")) == "ammo")
 		"consumable": return kind == "gear" and c == "consumable"
-		"tool": return kind == "gear" and c in ["tool", "focus"]
+		"tool": return kind == "gear" and c in ["tool", "focus", "component"]
 		"pack": return kind == "gear" and c == "pack"
 		"treasure": return kind == "gear" and c == "treasure"
 		"magic": return kind == "magic"
@@ -85,6 +91,9 @@ func _fill() -> void:
 
 func _fill_details() -> void:
 	UIKit.clear(_row2)
+	UIKit.clear(_book_box)
+	if id == "spellbook":
+		_fill_book()
 	var d := Data.item(id)
 	_items_opt.tooltip_text = Inventory.plain(Inventory.describe({"id": id})) if not d.is_empty() else ""
 	if str(d.get("base_kind", "")) != "":
@@ -121,4 +130,41 @@ func _fill_details() -> void:
 		_row2.add_child(qs)
 
 func current() -> Dictionary:
-	return {"id": id, "qty": qty, "base": base, "spell": spell, "dtype": dtype if Data.item(id).get("choose_dtype", false) else ""}
+	var r := {"id": id, "qty": qty, "base": base, "spell": spell, "dtype": dtype if Data.item(id).get("choose_dtype", false) else ""}
+	if id == "spellbook" and (book_n > 0 or book_names.strip_edges() != ""):
+		r.book = named_spells(book_names)
+		r.book_level = book_level
+		r.book_n = maxi(1, book_n)
+	return r
+
+## Spell ids for a comma-separated list of names or ids ("Shield, sleep, magic_missile"); unknown names are skipped.
+static func named_spells(txt: String) -> Array:
+	var out: Array = []
+	for part in txt.split(",", false):
+		var key := part.strip_edges().to_lower()
+		if key == "":
+			continue
+		for sp in Data.spells.values():
+			if str(sp.id) == key.replace(" ", "_").replace("'", "") or str(sp.name).to_lower() == key:
+				out.append(str(sp.id))
+				break
+	return out
+
+## A spellbook's contents: blank, a few random wizard spells, or the ones the DM names.
+func _fill_book() -> void:
+	var r := UIKit.hbox(4)
+	var n := UIKit.spin(0, 40, book_n, func(v): book_n = int(v))
+	n.prefix = "Spells"
+	n.tooltip_text = "How many random wizard spells are written in it (0: a blank book)"
+	UIKit.expand(n)
+	r.add_child(n)
+	var lv := UIKit.spin(1, 9, book_level, func(v): book_level = int(v))
+	lv.prefix = "up to level"
+	lv.tooltip_text = "The highest level of the random spells"
+	UIKit.expand(lv)
+	r.add_child(lv)
+	_book_box.add_child(r)
+	var names := UIKit.line(book_names, "…or name them: Shield, Sleep, Fireball")
+	names.tooltip_text = "Wizard spells to write in it, by name, separated by commas. Named spells replace the random ones."
+	names.text_changed.connect(func(t): book_names = t)
+	_book_box.add_child(names)

@@ -475,6 +475,9 @@ func _rituals() -> void:
 	check(CombatEngine.action_cast_seconds(dm, Data.spell("detect_magic")) == 606, "a ritual takes 10 minutes longer (action + 10 min)")
 	# The quick ritual (Awakened Spellbook, Order of Scribes 2nd).
 	check(eng.res_left(c, "awakened_ritual") == 1, "the Awakened Spellbook gives one quick ritual per long rest")
+	# Identify needs its 100 gp pearl, kept (a costly component that isn't used up).
+	check(not _act_of(c, "ritq:identify").get("enabled", true) and "Pearl" in str(_act_of(c, "ritq:identify").get("reason", "")), "Identify needs a pearl worth 100 gp")
+	Inventory.add(c, "pearl_100", 1)
 	var q := _act_of(c, "ritq:identify")
 	check(not q.is_empty() and q.enabled and CombatEngine.action_cast_seconds(q, Data.spell("identify")) == 60, "quick ritual: Identify in its normal minute")
 	check(_act_of(cl, "ritq:detect_magic").is_empty(), "no quick rituals without the Awakened Spellbook")

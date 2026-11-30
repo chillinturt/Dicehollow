@@ -329,7 +329,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Summon fey spirits as beasts (one CR 2, two CR 1, four CR 1/2 or eight CR 1/4) that obey you; more at higher slots.",
-    "combat": null
+    "combat": {"special": "conjure", "target": "point", "conjure": {"type": ["beast"], "tiers": true, "mult": {"5": 2, "7": 3, "9": 4}}}
   },
   {
     "id": "conjure_barrage",
@@ -792,6 +792,7 @@
   },
   {
     "id": "glyph_of_warding",
+    "cost_gp": 200,
     "name": "Glyph of Warding",
     "level": 3,
     "school": "abjuration",
@@ -1095,6 +1096,7 @@
   },
   {
     "id": "magic_circle",
+    "cost_gp": 100,
     "name": "Magic Circle",
     "level": 3,
     "school": "abjuration",
@@ -1240,6 +1242,7 @@
   },
   {
     "id": "nondetection",
+    "cost_gp": 25,
     "name": "Nondetection",
     "level": 3,
     "school": "abjuration",
@@ -1273,8 +1276,17 @@
     "concentration": false,
     "ritual": true,
     "duration_rounds": 600,
-    "summary": "Summon a quasi-real horse with 100 ft speed for an hour.",
-    "combat": null
+    "summary": "A Large quasi-real horse appears, saddled, for 1 hour: a riding horse with a speed of 100 ft that you or a creature you choose can ride. Any damage to it ends the spell, and it fades over a minute.",
+    "combat": {
+      "target": "point",
+      "special": "summon",
+      "summon": {
+        "role": "phantom",
+        "forms": ["riding_horse"],
+        "name": "Phantom Steed",
+        "speed": 100
+      }
+    }
   },
   {
     "id": "plant_growth",
@@ -1400,10 +1412,11 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "End every curse on a creature or object and break attunement to a cursed item.",
-    "combat": null
+    "combat": {"target": "ally", "special": "remove_curse"}
   },
   {
     "id": "revivify",
+    "cost_gp": 300,
     "name": "Revivify",
     "level": 3,
     "school": "necromancy",
@@ -1673,6 +1686,7 @@
   },
   {
     "id": "summon_fey",
+    "focus_item": "gilded_flower",
     "name": "Summon Fey",
     "level": 3,
     "school": "conjuration",
@@ -1690,7 +1704,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call a fey spirit (fuming, mirthful or tricksy) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "summon_lesser_demons",
@@ -1713,6 +1727,7 @@
   },
   {
     "id": "summon_shadowspawn",
+    "focus_item": "tear_gem",
     "name": "Summon Shadowspawn",
     "level": 3,
     "school": "conjuration",
@@ -1728,10 +1743,11 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call a shadow spirit (fury, despair or fear) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "summon_undead",
+    "focus_item": "gilded_skull",
     "name": "Summon Undead",
     "level": 3,
     "school": "necromancy",
@@ -1747,7 +1763,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call an undead spirit (ghostly, putrid or skeletal) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "thunder_step",
@@ -2293,7 +2309,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Summon elementals (one CR 2 up to eight CR 1/4) that obey you; more at higher slots.",
-    "combat": null
+    "combat": {"special": "conjure", "target": "point", "conjure": {"type": ["elemental"], "tiers": true, "mult": {"6": 2, "8": 3}}}
   },
   {
     "id": "conjure_woodland_beings",
@@ -2312,7 +2328,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Summon fey creatures (one CR 2 up to eight CR 1/4) that obey you; more at higher slots.",
-    "combat": null
+    "combat": {"special": "conjure", "target": "point", "conjure": {"type": ["fey"], "tiers": true, "mult": {"6": 2, "8": 3}}}
   },
   {
     "id": "control_water",
@@ -2388,6 +2404,7 @@
   },
   {
     "id": "divination",
+    "cost_gp": 25,
     "name": "Divination",
     "level": 4,
     "school": "divination",
@@ -2559,8 +2576,17 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 0,
-    "summary": "Summon a loyal, intelligent mount such as a griffon, pegasus, peryton, dire wolf, rhinoceros or saber-toothed tiger.",
-    "combat": null
+    "summary": "A loyal spirit mount appears and serves you, like Find Steed but greater: a griffon or a dire wolf (the forms in the bestiary). While you ride it, spells that target only you can cover it too.",
+    "combat": {
+      "target": "point",
+      "special": "summon",
+      "summon": {
+        "role": "steed",
+        "forms": ["griffon", "dire_wolf"],
+        "spirit": ["celestial", "fey", "fiend"],
+        "min_int": 6
+      }
+    }
   },
   {
     "id": "fire_shield",
@@ -3150,6 +3176,7 @@
   },
   {
     "id": "stoneskin",
+    "cost_gp": 100,
     "name": "Stoneskin",
     "level": 4,
     "school": "abjuration",
@@ -3248,6 +3275,7 @@
   },
   {
     "id": "summon_aberration",
+    "focus_item": "tentacle_vial",
     "name": "Summon Aberration",
     "level": 4,
     "school": "conjuration",
@@ -3263,10 +3291,11 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call an aberrant spirit (beholderkin, slaad or star spawn) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "summon_construct",
+    "focus_item": "ornate_lockbox",
     "name": "Summon Construct",
     "level": 4,
     "school": "conjuration",
@@ -3282,10 +3311,11 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call a construct spirit (clay, metal or stone) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "summon_elemental",
+    "focus_item": "elemental_vial",
     "name": "Summon Elemental",
     "level": 4,
     "school": "conjuration",
@@ -3302,7 +3332,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call an elemental spirit (air, earth, fire or water) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "summon_greater_demon",
@@ -3521,6 +3551,7 @@
   },
   {
     "id": "awaken",
+    "cost_gp": 1000,
     "name": "Awaken",
     "level": 5,
     "school": "transmutation",
@@ -3772,7 +3803,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Summon an elemental of CR 5 or lower that turns hostile if concentration breaks; +1 CR per slot.",
-    "combat": null
+    "combat": {"special": "conjure", "target": "point", "conjure": {"type": ["elemental"], "max_cr": 5, "cr_per_slot": 1}}
   },
   {
     "id": "conjure_volley",
@@ -4244,6 +4275,7 @@
   },
   {
     "id": "greater_restoration",
+    "cost_gp": 100,
     "name": "Greater Restoration",
     "level": 5,
     "school": "abjuration",
@@ -4266,6 +4298,7 @@
   },
   {
     "id": "hallow",
+    "cost_gp": 1000,
     "name": "Hallow",
     "level": 5,
     "school": "evocation",
@@ -4481,6 +4514,7 @@
   },
   {
     "id": "legend_lore",
+    "cost_gp": 250,
     "name": "Legend Lore",
     "level": 5,
     "school": "divination",
@@ -4658,6 +4692,7 @@
   },
   {
     "id": "planar_binding",
+    "cost_gp": 1000,
     "name": "Planar Binding",
     "level": 5,
     "school": "abjuration",
@@ -4680,6 +4715,7 @@
   },
   {
     "id": "raise_dead",
+    "cost_gp": 500,
     "name": "Raise Dead",
     "level": 5,
     "school": "necromancy",
@@ -4719,6 +4755,7 @@
   },
   {
     "id": "reincarnate",
+    "cost_gp": 1000,
     "name": "Reincarnate",
     "level": 5,
     "school": "transmutation",
@@ -4829,6 +4866,7 @@
   },
   {
     "id": "summon_celestial",
+    "focus_item": "golden_reliquary",
     "name": "Summon Celestial",
     "level": 5,
     "school": "conjuration",
@@ -4844,10 +4882,11 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call a celestial spirit (avenger or defender) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "summon_draconic_spirit",
+    "focus_item": "dragon_token",
     "name": "Summon Draconic Spirit",
     "level": 5,
     "school": "conjuration",
@@ -4864,7 +4903,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call a draconic spirit (chromatic, gem or metallic) with a breath weapon that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "swift_quiver",
@@ -4956,6 +4995,7 @@
   },
   {
     "id": "teleportation_circle",
+    "cost_gp": 50,
     "name": "Teleportation Circle",
     "level": 5,
     "school": "conjuration",
@@ -5323,7 +5363,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Summon a fey creature of CR 6 or lower that turns hostile if concentration breaks; +1 CR per slot.",
-    "combat": null
+    "combat": {"special": "conjure", "target": "point", "conjure": {"type": ["fey", "beast"], "max_cr": 6, "cr_per_slot": 1}}
   },
   {
     "id": "contingency",
@@ -5363,6 +5403,7 @@
   },
   {
     "id": "create_undead",
+    "cost_gp": 150,
     "name": "Create Undead",
     "level": 6,
     "school": "necromancy",
@@ -5568,6 +5609,7 @@
   },
   {
     "id": "forbiddance",
+    "cost_gp": 1000,
     "name": "Forbiddance",
     "level": 6,
     "school": "abjuration",
@@ -5711,6 +5753,7 @@
   },
   {
     "id": "heroes_feast",
+    "cost_gp": 1000,
     "name": "Heroes' Feast",
     "level": 6,
     "school": "conjuration",
@@ -6183,6 +6226,7 @@
   },
   {
     "id": "programmed_illusion",
+    "cost_gp": 25,
     "name": "Programmed Illusion",
     "level": 6,
     "school": "illusion",
@@ -6241,6 +6285,7 @@
   },
   {
     "id": "summon_fiend",
+    "focus_item": "ruby_vial",
     "name": "Summon Fiend",
     "level": 6,
     "school": "conjuration",
@@ -6256,7 +6301,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Call a fiendish spirit (demon, devil or yugoloth) that fights for you; stronger at higher slots.",
-    "combat": null
+    "combat": {"special": "tasha_spirit", "target": "point"}
   },
   {
     "id": "sunbeam",
@@ -6558,7 +6603,7 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "Summon a celestial of CR 4 or lower (CR 5 with a 9th-level slot) that is friendly to you.",
-    "combat": null
+    "combat": {"special": "conjure", "target": "point", "conjure": {"type": ["celestial"], "max_cr": 4, "cr_at_9": 5}}
   },
   {
     "id": "crown_of_stars",
@@ -7083,6 +7128,7 @@
   },
   {
     "id": "resurrection",
+    "cost_gp": 1000,
     "name": "Resurrection",
     "level": 7,
     "school": "necromancy",
@@ -7122,6 +7168,7 @@
   },
   {
     "id": "sequester",
+    "cost_gp": 5000,
     "name": "Sequester",
     "level": 7,
     "school": "transmutation",
@@ -7140,6 +7187,7 @@
   },
   {
     "id": "simulacrum",
+    "cost_gp": 1500,
     "name": "Simulacrum",
     "level": 7,
     "school": "illusion",
@@ -7158,6 +7206,7 @@
   },
   {
     "id": "symbol",
+    "cost_gp": 1000,
     "name": "Symbol",
     "level": 7,
     "school": "abjuration",
@@ -7381,6 +7430,7 @@
   },
   {
     "id": "clone",
+    "cost_gp": 1000,
     "name": "Clone",
     "level": 8,
     "school": "necromancy",
@@ -7602,6 +7652,7 @@
   },
   {
     "id": "holy_aura",
+    "focus_item": "reliquary_1000",
     "name": "Holy Aura",
     "level": 8,
     "school": "abjuration",
@@ -7804,6 +7855,7 @@
   },
   {
     "id": "mighty_fortress",
+    "cost_gp": 500,
     "name": "Mighty Fortress",
     "level": 8,
     "school": "conjuration",
@@ -8005,6 +8057,7 @@
   },
   {
     "id": "astral_projection",
+    "cost_gp": 1100,
     "name": "Astral Projection",
     "level": 9,
     "school": "necromancy",
@@ -8552,6 +8605,7 @@
   },
   {
     "id": "true_resurrection",
+    "cost_gp": 25000,
     "name": "True Resurrection",
     "level": 9,
     "school": "necromancy",

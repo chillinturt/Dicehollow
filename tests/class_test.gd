@@ -251,6 +251,9 @@ func _ready() -> void:
 	cle = cs2[0]
 	pal = cs2[1]
 	cle.casting[0].spells.append("revivify")
+	cle.coins = {"gp": 299}
+	check("300 gp" in str(eng.find_action(cle, "sp:revivify").get("reason", "")), "Revivify needs 300 gp of diamonds, used up (%s)" % str(eng.find_action(cle, "sp:revivify").get("reason", "")))
+	cle.coins = {"gp": 310}
 	pal.hp = 0
 	eng._kill(pal, "test")
 	eng.s.clock = int(eng.s.clock) + 11
@@ -259,6 +262,7 @@ func _ready() -> void:
 	check(not eng.execute(cle.id, "sp:revivify", {"targets": [pal.id], "slot": 3}) and int(cle.slots_used[2]) == slots_before, "Revivify fails on a creature dead over a minute, without spending the slot")
 	pal.death.died_at = int(eng.s.clock) - 9
 	check(eng.execute(cle.id, "sp:revivify", {"targets": [pal.id], "slot": 3}) and pal.hp == 1, "Revivify works within a minute of death")
+	check(Inventory.wealth_cp(Inventory.coins(cle)) == 1000, "and the 300 gp of diamonds is used up (only once: the failed casting paid nothing)")
 	cs2 = board([[paladin("devotion"), Vector2i(5, 6)]], [["orc", "enemy", Vector2i(18, 6)]])
 	pal = cs2[0]
 	pal.hp = 0

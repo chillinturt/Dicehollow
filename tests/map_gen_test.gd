@@ -121,7 +121,7 @@ func _ready() -> void:
 	var e2 := MapGenerator.generate({"terrain": "cave", "seed": 5, "party": party(3, 2), "enc_seed": 3})
 	check(e2.cells == a.cells, "rerolling monsters keeps the layout")
 	var bare := MapGenerator.generate({"terrain": "town", "seed": 9, "include_monsters": false, "w": 200, "h": 3})
-	check(bare.monsters.is_empty() and bare.w == 80 and bare.h == 8, "no monsters; size clamped to 80×8")
+	check(bare.monsters.is_empty() and bare.w == BgAlign.MAX_MAP_W and bare.h == 8, "no monsters; size clamped to %d×8" % BgAlign.MAX_MAP_W)
 	var hid := MapGenerator.generate({"terrain": "dungeon", "seed": 3, "party": party(4, 5), "hidden": 1.0})
 	check(hid.monsters.all(func(mm): return mm.get("hidden", false)), "hidden 100%: every monster starts hidden")
 

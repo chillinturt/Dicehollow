@@ -3,6 +3,11 @@ extends Control
 
 var right: VBoxContainer
 var status_lbl: Label
+var rejoin_btn: Button
+## The Join screen while it is up: its message line, Join and Cancel buttons.
+var join_msg: Label
+var join_go: Button
+var join_cancel: Button
 
 func _ready() -> void:
 	theme = UIKit.theme()
@@ -39,10 +44,17 @@ func _ready() -> void:
 	status_lbl = UIKit.lbl("", 14, UIKit.MUTED)
 	status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	left.add_child(status_lbl)
-	Session.status.connect(func(t): status_lbl.text = t)
+	Session.status.connect(_on_status)
+	Session.joined.connect(_on_joined)
+	Session.join_failed.connect(_on_join_failed)
 	if Session.last_end_reason != "":
 		status_lbl.text = Session.last_end_reason
 		Session.last_end_reason = ""
+	# The connection to the DM dropped: one click to go straight back in.
+	if Session.last_end_kind == "drop" and not Session.last_join.is_empty():
+		rejoin_btn = UIKit.btn("↻ Rejoin the game", _rejoin, "Join %s again with the same name and character" % Session._join_where())
+		rejoin_btn.custom_minimum_size = Vector2(320, 40)
+		left.add_child(rejoin_btn)
 	var ver_row := UIKit.hbox(10)
 	ver_row.add_child(UIKit.lbl("Version " + Session.VERSION, 12, UIKit.MUTED))
 	var log_btn := UIKit.btn("📜 What's new", _show_changelog, "Changelog: the notes from every Dicehollow release on GitHub")
@@ -228,40 +240,159 @@ func _form_row(parent: Control, label: String, ctrl: Control) -> Control:
 func _show_host() -> void:
 	UIKit.clear(right)
 	right.add_child(UIKit.header("Host a Game"))
-	right.add_child(UIKit.lbl("You'll be the Dungeon Master. Share your IP address and port with players.", 14, UIKit.MUTED))
+	right.add_child(UIKit.lbl("You'll be the Dungeon Master. Players join with your address and port (the Party tab shows them once you're hosting).", 14, UIKit.MUTED))
+	var hs := Session.host_settings()
 	var dm_name: LineEdit = _form_row(right, "Your name", UIKit.line("Dungeon Master"))
+	if str(hs.name) != "":
+		dm_name.text = str(hs.name)
 	var gname: LineEdit = _form_row(right, "Game name", UIKit.line("The Sunless Citadel"))
-	var port: SpinBox = _form_row(right, "Port", UIKit.spin(1024, 65535, Session.DEFAULT_PORT))
-	var w: SpinBox = _form_row(right, "Map width (squares)", UIKit.spin(8, 80, 28))
-	var h: SpinBox = _form_row(right, "Map height (squares)", UIKit.spin(8, 60, 18))
-	# Hosting a game again under the same name brings back its scenes (the DM's Scenes tab).
+	var port: SpinBox = _form_row(right, "Port", UIKit.spin(1024, 65535, int(hs.port)))
+	var pw: LineEdit = _secret_row("Password (optional)", "No password: anyone with the address can join")
+	var w: SpinBox = _form_row(right, "Map width (squares)", UIKit.spin(8, BgAlign.MAX_MAP_W, 28))
+	var h: SpinBox = _form_row(right, "Map height (squares)", UIKit.spin(8, BgAlign.MAX_MAP_H, 18))
+	# Hosting a game again under the same name carries on where it was left: its scenes, its characters as
+	# they stood, the shop, the table's settings and its password.
 	var book_lbl = UIKit.lbl("", 13, UIKit.MUTED)
 	book_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	right.add_child(book_lbl)
+	var rested = UIKit.check("Start everyone rested (a long rest for each character as it comes back)", false)
+	rested.tooltip_text = "Off: the game resumes exactly as it was left, wounds, spent slots and all.\nOn: each character gets a normal long rest as it comes back in (full hit points and slots, half its hit dice, one level of exhaustion off). Monsters on the map are not healed."
+	rested.visible = false
+	right.add_child(rested)
+	# Older copies of the saved game (backups, the start of the last session): put one back.
+	var restore_btn := UIKit.btn("⏪ Restore an older copy…", func(): pass,
+		"Put this game back as it was at an earlier save: one of the last three backups, or the start of the last session. The save you replace is kept, so you can change your mind.")
+	restore_btn.visible = false
+	right.add_child(restore_btn)
+	var filled := [""]   # the password the last saved game filled in (so typing over it isn't undone)
 	var show_book := func(t: String):
-		var book: Dictionary = CharacterStore.load_campaign(t)
-		var n: int = book.get("scenes", {}).size()
-		var act = book.get("scenes", {}).get(str(book.get("active", "")), {})
-		book_lbl.text = "" if n == 0 else "This game has %d saved scene%s; it resumes at %s." % [n, "" if n == 1 else "s", str(act.get("name", "the first one")) if act is Dictionary else "the first one"]
-		book_lbl.visible = n > 0
+		var sum: Dictionary = CharacterStore.campaign_summary(t)
+		book_lbl.text = saved_game_text(sum)
+		book_lbl.visible = not sum.is_empty()
+		restore_btn.visible = CharacterStore.has_campaign_backups(t)
+		rested.visible = not sum.is_empty() and not sum.characters.is_empty()
+		if not rested.visible:
+			rested.button_pressed = false
+		if pw.text == filled[0]:
+			pw.text = str(sum.get("password", ""))
+			filled[0] = pw.text
 	gname.text_changed.connect(show_book)
 	show_book.call(gname.text)
-	var ips = UIKit.lbl("Your local IP addresses: " + ", ".join(_local_ips()), 13, UIKit.MUTED)
+	restore_btn.pressed.connect(func(): _show_restore(gname.text, func(): show_book.call(gname.text)))
+	# Moving a game between computers: one file with everything in it (CharacterStore.export_campaign).
+	var xrow = UIKit.hbox(6)
+	xrow.add_child(UIKit.expand(UIKit.btn("📥 Import a campaign file…", func():
+		_pick_file(FileDialog.FILE_MODE_OPEN_FILE, "", func(path):
+			var d := CharacterStore.read_campaign_export(path)
+			if d.is_empty():
+				_show_error("That file can't be imported: %s." % CharacterStore.export_error)
+				return
+			var nm := CharacterStore.free_campaign_name(str(d.get("name", path.get_file().get_basename())))
+			if not CharacterStore.import_campaign(path, nm):
+				_show_error("Importing failed: %s." % CharacterStore.export_error)
+				return
+			gname.text = nm
+			show_book.call(nm)
+			_show_error("Imported as \"%s\". Start Hosting to play it." % nm)), "Bring in a game exported from another computer (a .%s file)" % CharacterStore.EXPORT_EXT)))
+	xrow.add_child(UIKit.expand(UIKit.btn("📤 Export this game…", func():
+		if CharacterStore.campaign_summary(gname.text).is_empty():
+			_show_error("There is no saved game called \"%s\" to export." % gname.text)
+			return
+		_pick_file(FileDialog.FILE_MODE_SAVE_FILE, "%s.%s" % [gname.text.validate_filename(), CharacterStore.EXPORT_EXT], func(path):
+			if CharacterStore.export_campaign(gname.text, path):
+				_show_error("Exported \"%s\" to %s." % [gname.text, path])
+			else:
+				_show_error("Couldn't export: %s." % CharacterStore.export_error)), "Write the saved game named above to one file, to move it to another computer")))
+	right.add_child(xrow)
+	var upnp = UIKit.check("Open the port on my router automatically (UPnP)", bool(hs.upnp))
+	upnp.tooltip_text = "For players outside your home. Dicehollow asks your router to let them in on this port while you host, and closes it again when you leave.\nIf your router can't, the Party tab says why and what to do instead (port forwarding or Tailscale)."
+	right.add_child(upnp)
+	var ips = UIKit.lbl("Players in your home join with: " + ", ".join(_ip_labels()), 13, UIKit.MUTED)
 	ips.autowrap_mode = TextServer.AUTOWRAP_WORD
 	right.add_child(ips)
 	var go = UIKit.btn("Start Hosting", func():
-		if Session.host(dm_name.text, gname.text, int(port.value), int(w.value), int(h.value)) == OK:
+		if Session.host(dm_name.text, gname.text, int(port.value), int(w.value), int(h.value), pw.text, upnp.button_pressed) == OK:
+			Session.save_host_settings({"name": dm_name.text, "port": int(port.value), "upnp": upnp.button_pressed})
+			Session.start_rested = rested.button_pressed
 			Session.open_campaign(gname.text)
 			get_tree().change_scene_to_file("res://scenes/battle.tscn"))
 	go.custom_minimum_size = Vector2(0, 44)
 	right.add_child(go)
 
-func _local_ips() -> Array:
+var restore_win: DialogPanel
+
+## The ⏪ Restore window: each older copy of the game with when it was saved, and a button to put it back.
+## `done` runs after a restore (the host screen reads the game again).
+func _show_restore(game: String, done: Callable) -> void:
+	if is_instance_valid(restore_win):
+		restore_win.queue_free()
+	restore_win = DialogPanel.new("⏪ Restore \"%s\"" % game, Vector2(640, 460))
+	add_child(restore_win)
+	var b := restore_win.body
+	b.add_child(DialogPanel.wrap_lbl("The game is saved every few minutes and when a fight ends. These are the older copies kept beside it. Restoring one replaces the current save; the current save is kept as \"the save replaced by the last restore\", so you can switch back.", 13))
+	var win := restore_win
+	for bk in CharacterStore.campaign_backups(game):
+		var row := UIKit.hbox(8)
+		var what := "%s — saved %s" % [str(bk.label), UIKit.when_text(int(bk.saved))]
+		var bits: Array = []
+		if int(bk.scenes) > 1:
+			bits.append("%d scenes" % int(bk.scenes))
+		if int(bk.characters) > 0:
+			bits.append("%d character%s" % [int(bk.characters), "" if int(bk.characters) == 1 else "s"])
+		if not bits.is_empty():
+			what += " (%s)" % ", ".join(bits)
+		var l := UIKit.lbl(what, 14)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		UIKit.expand(l)
+		row.add_child(l)
+		var file := str(bk.file)
+		row.add_child(UIKit.btn("Restore", func():
+			if CharacterStore.restore_campaign_backup(game, file):
+				_show_error("\"%s\" is back as it was %s." % [game, UIKit.when_text(int(bk.saved))])
+			else:
+				_show_error("Couldn't restore: %s." % CharacterStore.campaign_error)
+			if is_instance_valid(win):
+				win.close()
+			done.call(), "Put the game back to this copy"))
+		b.add_child(row)
+	b.add_child(UIKit.btn("Close", restore_win.close))
+
+## A password row: dots, and an eye button beside the box to show what was typed.
+func _secret_row(label: String, placeholder: String) -> LineEdit:
+	var le := UIKit.line("", placeholder)
+	le.secret = true
+	_form_row(right, label, le)
+	var eye := UIKit.btn("👁", func(): pass, "Show or hide the password")
+	eye.toggle_mode = true
+	eye.toggled.connect(func(on): le.secret = not on)
+	le.get_parent().add_child(eye)
+	return le
+
+## What the host screen says about a game saved under the name typed in (CharacterStore.campaign_summary).
+static func saved_game_text(sum: Dictionary) -> String:
+	if sum.is_empty():
+		return ""
+	var text := "Saved game found, last played %s." % UIKit.when_text(int(sum.get("saved", 0))) if int(sum.get("saved", 0)) > 0 else "Saved game found."
+	var n := int(sum.get("scenes", 0))
+	if str(sum.get("at", "")) != "":
+		text += " It resumes at %s%s." % [str(sum.at), (" (%d scenes)" % n) if n > 1 else ""]
+	var names: Array = []
+	for ch in sum.get("characters", []):
+		names.append("%s L%d%s" % [str(ch.name), int(ch.level), (" (%s)" % str(ch.player)) if str(ch.player) != "" else ""])
+	if not names.is_empty():
+		text += "\nCharacters: %s. Each comes back as it was left when its player joins with it." % ", ".join(names)
+	if str(sum.get("password", "")) != "":
+		text += "\nIt has a password (filled in below)."
+	if str(sum.get("from", "")) != "":
+		text += "\n⚠ The newest save can't be read. The game will resume from an older copy (%s)." % str(sum.from)
+	return text
+
+## This machine's addresses, Tailscale ones marked.
+func _ip_labels() -> Array:
 	var out: Array = []
-	for ip in IP.get_local_addresses():
-		if ip.count(".") == 3 and not ip.begins_with("127.") and not ip.begins_with("169.254"):
-			out.append(ip)
-	return out if not out.is_empty() else ["127.0.0.1"]
+	for ip in Session.local_addresses():
+		out.append(ip + (" (Tailscale)" if Session.is_tailscale(ip) else ""))
+	return out if not out.is_empty() else ["127.0.0.1 (this computer only)"]
 
 func _all_characters() -> Array:
 	var chars = CharacterStore.list_characters()
@@ -270,6 +401,24 @@ func _all_characters() -> Array:
 		chars.append(p)
 	return chars
 
+## Index of the character saved with this id (or, for a premade, this name) in `chars`; -1 if it's gone.
+static func find_character(chars: Array, id: String, nm: String) -> int:
+	for i in chars.size():
+		if id != "" and str(chars[i].get("id", "")) == id:
+			return i
+	for i in chars.size():
+		if nm != "" and str(chars[i].name).replace("[Premade] ", "") == nm and str(chars[i].get("id", "")) == "":
+			return i
+	return -1
+
+## "1.2.3.4:7777" typed into the address box: the address and the port.
+static func split_address(text: String, port: int) -> Array:
+	var t := text.strip_edges()
+	var i := t.rfind(":")
+	if i > 0 and t.count(":") == 1 and t.substr(i + 1).is_valid_int():
+		return [t.substr(0, i), clampi(t.substr(i + 1).to_int(), 1, 65535)]
+	return [t, port]
+
 func _show_join() -> void:
 	UIKit.clear(right)
 	right.add_child(UIKit.header("Join a Game"))
@@ -277,21 +426,122 @@ func _show_join() -> void:
 	if chars.is_empty():
 		right.add_child(UIKit.lbl("Create a character first.", 15, UIKit.BAD))
 		return
-	var pname: LineEdit = _form_row(right, "Your name", UIKit.line("Player"))
-	var ip: LineEdit = _form_row(right, "DM's IP address", UIKit.line("127.0.0.1"))
-	var port: SpinBox = _form_row(right, "Port", UIKit.spin(1024, 65535, Session.DEFAULT_PORT))
+	# The last join that worked fills the form in.
+	var js := Session.join_settings()
+	var pname: LineEdit = _form_row(right, "Your name", UIKit.line(str(js.name) if str(js.name) != "" else "Player"))
+	var ip: LineEdit = _form_row(right, "DM's address", UIKit.line(str(js.ip) if str(js.ip) != "" else "127.0.0.1"))
+	ip.tooltip_text = "The address the DM gives you (the Party tab shows it to them). You can paste address:port here."
+	var port: SpinBox = _form_row(right, "Port", UIKit.spin(1024, 65535, int(js.port)))
+	var pw: LineEdit = _secret_row("Password", "Only if the DM set one")
+	pw.text = str(js.password)
 	var items: Array = []
 	for i in chars.size():
 		items.append([i, "%s — %s" % [chars[i].name, Rules.class_summary(chars[i])]])
-	var sel = [0]
-	_form_row(right, "Character", UIKit.option(items, 0, func(id): sel[0] = id))
-	var go = UIKit.btn("Join", func():
+	var first := maxi(0, find_character(chars, str(js.char), str(js.char_name)))
+	var sel = [first]
+	_form_row(right, "Character", UIKit.option(items, first, func(id): sel[0] = id))
+	var extra_items: Array = [[-1, "None"]] + items
+	var second := find_character(chars, str(js.extra), str(js.extra_name)) if str(js.extra) != "" or str(js.extra_name) != "" else -1
+	var sel2 = [second]
+	var ex_opt = _form_row(right, "Second character", UIKit.option(extra_items, second, func(id): sel2[0] = id))
+	ex_opt.tooltip_text = "Optional. Comes along only if the DM has ticked \"Players may bring a second character\"."
+	join_msg = UIKit.lbl("", 14, UIKit.MUTED)
+	join_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var row := UIKit.hbox(10)
+	join_go = UIKit.btn("Join", func():
+		var at := split_address(ip.text, int(port.value))
+		ip.text = str(at[0])
+		port.value = int(at[1])
 		var ch: Dictionary = chars[sel[0]].duplicate(true)
 		ch.name = str(ch.name).replace("[Premade] ", "")
-		if Session.join(ip.text.strip_edges(), int(port.value), pname.text, ch) == OK:
-			get_tree().change_scene_to_file("res://scenes/battle.tscn"))
-	go.custom_minimum_size = Vector2(0, 44)
-	right.add_child(go)
+		var ex: Dictionary = {}
+		if int(sel2[0]) >= 0 and int(sel2[0]) != int(sel[0]):
+			ex = chars[sel2[0]].duplicate(true)
+			ex.name = str(ex.name).replace("[Premade] ", "")
+		_start_join(str(at[0]), int(at[1]), pname.text, ch, pw.text, ex))
+	join_go.custom_minimum_size = Vector2(0, 44)
+	UIKit.expand(join_go)
+	row.add_child(join_go)
+	join_cancel = UIKit.btn("Cancel", _cancel_join, "Stop trying to connect")
+	join_cancel.custom_minimum_size = Vector2(120, 44)
+	join_cancel.visible = false
+	row.add_child(join_cancel)
+	right.add_child(row)
+	right.add_child(join_msg)
+
+## Join, staying on this screen until the DM's game takes us in (joined) or says no (join_failed).
+func _start_join(ip: String, port: int, player: String, ch: Dictionary, pw: String, ex: Dictionary) -> void:
+	if is_instance_valid(rejoin_btn):
+		rejoin_btn.visible = false
+	if Session.join(ip, port, player, ch, pw, ex) != OK:
+		return
+	_joining_ui(true, "Connecting to %s:%d…" % [ip, port], UIKit.MUTED)
+
+func _joining_ui(busy: bool, text: String, col: Color) -> void:
+	if not is_instance_valid(join_go):
+		return
+	join_go.disabled = busy
+	join_go.text = "Connecting…" if busy else "Join"
+	join_cancel.visible = busy
+	join_msg.text = text
+	join_msg.add_theme_color_override("font_color", col)
+
+func _cancel_join() -> void:
+	Session.cancel_join()
+	_joining_ui(false, "Stopped connecting.", UIKit.MUTED)
+
+## A message under the menu (a campaign imported or exported, or why not).
+func _show_error(t: String) -> void:
+	status_lbl.text = t
+
+## A native file picker (open or save) that calls `cb` with the path.
+func _pick_file(fmode: int, file_name: String, cb: Callable) -> void:
+	var fd := FileDialog.new()
+	fd.file_mode = fmode
+	fd.access = FileDialog.ACCESS_FILESYSTEM
+	fd.use_native_dialog = true
+	fd.filters = PackedStringArray(["*.%s ; Dicehollow campaign" % CharacterStore.EXPORT_EXT])
+	if file_name != "":
+		fd.current_file = file_name
+	fd.file_selected.connect(func(path): fd.queue_free(); cb.call(path))
+	fd.canceled.connect(fd.queue_free)
+	add_child(fd)
+	fd.popup_centered_ratio(0.6)
+
+func _on_status(t: String) -> void:
+	status_lbl.text = t
+	if Session.joining and is_instance_valid(join_msg) and t != "":
+		join_msg.text = t
+
+func _on_joined() -> void:
+	get_tree().change_scene_to_file("res://scenes/battle.tscn")
+
+func _on_join_failed(reason: String) -> void:
+	status_lbl.text = ""
+	if is_instance_valid(join_msg):
+		_joining_ui(false, "✖ " + reason, UIKit.BAD)
+	else:
+		status_lbl.text = reason
+	if is_instance_valid(rejoin_btn) and Session.last_end_kind != "kicked":
+		rejoin_btn.visible = true
+
+## The menu's Rejoin: the Join screen, already joining with the same details as last time.
+func _rejoin() -> void:
+	var j: Dictionary = Session.last_join
+	_show_join()
+	var chars := _all_characters()
+	var i := find_character(chars, str(j.get("char", "")), str(j.get("char_name", "")))
+	if i < 0:
+		_joining_ui(false, "✖ The character you played isn't on this computer any more.", UIKit.BAD)
+		return
+	var ch: Dictionary = chars[i].duplicate(true)
+	ch.name = str(ch.name).replace("[Premade] ", "")
+	var ex: Dictionary = {}
+	var k := find_character(chars, str(j.get("extra", "")), str(j.get("extra_name", ""))) if str(j.get("extra", "")) != "" else -1
+	if k >= 0 and k != i:
+		ex = chars[k].duplicate(true)
+		ex.name = str(ex.name).replace("[Premade] ", "")
+	_start_join(str(j.ip), int(j.port), str(j.name), ch, str(j.get("password", "")), ex)
 
 func _show_solo() -> void:
 	UIKit.clear(right)

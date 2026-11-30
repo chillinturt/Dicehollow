@@ -215,6 +215,120 @@ static func spell_counts(ch: Dictionary, c: Dictionary, scores: Dictionary) -> D
 		spells = 0
 	return {"cantrips": cantrips, "spells": spells, "prepare": prep, "ability": ab}
 
+# ---------------------------------------------------------------- the spellbook's size
+
+## How many spells the wizard's spellbook has beyond the free ones: copied from scrolls and other books, or
+## found. Sheets from before this was counted have no "book_extra": whatever they hold above the free number
+## counts as copied, so no old character loses a spell.
+static func spellbook_extra(ch: Dictionary) -> int:
+	if ch.has("book_extra"):
+		return maxi(0, int(ch.book_extra))
+	var lv := class_level(ch, "wizard")
+	return maxi(0, wizard_spellbook(ch).size() - spellbook_free_spells(lv)) if lv > 0 else 0
+
+## The most leveled spells the spellbook may hold: six, two more per wizard level after the first, and the
+## ones copied or found.
+static func spellbook_cap(ch: Dictionary) -> int:
+	var lv := class_level(ch, "wizard")
+	return (spellbook_free_spells(lv) + spellbook_extra(ch)) if lv > 0 else 0
+
+## "" when the spellbook is no bigger than it may be, else what to do about it.
+static func spellbook_problem(ch: Dictionary) -> String:
+	if class_level(ch, "wizard") <= 0:
+		return ""
+	var n: int = wizard_spellbook(ch).size()
+	var cap := spellbook_cap(ch)
+	if n > cap:
+		return "The spellbook holds %d spells but only %d are allowed (%d from wizard levels, %d copied or found): take %d out, or raise the number copied." % [
+			n, cap, spellbook_free_spells(class_level(ch, "wizard")), spellbook_extra(ch), n - cap]
+	return ""
+
+# ---------------------------------------------------------------- preparing spells in play
+
+## The lists `ch` prepares anew after a long rest, one per class that prepares spells (cleric, druid, paladin,
+## artificer, wizard): [{class, name, limit, max_level, pool, always, prepared}] with spell ids. `pool` is what
+## may be prepared (the class list up to the highest slot level the class gives; a wizard's spellbook), without
+## the always-prepared ones. Cantrips and the spells of classes that learn them (bard, sorcerer...) don't change.
+static func prepare_info(ch: Dictionary) -> Array:
+	var out: Array = []
+	for e in derive(ch).casting:
+		var counts: Dictionary = e.get("counts", {})
+		if counts.is_empty() or str(counts.get("prepare", "known")) == "known" or int(counts.get("spells", 0)) <= 0:
+			continue
+		var c: Dictionary = {}
+		for k in ch.get("classes", []):
+			if k.id == e["class"]:
+				c = k
+		if c.is_empty():
+			continue
+		var max_lv: int = int(e.max_level)
+		var always: Array = (e.bonus_spells as Array).duplicate()
+		var pool: Array = []
+		if e.has("spellbook"):
+			for sid in e.spellbook:
+				var lv: int = int(Data.spell(sid).get("level", 0))
+				if lv > 0 and lv <= max_lv and not sid in pool:
+					pool.append(sid)
+		else:
+			var lists: Array = [spell_list_id(c)]
+			var extra: String = str(Data.subclass(c.id, str(c.get("subclass", ""))).get("spell_list_extra", ""))
+			if extra != "":
+				lists.append(extra)
+			for l in lists:
+				for s in Data.spells_for_class(l, max_lv):
+					if int(s.level) > 0 and not s.id in pool:
+						pool.append(s.id)
+		pool = pool.filter(func(x): return not x in always)
+		pool.sort_custom(func(a, b): return [int(Data.spell(a).level), str(Data.spell(a).name)] < [int(Data.spell(b).level), str(Data.spell(b).name)])
+		var mine: Array = ch.get("spells", {}).get(c.id, [])
+		out.append({"class": str(c.id), "name": str(e.name), "limit": int(counts.spells), "max_level": max_lv, "pool": pool, "always": always,
+			"prepared": mine.filter(func(x): return Data.spells.has(x) and int(Data.spell(x).get("level", 0)) > 0 and not x in always and (not e.has("spellbook") or x in e.spellbook))})
+	return out
+
+## "" when `lists` ({class id: [leveled spell ids]}) is a legal new set of prepared spells for `ch`, else why not.
+static func prepare_problem(ch: Dictionary, lists: Dictionary) -> String:
+	var by: Dictionary = {}
+	for i in prepare_info(ch):
+		by[i["class"]] = i
+	if lists.is_empty():
+		return "nothing was chosen."
+	for cid in lists:
+		var cname: String = str(Data.cls(str(cid)).get("name", cid))
+		if not by.has(str(cid)):
+			return "%s doesn't prepare spells from a list." % cname
+		if not lists[cid] is Array:
+			return "the %s list isn't a list." % cname
+		var i: Dictionary = by[str(cid)]
+		var seen: Dictionary = {}
+		for x in lists[cid]:
+			var sid := str(x)
+			var sp: Dictionary = Data.spell(sid)
+			if sp.is_empty() or int(sp.get("level", 0)) <= 0:
+				return "only spells of 1st level or higher are prepared (cantrips stay as they are)."
+			if seen.has(sid):
+				return "%s is on the %s list twice." % [str(sp.name), cname]
+			seen[sid] = true
+			if sid in i.always:
+				return "%s is always prepared and doesn't take a place." % str(sp.name)
+			# A spell the character already had prepared stays allowed (a DM-approved pick at a level-up).
+			if not sid in i.pool and not sid in i.prepared:
+				return "%s can't be prepared as a %s spell%s." % [str(sp.name), cname, " (it isn't in the spellbook)" if str(cid) == "wizard" else ""]
+		if seen.size() > int(i.limit):
+			return "%s: %d spells chosen, %d allowed." % [cname, seen.size(), int(i.limit)]
+	return ""
+
+## `ch` with the prepared lists `lists` in place of the old ones (cantrips kept, other classes untouched).
+static func with_prepared(ch: Dictionary, lists: Dictionary) -> Dictionary:
+	var d: Dictionary = ch.duplicate(true)
+	var spells: Dictionary = d.get("spells", {})
+	for cid in lists:
+		var keep: Array = spells.get(str(cid), []).filter(func(x): return int(Data.spell(x).get("level", 0)) == 0)
+		for x in lists[cid]:
+			keep.append(str(x))
+		spells[str(cid)] = keep
+	d.spells = spells
+	return d
+
 # ---------------------------------------------------------------- derive
 
 static func derive(ch: Dictionary) -> Dictionary:
@@ -349,6 +463,9 @@ static func derive(ch: Dictionary) -> Dictionary:
 	st.skill_prof = skill_prof
 	st.skills = skills
 	st.passive_perception = 10 + skills.perception + (5 if "observant" in feat_list else 0) + int(mm.passive)
+	# Observant (PHB p.168): +5 to passive Wisdom (Perception) and passive Intelligence (Investigation).
+	st.passive_investigation = 10 + skills.investigation + (5 if "observant" in feat_list else 0)
+	st.passive_insight = 10 + skills.insight
 
 	# --- hit points
 	# The first character level takes the die's maximum; later levels use the HP the player rolled
@@ -489,7 +606,10 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# Remarkable Athlete (Champion 7th): half proficiency, rounded up, on STR/DEX/CON checks (initiative too).
 	if feats_set.has("remarkable_athlete"):
 		init += ceili(pb / 2.0) - (int(pb / 2) if jack else 0)
+	# A magic item that adds to every ability check (Stone of Good Luck) adds to initiative too: it is a DEX check.
+	init += int(mm.checks)
 	st.initiative = init
+	st.check_item = int(mm.checks)
 	# (Vigilant Blessing is an action that blesses one creature's next initiative roll: see CombatEngine.)
 	st.init_advantage = feats_set.has("feral_instinct") or bool(mm.init_adv)
 
@@ -539,6 +659,12 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("beguiling_defenses"): add_ci.call("charmed")
 	st.disease_immune = feats_set.has("purity_of_body") or feats_set.has("natures_ward")
 
+	# --- pact boon (warlock 3rd): blade, chain, tome or talisman (Progression.pact_boon_of)
+	st.pact_boon = Progression.pact_boon_of(ch, feats_set)
+	# Invocations whose prerequisites are met (an older sheet may hold one it no longer qualifies for).
+	var invs: Array = ch.get("invocations", []).filter(func(k): return Progression.invocation_unmet(str(k), int(cl.get("warlock", 0)), st.pact_boon) == "")
+	st.invocations = invs
+
 	# --- spellcasting
 	var slot_info = spell_slots(ch)
 	st.slots = slot_info.slots
@@ -580,6 +706,30 @@ static func derive(ch: Dictionary) -> Dictionary:
 		})
 		if c.id == "wizard":
 			casting[-1].spellbook = book
+		# Pact of the Chain: Find Familiar is known (not counted) and can be cast as a ritual.
+		if c.id == "warlock" and st.pact_boon == "chain":
+			if not "find_familiar" in casting[-1].spells:
+				casting[-1].spells.append("find_familiar")
+				casting[-1].bonus_spells = casting[-1].bonus_spells + ["find_familiar"]
+			casting[-1].rituals = ["find_familiar"]
+	# Pact of the Tome: the Book of Shadows holds three cantrips from any class (Charisma); with Book of Ancient
+	# Secrets, rituals from any class too, cast only as rituals, up to half the warlock level (rounded up).
+	if st.pact_boon == "tome":
+		var wm: int = mods.cha
+		var tome_c: Array = ch.get("spells", {}).get("tome", []).filter(func(x): return Data.spells.has(x) and int(Data.spell(x).get("level", 0)) == 0).slice(0, 3)
+		var tome_r: Array = []
+		if "book_of_ancient_secrets" in invs:
+			tome_r = ch.get("spells", {}).get("tome_rituals", []).filter(func(x): return Data.spells.has(x) and bool(Data.spell(x).get("ritual", false)))
+		casting.append({"class": "tome", "name": "Book of Shadows", "ability": "cha", "mod": wm, "dc": 8 + pb + wm + int(mm.spell_dc_warlock),
+			"attack": pb + wm + int(mm.spell_attack), "spells": tome_c, "bonus_spells": [], "pact": false,
+			"max_level": ceili(int(cl.get("warlock", 0)) / 2.0), "counts": {}, "rituals": tome_r})
+	# Invocations that cast a spell at will: Armor of Shadows (Mage Armor), Chains of Carceri (Hold Monster).
+	var at_will: Array = []
+	if "armor_of_shadows" in invs: at_will.append("mage_armor")
+	if "chains_of_carceri" in invs: at_will.append("hold_monster")
+	if not at_will.is_empty():
+		casting.append({"class": "invocation", "name": "Eldritch Invocations", "ability": "cha", "mod": mods.cha, "dc": 8 + pb + mods.cha + int(mm.spell_dc_warlock),
+			"attack": pb + mods.cha + int(mm.spell_attack), "spells": [], "at_will": at_will, "bonus_spells": [], "pact": false, "max_level": 0, "counts": {}})
 	if sub_race.get("bonus_cantrip", "") != "" and ch.get("spells", {}).has("race"):
 		casting.append({"class": "race", "name": race.get("name", "Race"), "ability": "int", "mod": mods.int,
 			"dc": 8 + pb + mods.int, "attack": pb + mods.int, "spells": ch.spells.race.filter(func(x): return Data.spells.has(x)),
@@ -597,7 +747,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("extra_attack"): v.attacks = 2
 	if feats_set.has("extra_attack_2"): v.attacks = 3
 	if feats_set.has("extra_attack_3"): v.attacks = 4
-	if cl.get("warlock", 0) >= 5 and "thirsting_blade" in ch.get("invocations", []): v.attacks = maxi(v.attacks, 2)
+	if cl.get("warlock", 0) >= 5 and "thirsting_blade" in ch.get("invocations", []) and st.pact_boon == "blade": v.attacks = maxi(v.attacks, 2)
 	v.crit_range = 18 if feats_set.has("superior_critical") else (19 if feats_set.has("improved_critical") else 20)
 	v.rage_damage = 2 if barb < 9 else (3 if barb < 16 else 4)
 	v.brutal_dice = 0 if barb < 9 else (1 if barb < 13 else (2 if barb < 17 else 3))
@@ -677,6 +827,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("eldritch_cannon"): add_res.call("eldritch_cannon", "Eldritch Cannon", 1, "long")
 	if feats_set.has("arcane_recovery"): add_res.call("arcane_recovery", "Arcane Recovery", 1, "long")
 	if feats_set.has("favored_by_the_gods"): add_res.call("favored_by_the_gods", "Favored by the Gods", 1, "short")
+	# Pact of the Talisman and its invocations; Gift of the Protectors.
+	if st.pact_boon == "talisman": add_res.call("talisman", "Talisman (d4 on a failed check)", pb, "long")
+	if "protection_of_the_talisman" in invs: add_res.call("talisman_protection", "Protection of the Talisman", pb, "long")
+	if "bond_of_the_talisman" in invs: add_res.call("bond_of_the_talisman", "Bond of the Talisman", pb, "long")
+	if "gift_of_the_protectors" in invs: add_res.call("gift_of_the_protectors", "Gift of the Protectors", 1, "long")
 	if feats_set.has("armor_model") and ch.get("choices", {}).get("armor_model", "guardian") == "guardian":
 		add_res.call("defensive_field", "Defensive Field", pb, "long")
 	# Subclass features with their own uses: [feature, name, uses, reset].
@@ -725,7 +880,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	st.fighting_styles = styles
 	st.maneuvers = ch.get("maneuvers", [])
 	st.metamagic = ch.get("metamagic", [])
-	st.invocations = ch.get("invocations", [])
+	st.invocations = invs
 	st.infusions = ch.get("infusions", [])
 	st.choices = ch.get("choices", {})
 	return st
@@ -871,6 +1026,33 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 			if "thrown_weapon_fighting" in styles:
 				t.damage = [{"dice": Dice.add(die, str(dmg_bonus + 2)), "type": wtype}] + extra.duplicate(true)
 			out.append(t)
+	# Pact of the Blade: the pact weapon, magical, proficient, in the form on the sheet (choices.pact_weapon). With
+	# Improved Pact Weapon it is +1 and may be a bow or crossbow. Hex Warrior lets the hexblade use Charisma.
+	if str(st.get("pact_boon", "")) == "blade":
+		var improved: bool = "improved_pact_weapon" in st.get("invocations", [])
+		var pid := str(ch.get("choices", {}).get("pact_weapon", "longsword")) if ch.get("choices", null) is Dictionary else "longsword"
+		var pw: Dictionary = Data.item(pid)
+		if pw.is_empty() or str(pw.get("kind", "")) != "weapon" or (not bool(pw.get("melee", false)) and not (improved and pid in Progression.PACT_RANGED)):
+			pid = "longsword"
+			pw = Data.item(pid)
+		var pab := "str" if pw.melee else "dex"
+		if "finesse" in pw.props:
+			pab = "dex" if mods.dex > mods.str else "str"
+		if f.has("hex_warrior") and mods.cha >= mods[pab]:
+			pab = "cha"
+		var pwb: int = 1 if improved else 0
+		var pdie: String = pw.damage
+		if "versatile" in pw.props and not eq.get("shield", false) and not "dueling" in styles:
+			pdie = pw.get("versatile", pdie)
+		var phit: int = mods[pab] + pb + pwb + (2 if "archery" in styles and not pw.melee else 0)
+		var pdmg: int = mods[pab] + pwb + (2 if "dueling" in styles and pw.melee and not "two_handed" in pw.props and pdie == pw.damage else 0)
+		out.append({
+			"id": "pact_" + pid, "name": "Pact Weapon (%s%s)" % [pw.name, " +1" if pwb > 0 else ""], "weapon": pid, "melee": pw.melee, "ability": pab,
+			"to_hit": phit, "damage": [{"dice": Dice.add(pdie, str(pdmg)), "type": pw.type}], "die": pdie, "reach": 10 if "reach" in pw.props else 5,
+			"range": int(pw.get("range", 0)), "long_range": int(pw.get("long_range", 0)), "props": pw.props, "magic": true,
+			"finesse": "finesse" in pw.props, "heavy": "heavy" in pw.props, "two_handed": "two_handed" in pw.props or (pdie != pw.damage),
+			"monk": false, "item": "", "item_uid": "", "wb": pwb, "silver": false, "no_ammo": false, "pact": true,
+		})
 	# Off-hand attack (two-weapon fighting).
 	if light_ids.size() >= 2 or (dual and "dual_wielder" in st.get("feats", [])):
 		var oid: String = light_ids[1] if light_ids.size() >= 2 else weapons[1]

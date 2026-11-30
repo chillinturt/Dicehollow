@@ -64,6 +64,30 @@ const INVOCATIONS := {
 	"eldritch_mind": "Eldritch Mind: advantage on concentration saves.",
 	"armor_of_shadows": "Armor of Shadows: Mage Armor at will.",
 	"grasp_of_hadar": "Grasp of Hadar: Eldritch Blast pulls 10 ft.",
+	# Pact of the Blade.
+	"improved_pact_weapon": "Improved Pact Weapon: your pact weapon is +1 (if not already magic) and can be a bow or crossbow (Pact of the Blade).",
+	"eldritch_smite": "Eldritch Smite: on a pact weapon hit, spend a pact slot for +1d8 force per slot level +1d8 and knock a Huge or smaller target prone, once a turn (5th, Pact of the Blade).",
+	# Pact of the Chain.
+	"voice_of_the_chain_master": "Voice of the Chain Master: speak through and share the senses of your familiar at any distance (Pact of the Chain).",
+	"investiture_of_the_chain_master": "Investiture of the Chain Master: your familiar flies or swims 40 ft, its attacks are magical, and a bonus action commands it to attack (5th, Pact of the Chain).",
+	"gift_of_the_ever_living_ones": "Gift of the Ever-Living Ones: healing dice roll their maximum for you while your familiar is within 100 ft (Pact of the Chain).",
+	"chains_of_carceri": "Chains of Carceri: Hold Monster at will on a celestial, fiend or elemental, once per creature per long rest (15th, Pact of the Chain).",
+	# Pact of the Tome.
+	"book_of_ancient_secrets": "Book of Ancient Secrets: two 1st-level rituals from any class written in your Book of Shadows, cast as rituals (Pact of the Tome).",
+	"gift_of_the_protectors": "Gift of the Protectors: once per long rest, an ally whose name is in your book drops to 1 HP instead of 0 (9th, Pact of the Tome).",
+	"aspect_of_the_moon": "Aspect of the Moon: you need no sleep and can't be magically put to sleep (Pact of the Tome).",
+	"far_scribe": "Far Scribe: send messages to creatures who wrote their names in your book (5th, Pact of the Tome).",
+	# Pact of the Talisman.
+	"protection_of_the_talisman": "Protection of the Talisman: the wearer adds a d4 to a failed saving throw, proficiency bonus times per long rest (7th, Pact of the Talisman).",
+	"rebuke_of_the_talisman": "Rebuke of the Talisman: when the wearer is hit, your reaction deals psychic damage equal to your proficiency bonus and pushes the attacker 10 ft (Pact of the Talisman).",
+	"bond_of_the_talisman": "Bond of the Talisman: an action teleports you beside the talisman's wearer, proficiency bonus times per long rest (12th, Pact of the Talisman).",
+}
+## Pact boons (warlock 3rd), the sheet's choices.pact_boon.
+const PACT_BOONS := {
+	"blade": "Pact of the Blade: a magic pact weapon you are proficient with, in the form you choose.",
+	"chain": "Pact of the Chain: Find Familiar as a ritual, with an imp, pseudodragon, quasit or sprite as forms; forgo one of your attacks to let it attack.",
+	"tome": "Pact of the Tome: a Book of Shadows with three cantrips from any class.",
+	"talisman": "Pact of the Talisman: an amulet whose wearer adds a d4 to a failed ability check, proficiency bonus times per long rest.",
 }
 const INFUSIONS := {
 	"enhanced_defense": "Enhanced Defense: +1 AC (+2 at 10th level).",
@@ -141,7 +165,11 @@ func race(id: String) -> Dictionary:
 	return races.get(id, {})
 
 func subrace(race_id: String, sub_id: String) -> Dictionary:
-	for s in race(race_id).get("subraces", []):
+	var r := race(race_id)
+	# A sheet saved before a race had subraces (a tiefling) has none picked: it keeps the race's default.
+	if sub_id == "" and r.has("default_subrace"):
+		sub_id = str(r.default_subrace)
+	for s in r.get("subraces", []):
 		if s.id == sub_id:
 			return s
 	return {}

@@ -3,6 +3,8 @@ extends Node2D
 
 const CELL := 64
 const MASK := preload("res://scripts/ui/circle_mask.gdshader")
+## A rider's token, drawn on top of its mount's (battle.gd places it).
+const RIDER_SCALE := 0.7
 
 var cid := ""
 var data: Dictionary = {}
@@ -43,7 +45,7 @@ func setup(c: Dictionary) -> void:
 	modulate.a = 0.45 if c.get("dead", false) else (0.55 if _has_cond("invisible") or c.get("hidden", false) else 1.0)
 	# Up in a Rope Trick space: a half-size ghost above the rope (battle.gd fans them out).
 	var roped: bool = _has_tag("rope_trick")
-	scale = Vector2.ONE * (0.5 if roped else 1.0)
+	scale = Vector2.ONE * (0.5 if roped else (RIDER_SCALE if c.has("mount") else 1.0))
 	if roped:
 		modulate.a = minf(modulate.a, 0.5)
 	visible = not _has_cond("banished")

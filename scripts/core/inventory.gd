@@ -156,6 +156,8 @@ static func display_name(entry: Dictionary) -> String:
 		nm = ("Scrivener's Scroll of %s" if str(entry.get("scriv", "")) != "" else "Scroll of %s") % str(Data.spell(str(entry.spell)).get("name", entry.spell))
 	if str(entry.get("dtype", "")) != "":
 		nm += " (%s)" % str(entry.dtype)
+	if entry.get("book", null) is Array:
+		nm = ("%s's spellbook" % str(entry.owner) if str(entry.get("owner", "")) != "" else "Spellbook") + " (%d spell%s)" % [entry.book.size(), "" if entry.book.size() == 1 else "s"]
 	return nm
 
 ## Ammunition is sold in bundles (20 arrows for 1 gp) but carried and shot one piece at a time: the item's
@@ -195,7 +197,7 @@ static func lot_price(entry: Dictionary, qty: int) -> int:
 ## armor, shields, worn items and anything with charges stays one per entry.
 static func stackable(entry: Dictionary) -> bool:
 	var d := def(entry)
-	if d.has("charges") or entry.has("charges") or not armor_def(entry).is_empty() or is_shield(entry):
+	if d.has("charges") or entry.has("charges") or entry.has("book") or not armor_def(entry).is_empty() or is_shield(entry):
 		return false
 	if is_magic(d):
 		return str(d.get("type", "")) in ["potion", "scroll", "ammunition"]
@@ -244,7 +246,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 		return {}
 	var e := {"id": id, "qty": qty}
 	for k in extra:
-		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv"] and extra[k] != null and str(extra[k]) != "":
+		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
@@ -627,6 +629,21 @@ static func magic_mods(ch: Dictionary) -> Dictionary:
 static func attuned_count(h: Dictionary) -> int:
 	return list(h).filter(func(e): return e.get("att", false)).size()
 
+## Remove Curse: `h`'s attunement to every cursed item it carries ends at once (an item is cursed when its
+## data, or the entry itself, says "cursed": true), so it can be taken off or given away. Returns their names.
+static func break_curses(h: Dictionary) -> Array:
+	var out: Array = []
+	for e in list(h):
+		if not (def(e).get("cursed", false) or e.get("cursed", false)):
+			continue
+		if e.get("att", false) or str(e.get("pend", "")) != "":
+			e.erase("att")
+			_unqueue(e)
+			out.append(display_name(e))
+	if not out.is_empty():
+		h.gear_dirty = true
+	return out
+
 ## Attunement changes waiting for a rest, in the order they were asked for: [entry, ...] with "pend" "on" / "off".
 static func queued(h: Dictionary) -> Array:
 	var arr := list(h).filter(func(e): return str(e.get("pend", "")) in ["on", "off"])
@@ -891,10 +908,10 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 			# spellbook (h itself in the character builder); ctx.result gets how it went.
 			var sheet: Dictionary = ctx.get("sheet", h)
 			var e := find(h, str(op.get("uid", "")))
-			var why := copy_problem(sheet, h, e, in_combat)
+			var why := copy_problem(sheet, h, e, in_combat, str(op.get("spell", "")))
 			if why != "":
 				return why
-			var res := copy_spell(sheet, h, e, int(ctx.get("arcana", _arcana_bonus(h, sheet))))
+			var res := copy_spell(sheet, h, e, int(ctx.get("arcana", _arcana_bonus(h, sheet))), str(op.get("spell", "")))
 			ctx.result = res.text
 			return ""
 		"attune":
@@ -1004,7 +1021,17 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 			var why := _base_problem(probe)
 			if why != "":
 				return why
-			_receive(h, id, clampi(int(op.get("qty", 1)), 1, 1000), {"base": probe.base, "spell": str(op.get("spell", "")), "dtype": str(op.get("dtype", ""))})
+			var extra := {"base": probe.base, "spell": str(op.get("spell", "")), "dtype": str(op.get("dtype", ""))}
+			# A spellbook with spells in it (the DM names them, or asks for a random one).
+			if id == "spellbook" and (op.get("book", null) is Array or int(op.get("book_n", 0)) > 0):
+				var book := clean_book(op.get("book", []))
+				if book.is_empty():
+					var rng := RandomNumberGenerator.new()
+					rng.randomize()
+					book = random_book(rng, int(op.get("book_level", 1)), int(op.get("book_n", 6)))
+				extra.book = book
+				extra.owner = str(op.get("owner", "")).strip_edges().left(30)
+			_receive(h, id, clampi(int(op.get("qty", 1)), 1, 1000), extra)
 			return ""
 		"coins":
 			if not free:
@@ -1084,7 +1111,7 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 		var ok := false
 		match kind:
 			"general":
-				ok = k == "gear" and cat in ["adventuring", "food", "light", "clothing", "ammo", "pack", "tool", "focus"] or id in ["oil", "healers_kit"]
+				ok = k == "gear" and cat in ["adventuring", "food", "light", "clothing", "ammo", "pack", "tool", "focus", "component"] or id in ["oil", "healers_kit"]
 			"smith":
 				ok = k in ["weapon", "armor", "shield", "special"] or cat == "ammo" or id == "net"
 			"alchemist":
@@ -1116,7 +1143,7 @@ static func shop_price(entry: Dictionary, shop: Dictionary) -> int:
 ## gems, art objects and other trade goods keep their full value (PHB p.144).
 static func buy_rate(entry: Dictionary, shop: Dictionary) -> int:
 	var d := def(entry)
-	if str(d.get("cat", "")) == "treasure":
+	if str(d.get("cat", "")) in ["treasure", "component"]:   # gems and costly components are trade goods
 		return 100
 	if is_magic(d):
 		return int(shop.get("magic_buyback", 25))
@@ -1340,6 +1367,14 @@ static func roll_hoard_goods(rng: RandomNumberGenerator, tier: int) -> Array:
 	var ids: Array = pick[0] if gems else pick[1]
 	var id: String = ids[rng.randi() % ids.size()]
 	var n := rng.randi_range(2, 6) if gems else rng.randi_range(1, 4)
+	# The DMG's 100 gp gems are one of ten kinds, pearls among them (Identify's component).
+	if id == "gem_100":
+		var pearls := 0
+		for i in n:
+			if rng.randi() % 10 == 0:
+				pearls += 1
+		if pearls > 0:
+			return [{"id": "pearl_100", "qty": pearls}] + ([{"id": id, "qty": n - pearls}] if n > pearls else [])
 	return [{"id": id, "qty": n}]
 
 ## Split the coins of everyone in `holders` evenly, coin by coin (no changing platinum into copper): each
@@ -1407,6 +1442,18 @@ static func describe(entry: Dictionary) -> String:
 	if str(entry.get("spell", "")) != "":
 		var sp := Data.spell(str(entry.spell))
 		txt += "\n[color=#c8a0ff]%s (%s): %s[/color]" % [str(sp.get("name", "")), "cantrip" if int(sp.get("level", 0)) == 0 else "level %d" % int(sp.get("level", 0)), str(sp.get("summary", ""))]
+	if entry.get("book", null) is Array and not entry.book.is_empty():
+		var by_lv := {}
+		for sid in entry.book:
+			var lv := int(Data.spell(str(sid)).get("level", 1))
+			if not by_lv.has(lv):
+				by_lv[lv] = []
+			by_lv[lv].append(str(Data.spell(str(sid)).get("name", sid)))
+		var lvs: Array = by_lv.keys()
+		lvs.sort()
+		for lv in lvs:
+			txt += "\n[color=#c8a0ff]Level %d: %s[/color]" % [int(lv), ", ".join(by_lv[lv])]
+		txt += "\nA wizard can copy these into their own spellbook: 2 hours and 50 gp per spell level (PHB p.114). The book is kept."
 	if str(d.get("desc", "")) != "":
 		txt += "\n" + str(d.desc).replace("[", "[lb]")
 	return txt
@@ -1571,11 +1618,17 @@ static func infuse(h: Dictionary, sheet: Dictionary, op: Dictionary, in_combat: 
 	t.infused = inf
 	return ""
 
-## Why `sheet`'s wizard can't copy scroll `e` into the spellbook ("" if they can). PHB p.114: a spell of a level
-## you have slots for, 2 hours and 50 gp per level, so not during a fight; the scroll must hold a wizard spell.
-static func copy_problem(sheet: Dictionary, h: Dictionary, e: Dictionary, in_combat: bool) -> String:
-	if e.is_empty() or not def(e).has("scroll") or str(e.get("spell", "")) == "":
+## Why `sheet`'s wizard can't copy scroll `e` (or spell `sid` out of found spellbook `e`) into the spellbook ("" if
+## they can). PHB p.114: a spell of a level you have slots for, 2 hours and 50 gp per level, so not during a fight;
+## it must be a wizard spell.
+static func copy_problem(sheet: Dictionary, h: Dictionary, e: Dictionary, in_combat: bool, sid := "") -> String:
+	if not e.is_empty() and e.get("book", null) is Array:
+		if not sid in e.book:
+			return "That spell isn't in the book."
+	elif e.is_empty() or not def(e).has("scroll") or str(e.get("spell", "")) == "":
 		return "That isn't a spell scroll."
+	else:
+		sid = str(e.spell)
 	var wiz := {}
 	for c in sheet.get("classes", []):
 		if str(c.get("id", "")) == "wizard":
@@ -1584,7 +1637,7 @@ static func copy_problem(sheet: Dictionary, h: Dictionary, e: Dictionary, in_com
 		return "Only a wizard keeps a spellbook to copy spells into."
 	if in_combat:
 		return "Copying a spell takes hours: not during a fight."
-	var sp := Data.spell(str(e.spell))
+	var sp := Data.spell(sid)
 	var lv := int(sp.get("level", 0))
 	if lv <= 0:
 		return "Cantrips aren't written in a spellbook."
@@ -1592,41 +1645,111 @@ static func copy_problem(sheet: Dictionary, h: Dictionary, e: Dictionary, in_com
 		return "%s isn't a wizard spell." % str(sp.get("name", ""))
 	if lv > Rules.max_spell_level_for(wiz):
 		return "You can't copy a level %d spell until you have level %d spell slots." % [lv, lv]
-	if str(e.spell) in Rules.wizard_spellbook(sheet):
+	if sid in Rules.wizard_spellbook(sheet):
 		return "%s is already in your spellbook." % str(sp.get("name", ""))
-	if wealth_cp(coins(h)) < copy_cost(e):
-		return "Copying it takes %s of rare inks and you don't have that much." % fmt_cp(copy_cost(e))
+	if wealth_cp(coins(h)) < copy_cost({"spell": sid}, sheet):
+		return "Copying it takes %s of rare inks and you don't have that much." % fmt_cp(copy_cost({"spell": sid}, sheet))
 	return ""
 
-## 50 gp per spell level (PHB p.114).
-static func copy_cost(e: Dictionary) -> int:
-	return 5000 * int(Data.spell(str(e.get("spell", ""))).get("level", 1))
+# ================================================================ found spellbooks
+# A "spellbook" item entry can hold spells (entry.book: spell ids, entry.owner: whose it was). PHB p.114: a
+# wizard copies a spell from another wizard's book in 2 hours and 50 gp per level, with no check (the DMG's
+# Arcana check is for scrolls), and the book is kept. Books come from the DM; a slain spellcaster carries its
+# own only when the DM ticks "Spellcasters carry spellbooks" (state.loot_spellbooks, off by default: not a
+# 5e rule).
+
+const BOOK_MAX := 80
+
+## `arr` as a clean list of wizard spells of 1st level or higher, each once.
+static func clean_book(arr) -> Array:
+	var out: Array = []
+	if not arr is Array:
+		return out
+	for sid in arr:
+		var sp := Data.spell(str(sid))
+		if sp.is_empty() or int(sp.get("level", 0)) <= 0 or not "wizard" in sp.get("classes", []) or str(sid) in out:
+			continue
+		out.append(str(sid))
+		if out.size() >= BOOK_MAX:
+			break
+	return out
+
+## A random book of `n` wizard spells of level 1 to `max_level`.
+static func random_book(rng: RandomNumberGenerator, max_level: int, n: int) -> Array:
+	var pool: Array = Data.spells.values().filter(func(s): return int(s.get("level", 0)) >= 1 and int(s.get("level", 0)) <= clampi(max_level, 1, 9) \
+		and "wizard" in s.get("classes", []))
+	pool.sort_custom(func(a, b): return str(a.id) < str(b.id))
+	var out: Array = []
+	while out.size() < clampi(n, 1, 40) and not pool.is_empty():
+		var i := rng.randi() % pool.size()
+		out.append(str(pool[i].id))
+		pool.remove_at(i)
+	return out
+
+## The spellbook a slain monster carries: the wizard spells it casts with Intelligence spell slots (a mage, an
+## archmage). Empty for any other creature.
+static func monster_book(c: Dictionary) -> Array:
+	if str(c.get("kind", "")) != "monster":
+		return []
+	for e in c.get("casting", []):
+		if str(e.get("ability", "")) == "int" and int(e.get("max_level", 0)) > 0:
+			return clean_book(e.get("spells", []))
+	return []
+
+## 50 gp per spell level (PHB p.114). A wizard's School Savant halves it for spells of their own school.
+static func copy_cost(e: Dictionary, sheet: Dictionary = {}) -> int:
+	var cp := 5000 * int(Data.spell(str(e.get("spell", ""))).get("level", 1))
+	return cp / 2 if savant_halves(sheet, str(e.get("spell", ""))) else cp
+
+## School Savant (2nd level wizard): the gold and time to copy a spell of the wizard's school are halved.
+static func savant_halves(sheet: Dictionary, spell_id: String) -> bool:
+	var school := str(Data.spell(spell_id).get("school", ""))
+	if school == "":
+		return false
+	# A combatant carries class_levels + subclasses; a sheet carries a classes list.
+	if int(sheet.get("class_levels", {}).get("wizard", 0)) >= 2 and str(sheet.get("subclasses", {}).get("wizard", "")) == school:
+		return true
+	for c in sheet.get("classes", []):
+		if str(c.get("id", "")) == "wizard" and int(c.get("level", 0)) >= 2 and str(c.get("subclass", "")) == school:
+			return true
+	return false
 
 static func _arcana_bonus(h: Dictionary, sheet: Dictionary) -> int:
 	if h.get("skills", null) is Dictionary and h.skills.has("arcana"):
 		return int(h.skills.arcana)
 	return int(Rules.derive(sheet).skills.get("arcana", 0))
 
-## Copy scroll `e`'s spell into `sheet`'s spellbook: pay the ink (from `h`, the sheet or its token), spend the
+## Copy scroll `e`'s spell (or spell `book_sid` from found spellbook `e`) into `sheet`'s spellbook: pay the ink (from `h`, the sheet or its token), spend the
 ## hours, and make the DMG's Intelligence (Arcana) check, DC 10 + the spell's level (DMG p.200). Win or lose,
 ## the scroll is used up. Returns {"ok", "text"}.
-static func copy_spell(sheet: Dictionary, h: Dictionary, e: Dictionary, arcana: int) -> Dictionary:
-	var sid := str(e.spell)
+static func copy_spell(sheet: Dictionary, h: Dictionary, e: Dictionary, arcana: int, book_sid := "") -> Dictionary:
+	var from_book: bool = e.get("book", null) is Array
+	var sid := book_sid if from_book else str(e.spell)
 	var sp := Data.spell(sid)
 	var lv := int(sp.get("level", 1))
-	pay(h, copy_cost(e))
+	var cost := copy_cost({"spell": sid}, sheet)
+	pay(h, cost)
+	# The Wizardly Quill (Order of Scribes) copies in 2 minutes per spell level instead of 2 hours.
+	var head := ("%d minutes with the Wizardly Quill and %s of inks later" if Crafting.has_wizardly_quill(sheet) else "%d hours and %s of inks later") % [(1 if savant_halves(sheet, sid) else 2) * lv, fmt_cp(cost)]
+	if from_book:
+		# Copying from another wizard's book needs no check, and the book is kept (PHB p.114).
+		_book_append(sheet, sid)
+		return {"ok": true, "text": "%s, %s is copied out of the %s into the spellbook." % [head, str(sp.get("name", sid)), display_name(e).to_lower() if str(e.get("owner", "")) == "" else display_name(e)]}
 	take(h, str(e.uid), 1)
 	var r: Dictionary = Dice.roll_d20(0)
 	var total := int(r.roll) + arcana
 	var dc := 10 + lv
-	# The Wizardly Quill (Order of Scribes) copies in 2 minutes per spell level instead of 2 hours.
-	var head := ("%d minutes with the Wizardly Quill and %s of inks later" if Crafting.has_wizardly_quill(sheet) else "%d hours and %s of inks later") % [2 * lv, fmt_cp(5000 * lv)]
 	if total < dc:
 		return {"ok": false, "text": "%s, the copy of %s won't hold (Arcana %d vs DC %d): the scroll is spent." % [head, str(sp.get("name", sid)), total, dc]}
+	_book_append(sheet, sid)
+	return {"ok": true, "text": "%s, %s is written into the spellbook (Arcana %d vs DC %d). The scroll crumbles." % [head, str(sp.get("name", sid)), total, dc]}
+
+## A copied spell goes into the sheet's spellbook, on top of the two free ones per wizard level (Rules.spellbook_cap).
+static func _book_append(sheet: Dictionary, sid: String) -> void:
+	sheet.book_extra = Rules.spellbook_extra(sheet) + 1
 	if not sheet.has("spellbook"):
 		sheet.spellbook = Rules.wizard_spellbook(sheet)
 	sheet.spellbook.append(sid)
-	return {"ok": true, "text": "%s, %s is written into the spellbook (Arcana %d vs DC %d). The scroll crumbles." % [head, str(sp.get("name", sid)), total, dc]}
 
 ## Levels of spells a Ring of Spell Storing holds now.
 static func stored_levels(e: Dictionary) -> int:

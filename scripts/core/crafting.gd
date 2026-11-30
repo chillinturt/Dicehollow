@@ -255,7 +255,7 @@ static func tool_expertise(ch: Dictionary, profs: Array) -> Array:
 ## The bonus for a check with `tool` using `ab` for a combatant (or a derived sheet with "mods", "prof",
 ## "tools", "tool_exp", "feats").
 static func check_bonus(c: Dictionary, tool: String, ab: String) -> int:
-	var b := int(c.get("mods", {}).get(ab, 0))
+	var b := int(c.get("mods", {}).get(ab, 0)) + int(c.get("check_item", 0))   # Stone of Good Luck
 	var pb := int(c.get("prof", 2))
 	if tool in c.get("tool_exp", []):
 		b += pb * 2

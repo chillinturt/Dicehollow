@@ -40,12 +40,115 @@ var show_labels := true
 ## Fog of war (a Fog.view_for result; {} = none). fog_dm: the DM sees through it, only shaded.
 var fog: Dictionary = {}
 var fog_dm := false
+## The DM sees traps and secret doors nobody has found yet (not while previewing the party's view).
+var show_secrets := false
 var light := PackedByteArray()   # light level per cell (Lighting); empty when the whole map is brightly lit
 ## The DM's screen: with the background image on top, terrain is outlined faintly so it can be lined up.
 var terrain_hint := false
+## Lining up the background (BgAlignPanel): the whole picture is shown (dimmed outside the map) at bg_alpha with a
+## bright grid, corner handles, and the calibration box being drawn (map pixels). bg_preview: the rect being
+## dragged, drawn instead of the saved one until the DM lets go.
+var aligning := false
+var bg_alpha := 1.0
+var bg_preview: Array = []
+var align_box := Rect2()
+const HANDLE := 9.0
+## The ruler (R): [from, to] cells, or empty. Distances as the game moves: every square 5 ft, diagonals too.
+var ruler: Array = []
+## Pings on the map: [{"cell", "color", "who", "t"}], each shown for PING_TIME seconds.
+var pings: Array = []
+const PING_TIME := 2.4
+## Other people's rulers: peer -> {"from", "to", "who", "color", "t"} (see set_shared_ruler).
+var shared_rulers: Dictionary = {}
+const SHARED_RULER_TIME := 4.0
+
+## The line being drawn right now (map squares) and its colour (battle "draw" mode).
+var draft := PackedVector2Array()
+var draft_color := Color("#ffd166")
 
 func _ready() -> void:
 	Session.bg_arrived.connect(func(_k): queue_redraw())
+
+## Lines drawn on the map (state.drawings, see Drawings), then the one being drawn.
+func _draw_drawings() -> void:
+	for l in state.get("drawings", []):
+		var pts: Array = l.get("pts", [])
+		if pts.size() < 4:
+			continue
+		var pv := PackedVector2Array()
+		for i in range(0, pts.size() - 1, 2):
+			pv.append(Vector2(float(pts[i]), float(pts[i + 1])) * CELL)
+		var cs := str(l.get("col", "#ffd166"))
+		draw_polyline(pv, Color(Color(cs) if Color.html_is_valid(cs) else Color("#ffd166"), 0.9), float(l.get("w", 3)), true)
+	if draft.size() >= 2:
+		var dv := PackedVector2Array()
+		for p in draft:
+			dv.append(p * CELL)
+		draw_polyline(dv, Color(draft_color, 0.9), 3.0, true)
+
+func add_ping(cell: Vector2i, col: Color, who: String) -> void:
+	pings.append({"cell": cell, "color": col, "who": who, "t": 0.0})
+	queue_redraw()
+
+func _process(delta: float) -> void:
+	if pings.is_empty() and shared_rulers.is_empty():
+		return
+	for p in pings:
+		p.t = float(p.t) + delta
+	pings = pings.filter(func(p): return float(p.t) < PING_TIME)
+	for k in shared_rulers.keys():
+		shared_rulers[k].t = float(shared_rulers[k].t) + delta
+		if float(shared_rulers[k].t) >= SHARED_RULER_TIME:
+			shared_rulers.erase(k)
+	queue_redraw()
+
+## The ruler's length in feet between two cells (5 ft a square, diagonals included).
+static func ruler_feet(a: Vector2i, b: Vector2i) -> int:
+	return maxi(absi(a.x - b.x), absi(a.y - b.y)) * 5
+
+func _draw_ruler() -> void:
+	if ruler.size() >= 2:
+		_draw_one_ruler(ruler[0], ruler[1], Color("#ffd166"), "", 1.0)
+	for k in shared_rulers:
+		var r: Dictionary = shared_rulers[k]
+		var fade := clampf((SHARED_RULER_TIME - float(r.t)) / 0.5, 0.0, 1.0)
+		_draw_one_ruler(r.from, r.to, r.color, str(r.who), 0.75 * fade)
+
+## Someone else's ruler (Session.ruler_shared): drawn faded with their name until they put it away, or until it
+## hasn't moved for SHARED_RULER_TIME seconds. from = (-1, -1) takes it away.
+func set_shared_ruler(peer: int, from: Vector2i, to: Vector2i, who: String, col: Color) -> void:
+	if from == Vector2i(-1, -1):
+		shared_rulers.erase(peer)
+	else:
+		shared_rulers[peer] = {"from": from, "to": to, "who": who, "color": col, "t": 0.0}
+	queue_redraw()
+
+func _draw_one_ruler(fc: Vector2i, tc: Vector2i, col: Color, who: String, alpha: float) -> void:
+	var a := Vector2(fc) * CELL + Vector2(CELL, CELL) * 0.5
+	var b := Vector2(tc) * CELL + Vector2(CELL, CELL) * 0.5
+	col = Color(col, alpha)
+	draw_line(a, b, Color(0, 0, 0, 0.55 * alpha), 6, true)
+	draw_line(a, b, col, 3, true)
+	draw_circle(a, 7, col)
+	draw_circle(b, 7, col)
+	var ft := ruler_feet(fc, tc)
+	var txt := ("%s: %d ft" % [who, ft]) if who != "" else "%d ft" % ft
+	var font := ThemeDB.fallback_font
+	var sz := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 22)
+	var at := b + Vector2(14, -14)
+	draw_rect(Rect2(at - Vector2(6, sz.y - 2), sz + Vector2(12, 6)), Color(0.08, 0.06, 0.1, 0.85 * alpha))
+	draw_string(font, at, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, col)
+
+func _draw_pings() -> void:
+	for p in pings:
+		var c := Vector2(p.cell) * CELL + Vector2(CELL, CELL) * 0.5
+		var f := float(p.t) / PING_TIME
+		var col: Color = p.color
+		for k in 3:
+			var g := fmod(f * 2.0 + k / 3.0, 1.0)
+			draw_arc(c, CELL * (0.2 + g * 1.1), 0, TAU, 40, Color(col, (1.0 - g) * (1.0 - f) * 0.95), 4)
+		draw_circle(c, CELL * 0.14, Color(col, 1.0 - f))
+		draw_string(ThemeDB.fallback_font, c + Vector2(CELL * 0.4, -CELL * 0.4), str(p.who), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 1.0 - f))
 
 func set_state(st: Dictionary) -> void:
 	state = st
@@ -53,6 +156,46 @@ func set_state(st: Dictionary) -> void:
 
 func cell_rect(p: Vector2i) -> Rect2:
 	return Rect2(Vector2(p) * CELL, Vector2(CELL, CELL))
+
+## Where the background picture is drawn, in map pixels.
+func bg_pixel_rect() -> Rect2:
+	var r := BgAlign.clean_rect(bg_preview)
+	var cr: Rect2 = Rect2(r[0], r[1], r[2], r[3]) if not r.is_empty() else BgAlign.effective_rect(state)
+	return Rect2(cr.position * CELL, cr.size * CELL)
+
+func _draw_background(tex: Texture2D, w: int, h: int) -> void:
+	var r := bg_pixel_rect()
+	var map_r := Rect2(0, 0, w * CELL, h * CELL)
+	var ts := tex.get_size()
+	if aligning:
+		# The whole picture, so the DM sees what lies off the map; the part on the map at full chosen opacity.
+		draw_texture_rect(tex, r, false, Color(1, 1, 1, bg_alpha * 0.45))
+	var inter := r.intersection(map_r)
+	if inter.size.x <= 0 or inter.size.y <= 0:
+		return
+	var src := Rect2((inter.position - r.position) / r.size * ts, inter.size / r.size * ts)
+	draw_texture_rect_region(tex, inter, src, Color(1, 1, 1, bg_alpha if aligning else 1.0))
+
+## The grid lines: the map's grid_style when the DM set one, else the theme's (brighter over a picture). While
+## lining a picture up they are always drawn, bright.
+func _grid_color(th: Dictionary, has_bg: bool) -> Color:
+	if aligning:
+		return Color(0.35, 1.0, 0.85, 0.85)
+	var gs := BgAlign.clean_style(state.get("grid_style", {}))
+	if not gs.is_empty():
+		return Color(Color(gs.color), gs.alpha) if gs.show else Color(0, 0, 0, 0)
+	return Color(1, 1, 1, 0.22) if has_bg else th.grid
+
+func _draw_align_overlay(w: int, h: int) -> void:
+	var r := bg_pixel_rect()
+	draw_rect(Rect2(0, 0, w * CELL, h * CELL), Color(1, 0.85, 0.3, 0.9), false, 2.0)
+	draw_rect(r, Color(1, 1, 1, 0.7), false, 1.5)
+	for c in [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]:
+		draw_rect(Rect2(c - Vector2(HANDLE, HANDLE), Vector2(HANDLE, HANDLE) * 2), Color("#e8b84a"))
+		draw_rect(Rect2(c - Vector2(HANDLE, HANDLE), Vector2(HANDLE, HANDLE) * 2), Color(0, 0, 0, 0.8), false, 1.5)
+	if align_box.size.x > 0 and align_box.size.y > 0:
+		draw_rect(align_box, Color(1, 0.3, 0.8, 0.18))
+		draw_rect(align_box, Color(1, 0.3, 0.8, 0.95), false, 2.0)
 
 ## Hidden terrain under a background image drawn on top: a light tint and outline per terrain cell (DM only).
 const HINT_COLORS := {EngineBase.WALL: Color(1.0, 0.35, 0.3), EngineBase.DIFFICULT: Color(0.95, 0.8, 0.3),
@@ -79,11 +222,11 @@ func _draw() -> void:
 	var bg_tex: Texture2D = CharacterStore.bg_texture(str(state.get("bg", "")))
 	var wa := 0.55 if bg_tex else 1.0   # terrain is see-through over a background image
 	if bg_tex:
-		draw_texture_rect(bg_tex, Rect2(0, 0, w * CELL, h * CELL), false)
+		_draw_background(bg_tex, w, h)
 	# Map dressing: ground materials per cell, furniture and props (see MapDecor).
 	var ground: PackedByteArray = state.get("ground", PackedByteArray())
 	var has_ground := ground.size() == w * h
-	var props: Array = state.get("props", []) + MapObjects.as_props(state.get("objects", []))
+	var props: Array = state.get("props", []) + MapObjects.as_props(state.get("objects", []), show_secrets, state)
 	var cov: Dictionary = MapDecor.covered(props) if not props.is_empty() else {}
 	var fa := 0.55 if bg_tex else 1.0
 	# Image on top: the background already shows the walls, water and so on, so the terrain still sets the
@@ -91,7 +234,7 @@ func _draw() -> void:
 	# gets a faint outline of the terrain to line it up with the picture.
 	var img_top: bool = bg_tex != null and bool(state.get("bg_top", false))
 	if img_top:
-		props = MapObjects.as_props(state.get("objects", []))
+		props = MapObjects.as_props(state.get("objects", []), show_secrets, state)
 		cov = MapDecor.covered(props) if not props.is_empty() else {}
 		if terrain_hint:
 			_draw_terrain_hint(cells, w, h)
@@ -151,13 +294,15 @@ func _draw() -> void:
 			draw_rect(bar, Color(0, 0, 0, 0.6))
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * clampf(float(o.hp) / float(o.max_hp), 0, 1), bar.size.y)), Color("#e8b84a"))
 	# Grid lines.
-	if bg_tex:
-		th = th.duplicate()
-		th.grid = Color(1, 1, 1, 0.22)
-	for x in w + 1:
-		draw_line(Vector2(x * CELL, 0), Vector2(x * CELL, h * CELL), th.grid, 1)
-	for y in h + 1:
-		draw_line(Vector2(0, y * CELL), Vector2(w * CELL, y * CELL), th.grid, 1)
+	var gcol := _grid_color(th, bg_tex != null)
+	if gcol.a > 0.0:
+		var gw := 1.5 if aligning else 1.0
+		for x in w + 1:
+			draw_line(Vector2(x * CELL, 0), Vector2(x * CELL, h * CELL), gcol, gw)
+		for y in h + 1:
+			draw_line(Vector2(0, y * CELL), Vector2(w * CELL, y * CELL), gcol, gw)
+	if aligning and bg_tex:
+		_draw_align_overlay(w, h)
 	# Spell zones.
 	for z in state.get("zones", []):
 		if z.get("hidden", false) or not z.cells.any(_shown):
@@ -256,6 +401,9 @@ func _draw() -> void:
 		draw_circle(pts[pts.size() - 1], 8, pc)
 	if hover.x >= 0 and hover.x < w and hover.y >= 0 and hover.y < h:
 		draw_rect(cell_rect(hover), Color(1, 1, 1, 0.5), false, 2)
+	_draw_drawings()
+	_draw_ruler()
+	_draw_pings()
 
 ## Whether things on cell p (zones, items, ropes) are drawn: in sight, or the DM is looking.
 func _shown(p: Vector2i) -> bool:

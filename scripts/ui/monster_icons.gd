@@ -61,6 +61,16 @@ const SVG := {
 		+ "<ellipse " + W + " cx='32' cy='47' rx='27' ry='6.5'/>"
 		+ "<path " + D + " d='M32 24 L34 29 L39 29 L35 32 L37 37 L32 34 L27 37 L29 32 L25 29 L30 29 Z'/>"
 		+ "<rect " + D + " x='20' y='40' width='24' height='4'/>",
+	"horse": "<path " + W + " d='M38 5 L44 2 L44 11 Q55 18 55 33 L53 59 L27 59 L31 41 Q24 39 17 44 Q9 45 7 39 Q6 35 10 32 L22 19 Q29 11 38 5 Z'/>"
+		+ "<path " + D + " d='M44 11 Q55 18 55 33 L53 59 L47 59 Q49 40 46 28 Q44 18 40 12 Z'/>"
+		+ "<circle " + D + " cx='28' cy='24' r='2.6'/><circle " + D + " cx='11' cy='38' r='1.6'/>",
+	"bird": "<path " + W + " d='M32 20 Q38 20 40 26 L60 18 Q54 34 42 38 L40 46 L46 58 L32 52 L18 58 L24 46 L22 38 Q10 34 4 18 L24 26 Q26 20 32 20 Z'/>"
+		+ "<circle " + W + " cx='32' cy='16' r='8'/>"
+		+ "<circle " + D + " cx='28.5' cy='14' r='1.8'/><circle " + D + " cx='35.5' cy='14' r='1.8'/>"
+		+ "<path " + D + " d='M30 18 L34 18 L32 23 Z'/>"
+		+ "<path fill='none' stroke='#000' stroke-opacity='.55' stroke-width='2' d='M14 26 L22 32 M50 26 L42 32'/>",
+	"bat": "<path " + W + " d='M32 22 L36 15 L37 24 Q46 20 60 24 Q54 30 56 38 Q48 34 44 40 Q40 36 36 42 L32 46 L28 42 Q24 36 20 40 Q16 34 8 38 Q10 30 4 24 Q18 20 27 24 L28 15 Z'/>"
+		+ "<circle " + D + " cx='29.5' cy='27' r='1.8'/><circle " + D + " cx='34.5' cy='27' r='1.8'/>",
 }
 
 ## Monster id -> icon family.
@@ -83,6 +93,17 @@ const BY_MONSTER := {
 	"acolyte": "hood", "priest": "hood", "assassin": "hood", "scout": "hood",
 	"guard": "helm", "thug": "helm", "veteran": "helm", "knight": "helm", "gladiator": "helm", "animated_armor": "helm",
 	"mage": "hat",
+	# Familiars, steeds and other beasts (plan chat 4 left them showing initials).
+	"warhorse": "horse", "riding_horse": "horse", "draft_horse": "horse", "pony": "horse", "mule": "horse",
+	"camel": "horse", "elk": "horse", "giant_elk": "horse",
+	"owl": "bird", "hawk": "bird", "raven": "bird", "eagle": "bird", "blood_hawk": "bird", "giant_owl": "bird",
+	"giant_eagle": "bird", "vulture": "bird", "giant_vulture": "bird", "griffon": "bird", "hippogriff": "bird",
+	"bat": "bat", "giant_bat": "bat", "swarm_of_bats": "bat",
+	"rat": "rat", "weasel": "rat", "giant_weasel": "rat",
+	"mastiff": "wolf", "jackal": "wolf",
+	"spider": "spider", "giant_wolf_spider": "spider",
+	"poisonous_snake": "snake", "flying_snake": "snake",
+	"pseudodragon": "dragon",
 }
 
 const RES := 128  # rasterised size in px
