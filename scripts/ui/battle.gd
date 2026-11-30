@@ -86,6 +86,21 @@ var free_move := false
 var painting := false
 var paint_buffer: Array = []
 var panning := false
+# Touch screens (phones, tablets): the map reads fingers itself (_touch_input). Godot also turns the first finger
+# into a pretend mouse (InputEvent.DEVICE_ID_EMULATION); the map ignores that except in drag-to-use modes, so a
+# finger dragging the map pans it instead of clicking where it landed.
+const TOUCH_DRAG_MODES := ["paint", "draw", "ruler"]
+const TOUCH_SLOP := 14.0          # how far a finger may wander (screen px) and still count as a tap
+const TOUCH_HOLD_MS := 550        # held this long without moving = long press (cancel / look)
+var touches := {}                 # finger index -> screen position, for fingers that landed on the map
+var touch_start := Vector2.ZERO
+var touch_start_ms := 0
+var touch_moved := false          # the finger dragged the map: no tap when it lifts
+var touch_multi := false          # a second finger joined (pinch): no tap either
+var touch_held := false           # the long press already happened
+var touch_gap := 0.0              # pinch: distance between the two fingers last time (0 = start afresh)
+var touch_mid := Vector2.ZERO     # pinch: the point between them last time
+var touch_armed := Vector2i(-1, -1)   # tap-again-to-confirm: the cell the last tap previewed
 var event_queue: Array = []
 var playing := false
 var last_turn_id := ""
@@ -4828,6 +4843,12 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _align_open() and not (event is InputEventKey and _typing()) and bg_align.map_input(event):
 		get_viewport().set_input_as_handled()
 		return
+	if event is InputEventScreenTouch or event is InputEventScreenDrag:
+		_touch_input(event)
+		return
+	if (event is InputEventMouseButton or event is InputEventMouseMotion) and event.device == InputEvent.DEVICE_ID_EMULATION \
+			and not (mode in TOUCH_DRAG_MODES and touches.size() <= 1):
+		return   # a finger pretending to be the mouse: _touch_input has it
 	if event is InputEventMouseButton:
 		var mb = event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
@@ -4981,6 +5002,9 @@ func _process(delta: float) -> void:
 		if rtk.data.has("mount") and tokens.has(str(rtk.data.mount)):
 			var mtk = tokens[str(rtk.data.mount)]
 			rtk.position = mtk.position + _rider_offset(rtk.data, mtk.data)
+	if touches.size() == 1 and not (touch_moved or touch_multi or touch_held) and Time.get_ticks_msec() - touch_start_ms >= TOUCH_HOLD_MS:
+		touch_held = true
+		_touch_hold(touch_start)
 	if _typing():
 		return
 	var dir = Vector2.ZERO
@@ -4997,6 +5021,127 @@ func _zoom(f: float) -> void:
 	cam.zoom = (cam.zoom * f).clamp(Vector2.ONE * 0.3, Vector2.ONE * 2.5)
 	var after = get_global_mouse_position()
 	cam.position += before - after
+
+## Zoom keeping the map point under `screen` (viewport coordinates) where it is: pinching.
+func _zoom_at(f: float, screen: Vector2) -> void:
+	var before := _screen_to_world(screen)
+	cam.zoom = (cam.zoom * f).clamp(Vector2.ONE * 0.3, Vector2.ONE * 2.5)
+	cam.position = before - (screen - get_viewport_rect().size * 0.5) / cam.zoom
+
+## Screen (viewport) point -> map point, from the camera itself (the canvas transform lags a frame behind it).
+func _screen_to_world(p: Vector2) -> Vector2:
+	return cam.position + (p - get_viewport_rect().size * 0.5) / cam.zoom
+
+func _touch_cell(p: Vector2) -> Vector2i:
+	var w := _screen_to_world(p)
+	return Vector2i(floori(w.x / CELL), floori(w.y / CELL))
+
+## Fingers on the map. One finger: tap = click, drag = pan, hold = cancel the action / look at the square.
+## Two fingers: pinch to zoom, move both to pan. Fingers that land on the HUD never get here (the GUI takes them).
+func _touch_input(event: InputEvent) -> void:
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed:
+			touches[st.index] = st.position
+			if touches.size() == 1:
+				touch_start = st.position
+				touch_start_ms = Time.get_ticks_msec()
+				touch_moved = false
+				touch_multi = false
+				touch_held = false
+			else:
+				touch_multi = true
+				_touch_pinch_start()
+				_touch_stop_drawing()
+		elif touches.has(st.index):
+			touches.erase(st.index)
+			_touch_pinch_start()
+			if touches.is_empty() and not (touch_moved or touch_multi or touch_held or st.canceled):
+				_touch_tap(st.position)
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		if not touches.has(sd.index):
+			return
+		touches[sd.index] = sd.position
+		if touches.size() >= 2:
+			var ids: Array = touches.keys()
+			var a: Vector2 = touches[ids[0]]
+			var b: Vector2 = touches[ids[1]]
+			var gap := a.distance_to(b)
+			var mid := (a + b) / 2.0
+			if touch_gap > 0.0 and gap > 1.0:
+				cam.position -= (mid - touch_mid) / cam.zoom
+				_zoom_at(gap / touch_gap, mid)
+			touch_gap = gap
+			touch_mid = mid
+		elif not (mode in TOUCH_DRAG_MODES) and not _align_open():
+			if not touch_moved and (touch_multi or sd.position.distance_to(touch_start) > TOUCH_SLOP):
+				touch_moved = true
+				if not touch_multi:
+					cam.position -= (sd.position - touch_start - sd.relative) / cam.zoom   # catch up the slop
+			if touch_moved:
+				cam.position -= sd.relative / cam.zoom
+
+## Measure the pinch from where the first two fingers are now (or stop pinching with fewer than two).
+func _touch_pinch_start() -> void:
+	touch_gap = 0.0
+	if touches.size() >= 2:
+		var ids: Array = touches.keys()
+		touch_gap = (touches[ids[0]] as Vector2).distance_to(touches[ids[1]])
+		touch_mid = ((touches[ids[0]] as Vector2) + (touches[ids[1]] as Vector2)) / 2.0
+
+## A second finger landed while one was painting, drawing or measuring: finish that so the pinch doesn't scribble.
+func _touch_stop_drawing() -> void:
+	if painting:
+		painting = false
+		_flush_paint()
+	if drawing:
+		_finish_line()
+	if ruler_drag:
+		ruler_drag = false
+		_share_ruler(true)
+
+## One finger tapped the map without moving. Moves in a fight and area spells take two taps: the first shows the
+## path or the area (what hovering does with a mouse), the second on the same square does it.
+func _touch_tap(p: Vector2) -> void:
+	if mode in TOUCH_DRAG_MODES or _align_open():
+		return   # the pretend mouse already did those
+	var cell := _touch_cell(p)
+	_preview_at(cell)
+	if _tap_needs_confirm(cell) and cell != touch_armed:
+		touch_armed = cell
+		_flash("Tap again to %s." % ("move here" if mode == "" else "cast it there"))
+		return
+	touch_armed = Vector2i(-1, -1)
+	_on_left_click(cell, false, false)
+
+func _tap_needs_confirm(cell: Vector2i) -> bool:
+	var eng: CombatEngine = Session.vengine
+	if mode == "target":
+		var a: Dictionary = pending.get("action", {})
+		return str(a.get("target", "")) in ["point", "self_area"] or (str(a.get("target", "")) == "self" and not a.get("area", {}).is_empty())
+	if mode != "" or not Session.vstate.in_combat:
+		return false
+	var c = eng.C(control_cid)
+	if c.is_empty() or not _can_control(c) or not eng.in_bounds(cell) or cell == c.pos:
+		return false
+	return _creature_at_pointer(cell).is_empty() and Quests.npc_at(Session.vstate, cell).is_empty() and eng.is_turn_of(c)
+
+## A long press: what right-click does with a mouse (put the action back), or, with nothing to put back, a look
+## at the square (the tip a mouse shows on hover).
+func _touch_hold(p: Vector2) -> void:
+	if mode in TOUCH_DRAG_MODES or _align_open():
+		return
+	Input.vibrate_handheld(30)
+	touch_armed = Vector2i(-1, -1)
+	if mode != "":
+		_user_cancel()
+		return
+	var cell := _touch_cell(p)
+	_preview_at(cell)
+	var o = _creature_at_pointer(cell)
+	if not o.is_empty():
+		_show_tip(_creature_tip(o))
 
 ## A hidden monster (DM only) whose space covers `cell`.
 func _hidden_at(cell: Vector2i) -> Dictionary:

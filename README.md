@@ -9,11 +9,12 @@ Combat runs BG3-style: click a hotbar action, click a target, and the rules reso
 
 ## Play it (no Godot needed)
 
-1. Go to the [latest release](https://github.com/chillinturt/Dicehollow/releases/latest) and download the zip for your computer.
+1. Go to the [latest release](https://github.com/chillinturt/Dicehollow/releases/latest) and download the zip for your computer (or the APK for an Android device).
 2. Unzip it and start the game:
    - **Windows** (`Dicehollow-windows.zip`): run `Dicehollow.exe`. Windows SmartScreen may warn about an unsigned app: click **More info → Run anyway**.
    - **macOS** (`Dicehollow-macos.zip`, Intel or Apple Silicon, macOS 10.13 or later): drag `Dicehollow.app` into Applications. The app isn't notarized by Apple, so the first time, **right-click it → Open → Open**. On recent macOS versions, if it says the app "is damaged" or can't be opened, go to **System Settings → Privacy & Security** and click **Open Anyway**, or run `xattr -cr /Applications/Dicehollow.app` in Terminal.
    - **Linux** (`Dicehollow-linux.zip`): run `chmod +x Dicehollow.x86_64`, then `./Dicehollow.x86_64`.
+   - **Android** (`Dicehollow-android.apk`, 64-bit phones and tablets, Android 7 or later): open the APK on the device and allow your browser or file manager to install unknown apps when asked. Play Protect may warn about an app it doesn't know: tap **Install anyway**. To update, install the newer APK over the old one; your characters and saves are kept. The game plays in landscape. Touch controls: tap to select or click, drag to pan, pinch to zoom, long press to cancel or look at something. In a fight, tap a square once to see the path and again to move there; area spells are placed the same way.
 3. To play together, one person picks **Host a Game (DM)** and everyone else picks **Join a Game** and enters the host's address and port (default 7777). The DM can set a password; the Join screen remembers the last address, name, password and character.
    - Same house or LAN: use the host's local IP (for example `192.168.1.20`).
    - Over the internet: leave **Open the port on my router automatically (UPnP)** ticked on the Host screen. The DM's Party tab then shows whether the router agreed and the public address to give players (with a Copy button). If the router can't (UPnP off, or a provider's router in front of it), forward UDP port 7777 on the router to the DM's computer, or everyone joins the same [Tailscale](https://tailscale.com/) network (free, no port forwarding) and uses the host's Tailscale IP (100.x, marked on the Party tab).

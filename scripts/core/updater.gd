@@ -100,6 +100,8 @@ static func asset_name() -> String:
 static func should_check() -> bool:
 	if OS.has_feature("editor") or DisplayServer.get_name() == "headless":
 		return false
+	if OS.has_feature("mobile"):
+		return false   # phones update by installing a new APK; there's no zip for them
 	if str(ProjectSettings.get_setting("application/config/version", "")) == "":
 		return false
 	return check_enabled()
