@@ -75,9 +75,15 @@ const KINDS := {
 	# A fixed light (see "lamps" below): bright light out to o.bright ft and dim light o.dim ft further.
 	"lamp": {"name": "Lamp", "mat": "iron", "size": "tiny", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "light": true,
 		"desc": "A fixed light: a lamp, brazier, sconce or fire. It lights the squares around it (walls stop the light)."},
+	# People to talk to and a bounty board (see Quests): never attacked, never in a fight. Creatures walk through
+	# an NPC's square but can't stop there.
+	"npc": {"name": "Person", "mat": "cloth", "size": "medium", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "npc": true,
+		"desc": "Someone to talk to. Walk up to them and press 💬 Talk (or click them)."},
+	"board": {"name": "Bounty board", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true,
+		"desc": "Notices nailed to a wooden board: work for those who can fight. Walk up and press 💬 Talk to read it."},
 }
 ## What the DM can place by hand, in menu order.
-const PLACEABLE := ["chest", "stash", "door", "iron_door", "secret_door", "trap", "lamp", "crate", "barrel", "weak_wall", "cracked_wall", "chair", "table_leg", "branch", "rock", "bottle", "pitchfork", "torch"]
+const PLACEABLE := ["npc", "board", "chest", "stash", "door", "iron_door", "secret_door", "trap", "lamp", "crate", "barrel", "weak_wall", "cracked_wall", "chair", "table_leg", "branch", "rock", "bottle", "pitchfork", "torch"]
 
 ## Traps the DM can set (DMG p.120-123). spot: the DC to notice it (passive or Search, with spot_skill:
 ## perception unless it says investigation); disarm: the thieves' tools DC to disarm it (0: tools can't);
@@ -1260,7 +1266,7 @@ static func roll_loot(rng: RandomNumberGenerator, level: int, rich := true) -> D
 
 const DRAWN := {"chest": "chest", "stash": "chest", "crate": "crate", "barrel": "barrel", "chair": "chair", "rock": "stone", "bottle": "bottle",
 	"table_leg": "table_leg", "branch": "branch", "pitchfork": "pitchfork", "torch": "torch", "item": "weapon_item", "pile": "loot_pile",
-	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall"}
+	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall", "board": "board"}
 
 ## Objects (state form with "pos", or map-file form with "x" / "y") as MapDecor props to draw. dm: also draw what
 ## the players can't see yet (traps and secret doors nobody has found), marked as such. `s`: the map, so a door
@@ -1293,7 +1299,7 @@ static func as_props(objs: Array, dm := false, s: Dictionary = {}) -> Array:
 			out.append({"k": "lamp" if lamp_lit(o) else "lamp_out", "x": lp.x, "y": lp.y, "hidden": o.get("on_picture", false)})
 			continue
 		var k := str(DRAWN.get(str(o.get("k", "")), ""))
-		if k == "":
+		if k == "" or (Quests.secret_npc(o) and not dm):
 			continue
 		if k == "chest" and o.get("opened", false):
 			k = "chest_open"
@@ -1316,6 +1322,12 @@ static func _door_vertical(s: Dictionary, p: Vector2i) -> bool:
 ## A short description of an object for a hover tip (BBCode). dm: also show what's inside.
 static func tip(o: Dictionary, dm := false) -> String:
 	var k := kind(o)
+	if k.get("npc", false):
+		var nt := "[b]%s[/b]" % Quests.npc_heading(o).replace("[", "[lb]")
+		if dm and o.get("hidden", false):
+			nt += "\n[color=#c8a0ff]Hidden from the players[/color]"
+		nt += "\n[color=#a59cb5]%s[/color]" % str(k.desc)
+		return nt
 	var txt := "[b]%s[/b]" % name_of(o).replace("[", "[lb]")
 	if destructible(o):
 		var frac := float(o.hp) / maxf(1.0, float(o.max_hp))
@@ -1423,6 +1435,8 @@ static func load_into(eng: CombatEngine, arr) -> void:
 				o.spot = clampi(int(q.spot), 1, 30)
 		if is_lamp(o):
 			clean_lamp_into(o, q)
+		if kind(o).get("npc", false):
+			Quests.clean_npc_into(o, q)
 		if is_trap(o):
 			clean_trap_into(o, q)
 			if int(o.get("fall", 0)) > 0 and not o.armed and q.get("cell", -1) == EngineBase.PIT:
@@ -1520,7 +1534,7 @@ static func _clean_loot(l: Dictionary) -> Dictionary:
 	for g in l.get("gear", []):
 		if g is Dictionary and not Data.item(str(g.get("id", ""))).is_empty():
 			var e := {"id": str(g.id), "qty": clampi(int(g.get("qty", 1)), 1, 100)}
-			for k in ["base", "spell", "dtype"]:
+			for k in ["base", "spell", "dtype", "label", "quest"]:
 				if str(g.get(k, "")) != "":
 					e[k] = str(g[k])
 			if g.has("charges"):
@@ -1553,11 +1567,12 @@ static func doors_from_props(g) -> Array:
 	g.props = keep
 	return out
 
-static func scatter(g, density: float, level: int, layout: String, loot := "normal") -> Array:
+## `chests` false: no chests (endless-map chunks, where a chest comes only with a wandering group: MapStream._fill).
+static func scatter(g, density: float, level: int, layout: String, loot := "normal", chests_ok := true) -> Array:
 	var out: Array = []
 	var lv := loot_level(loot)
 	var clutter := density > 0.01
-	if not clutter and float(lv.chests) <= 0.0:
+	if not clutter and (float(lv.chests) <= 0.0 or not chests_ok):
 		return out
 	var rng: RandomNumberGenerator = g.rng
 	var taken := {}
@@ -1602,7 +1617,7 @@ static func scatter(g, density: float, level: int, layout: String, loot := "norm
 	# Chests: tucked against a wall, mostly, and guarded: beside or behind the monsters, or (with no monsters)
 	# toward the far side of the map. How many is the loot setting's call (Normal: one per 500 squares or so,
 	# plus one in a dungeon, building or town).
-	var chests := int(round((g.w * g.h * 0.002 + (1.0 if layout in ["rooms", "interior", "town"] else 0.0)) * float(lv.chests)))
+	var chests := int(round((g.w * g.h * 0.002 + (1.0 if layout in ["rooms", "interior", "town"] else 0.0)) * float(lv.chests))) if chests_ok else 0
 	var spots: Array = _chest_spots(g, dist, maxd, near_start, free_floor) if chests > 0 else []
 	var placed: Array = []
 	for i in chests:

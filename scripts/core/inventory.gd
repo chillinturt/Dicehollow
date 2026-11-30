@@ -150,6 +150,9 @@ static func display_name(entry: Dictionary) -> String:
 	if d.is_empty():
 		return Data.pretty(str(entry.get("id", "?")))
 	var nm := str(d.get("name", entry.id))
+	# A quest item (Quests): its own name.
+	if str(entry.get("label", "")) != "":
+		return str(entry.label)
 	if str(entry.get("base", "")) != "" and d.has("name_fmt"):
 		nm = (str(d.name_fmt) % str(base_def(entry).get("name", entry.base))) if "%s" in str(d.name_fmt) else str(d.name_fmt)
 	if str(entry.get("spell", "")) != "":
@@ -206,7 +209,7 @@ static func stackable(entry: Dictionary) -> bool:
 	return true
 
 static func _same_stack(a: Dictionary, b: Dictionary) -> bool:
-	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv"]:
+	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest"]:
 		if str(a.get(k, "")) != str(b.get(k, "")):
 			return false
 	return bool(a.get("eq", false)) == bool(b.get("eq", false)) and bool(a.get("alt", false)) == bool(b.get("alt", false)) \
@@ -246,7 +249,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 		return {}
 	var e := {"id": id, "qty": qty}
 	for k in extra:
-		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
+		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
@@ -279,7 +282,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["base", "spell", "dtype", "charges", "stored", "scriv"]:
+	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest"]:
 		if src.has(k):
 			extra[k] = src[k]
 	return add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
@@ -1006,6 +1009,8 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 				return "A replicated item only exists while your infusion lasts: it can't be sold."
 			if str(e.get("scriv", "")) != "":
 				return "Nobody but its scribe can read a scrivener's scroll, and it fades at the next long rest: no shop will buy it."
+			if str(e.get("quest", "")) != "":
+				return "%s isn't yours to sell: it belongs to a quest." % display_name(e)
 			var qty := clampi(int(op.get("qty", 1)), 1, int(e.get("qty", 1)))
 			var got := sell_total(e, shop, qty)
 			take(h, str(e.uid), qty)
@@ -1120,7 +1125,7 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 			"magic":
 				ok = k == "magic" and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0
 			"everything":
-				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and cat != "treasure") or id == "potion_healing"
+				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest"]) or id == "potion_healing"
 		if ok:
 			out.append(id)
 	out.sort_custom(func(a, b): return [_cat_rank(Data.item(a)), str(Data.item(a).name)] < [_cat_rank(Data.item(b)), str(Data.item(b).name)])

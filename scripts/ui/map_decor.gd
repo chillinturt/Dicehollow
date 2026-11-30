@@ -8,13 +8,21 @@ extends RefCounted
 ## (a forge, a tree, a tent): the floor is drawn under it instead.
 const WALL_MOUNTED := ["hearth", "keg", "wallshelf", "oven", "rack", "trophy", "dartboard", "shrine", "banner", "door", "weak_wall", "cracked_wall", "secret_door"]
 
+## Ground codes 20 and up (MapGenerator.G_BIOME + index into MapGenerator.BIOME_THEMES): another terrain's own floor
+## and walls, for the changing country of an Adventure map (a snowfield or a swamp beyond a forest map's theme).
+## Colours as the battle map's themes: forest, cave, snow, swamp, ruins, badlands, village, stone.
 const FLOORS := {
 	1: Color("#6b4a2f"), 2: Color("#5d5a58"), 3: Color("#6e5a3e"), 4: Color("#55525a"), 5: Color("#3f5e34"), 6: Color("#7a2630"),
 	7: Color("#a08a4a"), 8: Color("#4f5a36"),
+	20: Color("#2f4a2c"), 21: Color("#3d3328"), 22: Color("#c9d3dc"), 23: Color("#36442c"), 24: Color("#3a4038"), 25: Color("#6b5640"),
+	26: Color("#4a5a36"), 27: Color("#3b3646"),
 }
 const WALLS := {
 	1: [Color("#3d2a1a"), Color("#5a3f27")], 2: [Color("#38363d"), Color("#67636d")], 3: [Color("#3e2c1a"), Color("#6a4c2c")],
 	4: [Color("#2f2d33"), Color("#5b5862")], 5: [Color("#1d2f19"), Color("#33502b")], 8: [Color("#2e3a20"), Color("#5b6b3a")],
+	20: [Color("#16241a"), Color("#3f6b3a")], 21: [Color("#15100c"), Color("#5c4a38")], 22: [Color("#56606e"), Color("#8f9aa8")],
+	23: [Color("#1a2214"), Color("#4d5e34")], 24: [Color("#1b1e1b"), Color("#6a706a")], 25: [Color("#2e2218"), Color("#8f7556")],
+	26: [Color("#1f2a17"), Color("#3f5a30")], 27: [Color("#17141d"), Color("#5a5168")],
 }
 const WOOD := Color("#7a5534")
 const WOOD_DARK := Color("#4a321f")
@@ -38,6 +46,9 @@ static func free_standing(cov: Dictionary, c: Vector2i) -> bool:
 
 static func draw_floor(ci: CanvasItem, r: Rect2, code: int, x: int, y: int, detail: bool, a := 1.0) -> void:
 	var base: Color = FLOORS.get(code, Color("#3b3646"))
+	# Another terrain's floor: checkered like the theme floors.
+	if code >= 20 and (x + y) % 2 == 1:
+		base = base.darkened(0.04)
 	var n := float(((x * 73856093) ^ (y * 19349663)) & 0xffff) / 65536.0
 	ci.draw_rect(r, Color(base.lightened(n * 0.05), a))
 	if not detail:
@@ -469,6 +480,20 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 		"gatepost":
 			ci.draw_circle(c, s * 0.38, Color("#3e2c1a"))
 			ci.draw_circle(c, s * 0.3, Color("#6a4c2c"))
+		"board":
+			# A bounty board: two posts, a plank face and notices nailed to it.
+			ci.draw_rect(Rect2(r.position + Vector2(s * 0.16, s * 0.22), Vector2(s * 0.09, s * 0.7)), WOOD_DARK)
+			ci.draw_rect(Rect2(r.position + Vector2(s * 0.75, s * 0.22), Vector2(s * 0.09, s * 0.7)), WOOD_DARK)
+			var face := Rect2(r.position + Vector2(s * 0.08, s * 0.14), Vector2(s * 0.84, s * 0.52))
+			ci.draw_rect(face, WOOD)
+			ci.draw_rect(face, WOOD_DARK, false, lw * 1.5)
+			if detail:
+				for i in 4:
+					var nr := Rect2(face.position + Vector2(s * (0.06 + 0.2 * i), s * (0.07 + 0.08 * (i % 2))), Vector2(s * 0.15, s * 0.22))
+					ci.draw_rect(nr, Color("#e8dcb8"))
+					ci.draw_line(nr.position + Vector2(s * 0.03, s * 0.07), nr.position + Vector2(s * 0.12, s * 0.07), Color("#6a5a40"), lw)
+					ci.draw_line(nr.position + Vector2(s * 0.03, s * 0.12), nr.position + Vector2(s * 0.1, s * 0.12), Color("#6a5a40"), lw)
+					ci.draw_circle(nr.position + Vector2(s * 0.075, s * 0.02), s * 0.015, Color("#b33"))
 		"dummy":
 			ci.draw_line(c + Vector2(0, -s * 0.3), c + Vector2(0, s * 0.3), WOOD_DARK, lw * 2)
 			ci.draw_line(c + Vector2(-s * 0.25, -s * 0.1), c + Vector2(s * 0.25, -s * 0.1), WOOD_DARK, lw * 2)

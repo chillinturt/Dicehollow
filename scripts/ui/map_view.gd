@@ -368,6 +368,7 @@ func _draw() -> void:
 				var col2 = Color("#fff2a8") if a.has("temp_hp") else Color("#c8a0ff")
 				draw_circle(cen, rad, Color(col2, 0.07))
 				draw_arc(cen, rad, 0, TAU, 64, Color(col2, 0.5), 2)
+	_draw_npcs()
 	if show_labels:
 		MapDecor.draw_labels(self, state.get("labels", []), Vector2.ZERO, CELL)
 	_draw_light(w, h)
@@ -404,6 +405,54 @@ func _draw() -> void:
 	_draw_drawings()
 	_draw_ruler()
 	_draw_pings()
+
+## NPCs (Quests): a portrait disc with a gold rim and their name, a bounty board's notices are a prop. Over
+## their heads a ! (work on offer) or ? (a quest to hand in). Then the goals of quests under way that lie on this
+## map: a gold ring with a scroll.
+func _draw_npcs() -> void:
+	var font := ThemeDB.fallback_font
+	for o in state.get("objects", []):
+		if not o is Dictionary or not Quests.is_npc(o) or not o.get("pos", null) is Vector2i:
+			continue
+		var secret := Quests.secret_npc(o)
+		if secret and not show_secrets:
+			continue
+		var r := cell_rect(o.pos)
+		var cen := r.get_center()
+		var a := 0.5 if secret else 1.0
+		if str(o.get("k", "")) == "npc":
+			var col := Color(str(o.get("color", "#5f6b73")))
+			draw_circle(cen + Vector2(2, 3), CELL * 0.4, Color(0, 0, 0, 0.35 * a))
+			var tex: Texture2D = PortraitTemplates.preview(str(o.get("icon", "hood")), col, 64)
+			if tex:
+				draw_texture_rect(tex, Rect2(cen - Vector2(CELL, CELL) * 0.4, Vector2(CELL, CELL) * 0.8), false, Color(1, 1, 1, a))
+			else:
+				draw_circle(cen, CELL * 0.38, Color(col, a))
+			draw_arc(cen, CELL * 0.4, 0, TAU, 40, Color(UIKit.GOLD, 0.95 * a), 3)
+			var nm := str(o.get("name", "")).split(" ")[0]
+			var tw := font.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			var tp := Vector2(cen.x - tw * 0.5, r.end.y + 9)
+			draw_rect(Rect2(tp + Vector2(-3, -11), Vector2(tw + 6, 14)), Color(0, 0, 0, 0.55 * a))
+			draw_string(font, tp, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 0.93, 0.75, a))
+		if secret:
+			draw_string(font, r.position + Vector2(3, 12), "hidden", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#c8a0ff"))
+		var mark := Quests.npc_mark(state, o)
+		if mark != "":
+			var mc := r.position + Vector2(CELL * 0.82, CELL * 0.08)
+			draw_circle(mc, 11, Color("#2a1f10"))
+			draw_circle(mc, 9, Color("#ffd166") if mark == "!" else Color("#8fd0ff"))
+			draw_string(font, mc + Vector2(-4 if mark == "!" else -5, 6), mark, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color("#2a1f10"))
+	for q in state.get("quests", []):
+		if not q is Dictionary or str(q.get("status", "")) != "active" or not str(q.get("target", {}).get("kind", "")) in ["kill", "fetch"]:
+			continue
+		var p := Quests.target_cell(state, q)
+		if p.x < 0:
+			continue
+		var c2 := cell_rect(p).get_center()
+		var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() / 400.0)
+		draw_arc(c2, CELL * (1.6 + 0.15 * pulse), 0, TAU, 48, Color(1, 0.82, 0.4, 0.55), 3)
+		draw_arc(c2, CELL * 2.4, 0, TAU, 48, Color(1, 0.82, 0.4, 0.2), 2)
+		draw_string(font, c2 + Vector2(-CELL * 0.9, -CELL * 1.7), "Quest: " + str(q.get("title", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 0.88, 0.55, 0.9))
 
 ## Whether things on cell p (zones, items, ropes) are drawn: in sight, or the DM is looking.
 func _shown(p: Vector2i) -> bool:

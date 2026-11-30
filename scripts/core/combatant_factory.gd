@@ -81,6 +81,8 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.tool_exp = st.get("tool_exp", [])   # tools with expertise (double proficiency on checks)
 	c.class_levels = st.class_levels
 	c.fly = int(st.get("fly", 0))   # Wind Soul
+	c.climb = int(st.get("climb", 0))   # Roving (Deft Explorer)
+	c.swim = int(st.get("swim", 0))
 	c.disease_immune = bool(st.get("disease_immune", false))   # Purity of Body, Nature's Ward
 	c.subclasses = st.subclasses
 	c.feats = st.feats
@@ -265,6 +267,69 @@ static func steel_defender(id: String, owner_c: Dictionary) -> Dictionary:
 	c.attacks = [{"id": "rend", "name": "Force-Empowered Rend", "melee": true, "to_hit": atk_bonus,
 		"damage": [{"dice": "1d8+%d" % pb, "type": "force"}], "reach": 5, "range": 0, "long_range": 0, "magic": true, "props": [], "monster": true}]
 	c.summary = "Construct companion of %s" % owner_c.name
+	return c
+
+## Beasts a Beast Master ranger can pick (PHB p.93): challenge rating 1/4 or lower, Medium or smaller, with an
+## attack and legs or fins to get about on land (water-only creatures are left out), sorted by name.
+static func ranger_beasts() -> Array:
+	var out: Array = []
+	for mid in Data.monsters:
+		var m: Dictionary = Data.monsters[mid]
+		if str(m.get("type", "")) != "beast" or not str(m.get("size", "")) in ["tiny", "small", "medium"]:
+			continue
+		var cr = m.get("cr", 1)
+		var crf: float = float(cr) if not str(cr).contains("/") else float(str(cr).get_slice("/", 0)) / maxf(1.0, float(str(cr).get_slice("/", 1)))
+		if crf > 0.25 or int(m.get("speed", 0)) <= 0:
+			continue
+		if not (m.get("actions", []) as Array).any(func(a): return a is Dictionary and str(a.get("kind", "")) in ["melee", "ranged", "multiattack"]):
+			continue
+		out.append(str(mid))
+	out.sort_custom(func(a, b): return str(Data.monsters[a].get("name", a)) < str(Data.monsters[b].get("name", b)))
+	return out
+
+## "Wolf (HP 11, AC 13, 40 ft)" for the sheet's picker.
+static func ranger_beast_label(mid: String) -> String:
+	var m: Dictionary = Data.monster(mid)
+	var bits: PackedStringArray = ["HP %d" % int(m.get("hp", 1)), "AC %d" % int(m.get("ac", 10)), "%d ft" % int(m.get("speed", 30))]
+	for k in ["fly", "swim", "climb"]:
+		if int(m.get(k, 0)) > 0:
+			bits.append("%s %d ft" % [k, int(m[k])])
+	return "%s (%s)" % [str(m.get("name", mid)), ", ".join(bits)]
+
+## Ranger's Companion (Beast Master 3rd, PHB p.93): the chosen beast with the ranger's proficiency bonus added
+## to its AC, attack rolls and damage rolls, and hit points of its normal maximum or four times the ranger's
+## level, whichever is higher. Exceptional Training (7th) makes its attacks magical; Bestial Fury (11th) gives
+## it two attacks when commanded to Attack. It acts right after the ranger (see CombatEngine "Beast Master").
+static func ranger_companion(id: String, owner_c: Dictionary, mid: String) -> Dictionary:
+	if Data.monster(mid).is_empty() or not mid in ranger_beasts():
+		mid = "wolf"
+	var c: Dictionary = summoned(id, owner_c, mid)
+	var pb: int = int(owner_c.get("prof", 2))
+	var rl: int = int(owner_c.get("class_levels", {}).get("ranger", 3))
+	var feats: Dictionary = owner_c.get("features", {})
+	c.max_hp = maxi(int(c.max_hp), 4 * rl)
+	c.hp = c.max_hp
+	c.ac = int(c.ac) + pb
+	c.prof = pb
+	var atks: Array = []
+	for a in c.attacks:
+		var b: Dictionary = a.duplicate(true)
+		b.to_hit = int(b.get("to_hit", 0)) + pb
+		var dmg: Array = b.get("damage", [])
+		if not dmg.is_empty():
+			dmg[0].dice = Dice.add(str(dmg[0].get("dice", "1")), str(pb))
+		if feats.has("exceptional_training"):
+			b.magic = true
+		atks.append(b)
+	c.attacks = atks
+	if feats.has("bestial_fury"):
+		var v: Dictionary = c.get("vals", {}).duplicate()
+		v.attacks = 2
+		c.vals = v
+	c.vanishes = false
+	c.beast_companion = true
+	c.dismissable = false
+	c.summary = "%s, %s's animal companion" % [str(Data.monster(mid).get("name", mid)), owner_c.name]
 	return c
 
 static func eldritch_cannon(id: String, owner_c: Dictionary, kind: String) -> Dictionary:

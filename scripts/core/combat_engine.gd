@@ -40,12 +40,17 @@ func new_turn(c: Dictionary) -> Dictionary:
 		"killed": false, "crit": false, "cantrip": false, "surged": false, "flurry": false, "haste_action": 0}
 
 ## Start a fight. `surprised`: ids of the creatures caught unaware (PHB p.189): each loses its first turn and
-## can't take reactions until that turn is over.
-func start_combat(surprised: Array = []) -> void:
+## can't take reactions until that turn is over. `only`: the creatures in this fight (Adventure mode: those
+## who know about it); everyone else stays out of the initiative order until they join (Session._join_initiative).
+func start_combat(surprised: Array = [], only: Array = []) -> void:
 	if s.in_combat:
 		return
 	for c in all_combatants():
 		c.erase("surprised")
+	# In a fight of some creatures only, so are their summons, familiars and mounts.
+	var takes_part := func(c: Dictionary) -> bool:
+		return only.is_empty() or str(c.id) in only or str(c.get("summoner", "")) in only or str(c.get("rider", "")) in only
+	s.fight_only = not only.is_empty()
 	var caught: PackedStringArray = []
 	for id in surprised:
 		var sc: Dictionary = C(str(id))
@@ -71,10 +76,14 @@ func start_combat(surprised: Array = []) -> void:
 				e.menaced = {}
 	# Battle Smith defenders join automatically.
 	for c in all_combatants():
-		if alive(c) and c.features.has("steel_defender") and not _has_summon(c, "Steel Defender"):
+		if alive(c) and takes_part.call(c) and c.features.has("steel_defender") and not _has_summon(c, "Steel Defender"):
 			var d = CombatantFactory.steel_defender(new_id("s"), c)
 			d.pos = _free_cell_near(c.pos)
 			s.combatants[d.id] = d
+	# Beast Master companions too.
+	for c in all_combatants():
+		if alive(c) and takes_part.call(c) and c.get("kind", "") == "pc":
+			ensure_beast_companion(c)
 	var order: Array = []
 	for c in all_combatants():
 		if not alive(c):
@@ -83,6 +92,8 @@ func start_combat(surprised: Array = []) -> void:
 		c.acted = false
 		c.erase("turn_round")
 		c.erase("skip_round")
+		if not takes_part.call(c):
+			continue
 		# Relentless Rage's DC only resets on a short or long rest (see the rest functions).
 		# Summons act right after their summoner, except those that roll for themselves (a familiar). A
 		# controlled mount has no turn of its own: it moves on its rider's.
@@ -117,7 +128,7 @@ func start_combat(surprised: Array = []) -> void:
 				ids.append(o.id)
 	# A summon whose summoner isn't in the fight (its rider's borrowed Phantom Steed, say) goes last.
 	for o in all_combatants():
-		if o.kind == "summon" and alive(o) and not o.id in ids and not o.get("own_init", false) and not is_controlled_mount(o):
+		if o.kind == "summon" and alive(o) and takes_part.call(o) and not o.id in ids and not o.get("own_init", false) and not is_controlled_mount(o):
 			ids.append(o.id)
 	s.order = ids
 	s.turn = 0
@@ -165,6 +176,7 @@ func _free_cell_near(p: Vector2i) -> Vector2i:
 func end_combat() -> void:
 	settle_pending_hit()
 	s.in_combat = false
+	s.erase("fight_only")
 	# A fight during a long rest counts toward each fighter's hour of strenuous activity (PHB p.186).
 	if not resting().is_empty():
 		var secs: int = maxi(1, int(s.get("round", 1))) * 6
@@ -937,8 +949,12 @@ func _tick_orphan_effects() -> void:
 func side_defeated() -> String:
 	var party = false
 	var enemy = false
+	# A fight of some creatures only (Adventure mode): monsters elsewhere on the map aren't part of it.
+	var only: bool = s.get("fight_only", false)
 	for c in all_combatants():
 		if not alive(c) or c.hp <= 0 or c.kind == "summon":
+			continue
+		if only and not c.id in s.order:
 			continue
 		if c.team == "party": party = true
 		else: enemy = true
@@ -1425,18 +1441,85 @@ func _dist_from(c: Dictionary, at: Vector2i, o: Dictionary) -> int:
 			best = mini(best, cheb(p, q))
 	return best
 
+## Who stands where, for pathfinding: {cell: creature}, the same answer creature_at(cell, exclude) gives
+## (first creature in roster order wins), built once instead of scanning every creature for every cell.
+func occupancy(exclude := "") -> Dictionary:
+	var occ := {}
+	for o in all_combatants():
+		if o.id == exclude or not alive(o) or in_rope(o) or (o.has("mount") and not mount_of(o).is_empty()):
+			continue
+		for p in occupied_cells(o):
+			if not occ.has(p):
+				occ[p] = o
+	return occ
+
+const _DIRS: Array[Vector2i] = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
+
+## Binary min-heap on [cost, seq, cell]: lowest cost first, earliest pushed among equals (the order the old
+## linear scan picked, so paths come out exactly as before).
+static func _heap_push(h: Array, e: Array) -> void:
+	h.append(e)
+	var i := h.size() - 1
+	while i > 0:
+		var pi := (i - 1) >> 1
+		var a: Array = h[i]
+		var b: Array = h[pi]
+		if a[0] < b[0] or (a[0] == b[0] and a[1] < b[1]):
+			h[i] = b
+			h[pi] = a
+			i = pi
+		else:
+			break
+
+static func _heap_pop(h: Array) -> Array:
+	var top: Array = h[0]
+	var last: Array = h.pop_back()
+	if h.is_empty():
+		return top
+	h[0] = last
+	var n := h.size()
+	var i := 0
+	while true:
+		var l := 2 * i + 1
+		if l >= n:
+			break
+		var m := l
+		var r := l + 1
+		if r < n and (h[r][0] < h[l][0] or (h[r][0] == h[l][0] and h[r][1] < h[l][1])):
+			m = r
+		if h[m][0] < h[i][0] or (h[m][0] == h[i][0] and h[m][1] < h[i][1]):
+			var t: Array = h[i]
+			h[i] = h[m]
+			h[m] = t
+			i = m
+		else:
+			break
+	return top
+
 ## Dijkstra over the grid. Returns {cell: {"cost": ft, "from": cell}} for reachable cells within budget.
-func reachable(c: Dictionary, budget: int) -> Dictionary:
+## `goal`: stop as soon as that cell's cost is final (a move only needs the path there; out of a fight the
+## budget is unlimited and a full search would cover the whole map). Cells reached so far are still returned.
+func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 	# A rider goes where its mount can (see steers); on an independent mount it stays put.
 	if c.has("mount") and not mount_of(c).is_empty():
 		var sm: Dictionary = steers(c)
 		if not sm.is_empty():
-			return reachable(sm, budget)
+			return reachable(sm, budget, goal)
 		return {c.pos: {"cost": 0, "from": c.pos, "occupied": false}}
 	var start: Vector2i = c.pos
 	var dist_map = {start: {"cost": 0, "from": start}}
-	var frontier: Array = [[0, start]]
-	var dirs = [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 1), Vector2i(1, -1), Vector2i(-1, 1), Vector2i(-1, -1)]
+	# Heap entries: [priority, seq, cell, cost]. Out of a fight, a move toward `goal` steers the search at it
+	# (A*: 5 ft per square of distance never overestimates). In a fight the search stays plain Dijkstra, so a
+	# move takes the very path the movement preview showed (opportunity attacks along it).
+	var aim: bool = goal != null and not s.in_combat
+	var frontier: Array = [[0, 0, start, 0]]
+	var seq := 1
+	var dirs := _DIRS
+	# The mover's footprint as offsets from its corner cell, and who stands where (looked up once).
+	var foot: Array = occupied_cells(c, Vector2i.ZERO)
+	var occ: Dictionary = occupancy(c.id)
+	var diff_cache := {}
+	var pass_creatures: bool = mod_any(c, "pass_creatures")
 	# The Fly spell grants flight through its effect (mods.fly).
 	var flying: bool = (int(c.get("fly", 0)) > 0 and c.form.is_empty()) or mod_sum(c, "fly") > 0 or stormborn_flies(c)
 	# Earthbind: no flying.
@@ -1459,21 +1542,18 @@ func reachable(c: Dictionary, budget: int) -> Dictionary:
 		if MapObjects.is_trap(o) and MapObjects.avoids(self, c, o.pos):
 			known_traps[o.pos] = true
 	while not frontier.is_empty():
-		var best_i = 0
-		for i in frontier.size():
-			if frontier[i][0] < frontier[best_i][0]:
-				best_i = i
-		var cur: Array = frontier[best_i]
-		frontier.remove_at(best_i)
-		var cost: int = cur[0]
-		var p: Vector2i = cur[1]
+		var cur: Array = _heap_pop(frontier)
+		var cost: int = cur[3]
+		var p: Vector2i = cur[2]
 		if cost > dist_map[p].cost:
 			continue
+		if goal != null and p == goal:
+			break
 		if p != start and known_traps.has(p):
 			continue
 		for d in dirs:
 			var q: Vector2i = p + d
-			if not _can_stand_path(c, q, flying, doors):
+			if not _can_stand_path(c, q, flying, doors, occ, foot):
 				continue
 			if d.x != 0 and d.y != 0:
 				if blocks_move(Vector2i(p.x + d.x, p.y)) or blocks_move(Vector2i(p.x, p.y + d.y)):
@@ -1494,8 +1574,16 @@ func reachable(c: Dictionary, budget: int) -> Dictionary:
 				continue
 			var step = 5
 			if enforce:
-				for oc in occupied_cells(c, q):
-					if (not flying and is_difficult(oc, c)) or (not creature_at(oc, c.id).is_empty() and not mod_any(c, "pass_creatures")):
+				for off in foot:
+					var oc: Vector2i = q + off
+					var dif: bool = false
+					if not flying:
+						if diff_cache.has(oc):
+							dif = diff_cache[oc]
+						else:
+							dif = is_difficult(oc, c)
+							diff_cache[oc] = dif
+					if dif or (occ.has(oc) and not pass_creatures):
 						step = 10
 						break
 			if crawl:
@@ -1505,14 +1593,17 @@ func reachable(c: Dictionary, budget: int) -> Dictionary:
 				continue
 			if not dist_map.has(q) or nc < dist_map[q].cost:
 				dist_map[q] = {"cost": nc, "from": p}
-				frontier.append([nc, q])
-	# Mark cells occupied by others (you can pass through allies but not end there).
+				_heap_push(frontier, [nc + cheb(q, goal) * 5 if aim else nc, seq, q, nc])
+				seq += 1
+	# Mark cells occupied by others (you can pass through allies but not end there). An NPC (Quests) is a
+	# nonhostile creature too: walk through, don't stop.
+	var npcs := Quests.npc_cells(s)
 	for q in dist_map.keys():
 		dist_map[q].occupied = false
 		if q == start:
 			continue
-		for oc in occupied_cells(c, q):
-			if not creature_at(oc, c.id).is_empty():
+		for off in foot:
+			if occ.has(q + off) or npcs.has(q + off):
 				dist_map[q].occupied = true
 				break
 	return dist_map
@@ -1526,8 +1617,15 @@ func _truthy(v) -> bool:
 		return v != ""
 	return v != null
 
-func _can_stand_path(c: Dictionary, q: Vector2i, flying: bool, doors := false) -> bool:
-	for oc in occupied_cells(c, q):
+## `occ` / `foot`: reachable's precomputed occupancy and footprint (looked up here when not given).
+func _can_stand_path(c: Dictionary, q: Vector2i, flying: bool, doors := false, occ = null, foot = null) -> bool:
+	var cells: Array
+	if foot == null:
+		cells = occupied_cells(c, q)
+	else:
+		for off in foot:
+			cells.append(q + off)
+	for oc in cells:
 		if not in_bounds(oc):
 			return false
 		var v = cell(oc)
@@ -1537,7 +1635,7 @@ func _can_stand_path(c: Dictionary, q: Vector2i, flying: bool, doors := false) -
 			return false
 		if v != WATER and water_only(c):
 			return false
-		var o = creature_at(oc, c.id)
+		var o = creature_at(oc, c.id) if occ == null else occ.get(oc, {})
 		# A hostile creature's space can only be crossed if it is two or more sizes apart from you
 		# (Kinetic Jaunt lets you move through any creature's space; Halfling Nimbleness, through any larger one's).
 		if not o.is_empty() and hostile(o, c) and absi(size_rank(o) - size_rank(c)) < 2 and not mod_any(c, "pass_creatures") \
@@ -1574,6 +1672,10 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 	settle_pending_hit()
 	if c.pos == dest and not in_rope(c):
 		return false
+	# Hide in Plain Sight: the camouflage is lost once the ranger moves.
+	if has_tag(c, "camouflage"):
+		remove_effects_where(c, func(e): return e.get("tag", "") == "camouflage")
+		log_line("%s moves and loses the camouflage." % nm(c))
 	# In the saddle: the mount does the moving, carrying its rider.
 	if c.has("mount"):
 		var ridden: Dictionary = mount_of(c)
@@ -1605,7 +1707,7 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 		if c.pos == dest or not alive(c) or c.hp <= 0:
 			return true
 	var budget: int = move_left(c) if enforce else 9999
-	var reach = reachable(c, budget)
+	var reach = reachable(c, budget, dest)
 	var path = path_to(c, dest, reach)
 	if path.is_empty():
 		return false
@@ -1684,6 +1786,11 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 			if not sprung.is_empty():
 				MapObjects.spring(self, sprung, c)
 				break
+			# Adventure mode: a monster that sees the walker stops the walk (and the fight starts after it).
+			if step != dest:
+				var eyes: Array = Adventure.spotters(self, c)
+				if not eyes.is_empty():
+					break
 	if enforce:
 		sync_move(c)
 	if walked.size() > 1:
@@ -2172,6 +2279,8 @@ func get_actions(c: Dictionary) -> Array:
 		out.append(_act("b_dash", "Cunning Dash", "basic", "bonus", "self", 0, "Dash as a bonus action.", {"cat": "basic", "base": "dash"}))
 		out.append(_act("b_disengage", "Cunning Disengage", "basic", "bonus", "self", 0, "Disengage as a bonus action.", {"cat": "basic", "base": "disengage"}))
 		out.append(_act("b_hide", "Cunning Hide", "basic", "bonus", "self", 0, "Hide as a bonus action.", {"cat": "basic", "base": "hide"}))
+	elif c.features.has("vanish"):
+		out.append(_act("b_hide", "Vanish (Hide)", "basic", "bonus", "self", 0, "Hide as a bonus action (Vanish).", {"cat": "basic", "base": "hide"}))
 	if c.tags.has("aggressive"):
 		out.append(_act("b_dash", "Aggressive", "basic", "bonus", "self", 0, "Bonus action: move up to your speed toward an enemy.", {"cat": "basic", "base": "dash"}))
 	if has_tag(c, "expeditious_retreat") and not (c.features.has("cunning_action") or c.tags.has("nimble_escape")):
@@ -2194,6 +2303,8 @@ func get_actions(c: Dictionary) -> Array:
 	out.append_array(MapObjects.actions(self, c))
 	# --- toggles
 	out.append_array(_toggle_actions(c))
+	# A Beast Master's companion waits for its ranger's word before it attacks, Dashes, Disengages or Helps.
+	_gate_beast_companion(c, out)
 	# Economy & incapacitation. An incapacitated creature can't take actions, bonus actions or
 	# reactions, free features included; it can still stand up if it has the movement.
 	for a in out:
@@ -3115,6 +3226,14 @@ func _subclass_actions(c: Dictionary, _add: Callable) -> Array:
 		mk.call("writhing_tide", "Writhing Tide", "bonus", "self", 0, "Your swarm lifts you: fly 10 ft for 1 minute.", "writhing_tide")
 	if f.has("misty_wanderer"):
 		mk.call("misty_wanderer", "Misty Step (Misty Wanderer)", "bonus", "point", 30, "Teleport up to 30 ft without a spell slot.", "misty_wanderer")
+	if f.has("primeval_awareness"):
+		mk.call("primeval_awareness", "Primeval Awareness", "action", "self", 0, "Spend your lowest ranger spell slot: sense whether aberrations, celestials, dragons, elementals, fey, fiends or undead are about (anywhere on this map). Not where they are, or how many.")
+		gate.call(lowest_slot(c, 1) > 0, "No spell slots left")
+	if f.has("tireless"):
+		mk.call("tireless", "Tireless", "action", "self", 0, "Gain 1d8 + %d temporary hit points." % int(c.mods.get("wis", 0)), "tireless")
+	if f.has("hide_in_plain_sight") and not s.in_combat and not has_tag(c, "camouflage"):
+		mk.call("camouflage", "Camouflage (Hide in Plain Sight)", "action", "self", 0, "Spend a minute camouflaging yourself with mud, leaves and the like: +10 to Stealth checks until you move.")
+	out.append_array(_beast_master_actions(c))
 	# --- Fighter
 	if f.has("giants_might") and not has_tag(c, "giants_might"):
 		mk.call("giants_might", "Giant's Might", "bonus", "self", 0, "1 minute: become Large, advantage on STR checks and saves, and once a turn your weapon hits deal extra damage.", "giants_might")
@@ -4089,6 +4208,9 @@ func weapon_damage(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionar
 	if c.features.has("divine_fury") and has_tag(c, "rage") and wpn and my_turn and not once.get("divine_fury", false):
 		once.divine_fury = true
 		dmg_dice.call("1d6+%d" % (c.class_levels.get("barbarian", 3) / 2), "radiant", "Divine Fury")
+	var ff_dice: String = favored_foe_hit(c, t, my_turn, once)
+	if ff_dice != "":
+		dmg_dice.call(ff_dice, weapon_type, "Favored Foe")
 	if c.features.has("colossus_slayer") and wpn and t.hp < t.max_hp and _once_per_turn_free(c, "colossus"):
 		_use_once_per_turn(c, "colossus")
 		dmg_dice.call("1d8", weapon_type, "Colossus Slayer")
@@ -4734,7 +4856,14 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 	# Find Steed: "while mounted on your steed, you can make any spell you cast that targets only you also
 	# target your steed."
 	var bonded: Dictionary = mount_of(c) if c.has("mount") else {}
-	if not bonded.is_empty() and bonded.get("steed", false) and str(bonded.get("summoner", "")) == str(c.id) and not cbd.has("summon"):
+	var share_from: String = "Find Steed"
+	# Share Spells (Beast Master 15th): the same for the ranger's companion within 30 ft.
+	if (bonded.is_empty() or not bonded.get("steed", false)) and c.features.has("share_spells"):
+		var bc := beast_companion_of(c)
+		if not bc.is_empty() and int(bc.hp) > 0 and dist(c, bc) <= 30:
+			bonded = bc
+			share_from = "Share Spells"
+	if not bonded.is_empty() and (bonded.get("steed", false) or share_from == "Share Spells") and str(bonded.get("summoner", "")) == str(c.id) and not cbd.has("summon"):
 		var ctgt: String = str(cbd.get("target", "self"))
 		var self_only: bool = ctgt == "self" and cbd.get("area", {}).is_empty() and cbd.get("aura", {}).is_empty() and not has_method("_sp_" + str(cbd.get("special", "-")))
 		var picked_self: bool = ctgt in ["ally", "creature"] and targets.size() == 1 and str(targets[0].id) == str(c.id)
@@ -4742,7 +4871,7 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 			ctx.share = [bonded]
 			if picked_self:
 				targets = targets + [bonded]
-			log_line("  The spell covers %s too (Find Steed)." % nm(bonded))
+			log_line("  The spell covers %s too (%s)." % [nm(bonded), share_from])
 	var special: String = cbd.get("special", "")
 	if special != "" and has_method("_sp_" + special):
 		var handled: bool = call("_sp_" + special, c, sp, cbd, targets, ctx)
@@ -7754,6 +7883,18 @@ func _subclass_feature(c: Dictionary, a: Dictionary, t: Dictionary, targets: Arr
 					_attack_with(c, o, a.multi_atk, {"bonus_attack": true})
 		"writhing_tide":
 			add_effect(c, {"name": "Writhing Tide", "tag": "writhing_tide", "src": c.id, "mods": {"fly": 10}, "rounds": 10, "tick_cid": c.id})
+		"primeval_awareness":
+			_primeval_awareness(c)
+		"tireless":
+			var thp: int = maxi(1, Dice.d(8) + int(c.mods.get("wis", 0)))
+			if thp > int(c.get("temp_hp", 0)):
+				c.temp_hp = thp
+			log_line("%s shakes off the weariness (Tireless): %d temporary hit points." % [nm(c), thp])
+		"camouflage":
+			add_effect(c, {"name": "Camouflaged (+10 Stealth)", "tag": "camouflage", "src": c.id, "rounds": 99999, "tick_cid": c.id})
+			log_line("%s spends a minute blending into the surroundings (Hide in Plain Sight): +10 to Stealth until moving." % nm(c))
+		"beast_cmd_attack", "beast_cmd_other", "beast_call":
+			_beast_command(c, a)
 		"misty_wanderer", "tempestuous_magic":
 			teleport(c, cellp)
 			log_line("%s %s." % [nm(c), "steps through the mist" if a.id == "misty_wanderer" else "rides the storm winds"])
@@ -7991,6 +8132,15 @@ func _finish_short_rest(who: Array) -> void:
 			c.resources.sorcery_points.cur = mini(int(c.resources.sorcery_points.max), int(c.resources.sorcery_points.cur) + 4)
 		if c.resources.has("psi_dice"):
 			c.resources.psi_dice.cur = mini(int(c.resources.psi_dice.max), int(c.resources.psi_dice.cur) + 1)
+		# Tireless (Deft Explorer, ranger 10th): a short rest lowers exhaustion by one level.
+		if c.features.has("tireless") and exhaustion(c) > 0:
+			for e in c.effects:
+				if int(e.get("mods", {}).get("exhaustion", 0)) > 0:
+					e.mods.exhaustion = int(e.mods.exhaustion) - 1
+					if int(e.mods.exhaustion) <= 0:
+						c.effects.erase(e)
+					log_line("%s feels less weary (Tireless): exhaustion %d." % [nm(c), exhaustion(c)])
+					break
 		_rest_temp_hp(c)
 		# Hit dice aren't spent automatically: each player picks how many to roll (the "Spend Hit
 		# Die" actions, open until the next fight or long rest). Song of Rest adds once per rest.
@@ -8214,6 +8364,7 @@ func begin_long_rest() -> void:
 		c.form = {}
 		c.ward = 0
 		c.erase("carceri")   # Chains of Carceri may bind the same creature again
+		c.erase("companion_lost")   # a Beast Master bonds with a new beast
 	s.zones = []
 	s.clock = int(s.get("clock", 0)) + 4800  # eight hours
 	s.resting = {"kind": "long", "cast_s": 0, "who": who, "spent": {}, "tasks": []}
@@ -8970,6 +9121,175 @@ func _pact_action(c: Dictionary, a: Dictionary, targets: Array) -> bool:
 		_:
 			return false
 	return true
+# ---------------------------------------------------------------- Beast Master
+# Ranger's Companion (PHB p.93, with its errata). The beast (CombatantFactory.ranger_companion, flag
+# beast_companion) joins its ranger in every fight and acts right after it. On the ranger's turn the ranger may
+# command it to Attack with its action (with Extra Attack the command takes one of the Attack action's attacks
+# instead), or to Dash, Disengage or Help (a bonus action with Exceptional Training). Without a command the
+# beast can move and Dodge, nothing more. A ranger who is down, incapacitated or away leaves it to act on its
+# own. A companion that dies is replaced after the ranger's next long rest (c.companion_lost).
+# Command: o.cmd ("attack" | "other") with o.cmd_round, the round it was given.
+
+## The ranger's beast companion on the map ({} if none).
+func beast_companion_of(c: Dictionary) -> Dictionary:
+	for o in companions_of(c, "beast_companion"):
+		if alive(o):
+			return o
+	return {}
+
+## Bring in the companion of Beast Master ranger `c` if it has none about (at the start of a fight, or called
+## outside one). Returns the companion, or {} (not a Beast Master, the last one died and no long rest since, or
+## no room).
+func ensure_beast_companion(c: Dictionary) -> Dictionary:
+	if not c.get("features", {}).has("rangers_companion") or not alive(c) or int(c.hp) <= 0 or c.get("companion_lost", false):
+		return {}
+	var have := beast_companion_of(c)
+	if not have.is_empty():
+		return have
+	var chs = c.get("choices", {})
+	var mid: String = str(chs.get("ranger_beast", "wolf")) if chs is Dictionary else "wolf"
+	var o: Dictionary = CombatantFactory.ranger_companion(new_id("s"), c, mid)
+	var spot: Vector2i = _free_spot_near(c.pos, int(o.sz), water_only(o))
+	if spot.x < 0:
+		return {}
+	o.pos = spot
+	o.name = "%s's %s" % [str(c.name).get_slice(" ", 0), str(o.name)]
+	var taken := {}
+	for x in all_combatants():
+		taken[str(x.name)] = true
+	if taken.has(o.name):
+		var n := 2
+		while taken.has("%s %d" % [o.name, n]):
+			n += 1
+		o.name = "%s %d" % [o.name, n]
+	s.combatants[o.id] = o
+	log_line("%s pads up beside %s." % [nm(o), nm(c)])
+	return o
+
+## What beast companion `o` may do right now: "any" (outside a fight, or its ranger can't give orders),
+## "attack" or "other" (the command it was given this round), or "" (no command: move and Dodge only).
+func beast_commanded(o: Dictionary) -> String:
+	if not s.in_combat:
+		return "any"
+	var r: Dictionary = C(str(o.get("summoner", "")))
+	if r.is_empty() or not alive(r) or int(r.hp) <= 0 or is_incapacitated(r):
+		return "any"
+	if int(o.get("cmd_round", -1)) != int(s.round):
+		return ""
+	return str(o.get("cmd", ""))
+
+## Switch off what an uncommanded companion can't do (see beast_commanded).
+func _gate_beast_companion(c: Dictionary, out: Array) -> void:
+	if not c.get("beast_companion", false):
+		return
+	var cmd := beast_commanded(c)
+	if cmd == "any":
+		return
+	var boss: String = str(C(str(c.get("summoner", ""))).get("name", "your ranger"))
+	for a in out:
+		if not a.enabled:
+			continue
+		var attackish: bool = str(a.get("cat", "")) == "attack" or a.id in ["grapple", "shove_prone", "shove_push"]
+		if attackish and cmd != "attack":
+			a.enabled = false
+			a.reason = "Waits for %s to command an attack" % boss
+		elif a.id in ["dash", "disengage", "help", "help_check", "hide"] and cmd == "":
+			a.enabled = false
+			a.reason = "Waits for %s's command (it can still move and Dodge)" % boss
+
+## The ranger's commands (and, outside a fight, calling a companion that isn't on the map).
+func _beast_master_actions(c: Dictionary) -> Array:
+	var out: Array = []
+	if not c.features.has("rangers_companion"):
+		return out
+	var o := beast_companion_of(c)
+	if o.is_empty():
+		if not s.in_combat and not c.get("companion_lost", false):
+			var chs = c.get("choices", {})
+			var mid: String = str(chs.get("ranger_beast", "wolf")) if chs is Dictionary else "wolf"
+			out.append(_act("beast_call", "Call Companion (%s)" % str(Data.monster(mid).get("name", mid)), "feature", "free", "self", 0,
+				"Your animal companion comes to your side.", {"cat": "feature"}))
+		return out
+	if not s.in_combat:
+		return out
+	var cmd: String = str(o.get("cmd", "")) if int(o.get("cmd_round", -1)) == int(s.round) else ""
+	var cant: String = "%s can't act" % o.name if int(o.hp) <= 0 or is_incapacitated(o) else ""
+	var fury: String = " twice" if int(o.get("vals", {}).get("attacks", 1)) >= 2 else ""
+	var a1 := _act("beast_cmd_attack", "Command %s: Attack" % o.name, "feature", "attack" if c.features.has("extra_attack") else "action", "self", 0,
+		"On its turn (right after yours) %s may attack%s.%s" % [o.name, fury, " This takes one of your attacks." if c.features.has("extra_attack") else " This takes your action."],
+		{"cat": "feature", "companion": o.id})
+	if cmd == "attack" or cant != "":
+		a1.enabled = false
+		a1.reason = cant if cant != "" else "Already commanded"
+	out.append(a1)
+	var trained: bool = c.features.has("exceptional_training")
+	var a2 := _act("beast_cmd_other", "Command %s: Dash, Disengage or Help" % o.name, "feature", "bonus" if trained else "action", "self", 0,
+		"On its turn %s may Dash, Disengage or Help (it can always move and Dodge)." % o.name, {"cat": "feature", "companion": o.id})
+	if cmd != "" or cant != "":
+		a2.enabled = false
+		a2.reason = cant if cant != "" else "Already commanded"
+	out.append(a2)
+	return out
+
+func _beast_command(c: Dictionary, a: Dictionary) -> void:
+	if a.id == "beast_call":
+		ensure_beast_companion(c)
+		return
+	var o: Dictionary = C(str(a.get("companion", "")))
+	if o.is_empty() or not alive(o):
+		return
+	o.cmd = "attack" if a.id == "beast_cmd_attack" else "other"
+	o.cmd_round = int(s.round)
+	log_line("%s commands %s to %s." % [nm(c), nm(o), "attack" if o.cmd == "attack" else "move in (Dash, Disengage or Help)"])
+
+## Favored Foe (TCoE ranger 1st): `c` hits `t` with an attack roll. A creature already marked by `c` takes the
+## extra die the first time on each of the ranger's turns; an unmarked one can be marked (a use, and the ranger's
+## concentration) and takes the die at once. The game asks a player first; an automatic ranger marks only when
+## it isn't concentrating on anything. Returns the dice to add, or "".
+func favored_foe_hit(c: Dictionary, t: Dictionary, my_turn: bool, once: Dictionary) -> String:
+	if not c.get("features", {}).has("favored_foe") or not alive(t) or t.id == c.id:
+		return ""
+	var rl: int = int(c.get("class_levels", {}).get("ranger", 1))
+	var die: String = "1d4" if rl < 6 else ("1d6" if rl < 14 else "1d8")
+	var marked: bool = t.effects.any(func(e): return e.get("tag", "") == "favored_foe" and e.get("src", "") == c.id)
+	if not marked:
+		if res_left(c, "favored_foe") <= 0 or not hostile(c, t):
+			return ""
+		var already: bool = c.conc.get("spell", "") == "favored_foe"
+		var detail: String = "You hit %s. Mark it as your favored enemy for 1 minute (concentration%s)? The first hit on it each of your turns deals %s extra damage. %d use%s left." % [t.name,
+			", ending %s" % str(c.conc.get("name", "your spell")) if not c.conc.is_empty() else "", die, res_left(c, "favored_foe"), "" if res_left(c, "favored_foe") == 1 else "s"]
+		if already or not fix_use(c, "favored_foe", c.conc.is_empty(), detail):
+			return ""
+		spend_res(c, "favored_foe")
+		start_concentration(c, "favored_foe", "Favored Foe")
+		add_effect(t, {"name": "Favored Foe", "tag": "favored_foe", "src": c.id, "spell": "favored_foe", "conc": true, "rounds": 10, "tick_cid": c.id})
+		log_line("  %s marks %s as a favored foe." % [nm(c), nm(t)])
+	if not my_turn or once.get("favored_foe", false):
+		return ""
+	once.favored_foe = true
+	return die
+
+## Primeval Awareness (ranger 3rd): a ranger spell slot to sense which of seven creature types are about.
+const PRIMEVAL_TYPES := ["aberration", "celestial", "dragon", "elemental", "fey", "fiend", "undead"]
+func _primeval_awareness(c: Dictionary) -> void:
+	var lv: int = lowest_slot(c, 1)
+	if lv <= 0 or not spend_slot(c, lv):
+		log_line("[color=#888]%s has no spell slot to spend.[/color]" % c.name)
+		return
+	var found: Array = []
+	for o in all_combatants():
+		if o.id == c.id or o.get("dead", false) or not alive(o):
+			continue
+		var ty: String = str(o.get("type", "")).to_lower()
+		for k in PRIMEVAL_TYPES:
+			if ty.begins_with(k) and not k in found:
+				found.append(k)
+	found.sort()
+	if found.is_empty():
+		log_line("%s reaches out with primeval senses (level %d slot): no aberrations, celestials, dragons, elementals, fey, fiends or undead are near." % [nm(c), lv])
+	else:
+		log_line("%s reaches out with primeval senses (level %d slot): [b]%s[/b] %s near." % [nm(c), lv, ", ".join(found.map(func(k): return {"fey": "fey", "undead": "undead"}.get(k, k + "s"))), "is" if found.size() == 1 and found[0] in ["fey", "undead"] else "are"])
+
 # ---------------------------------------------------------------- familiars & dismissal
 
 ## Actions a summoner has for its creatures: dismiss one (an action), call a dismissed familiar back.

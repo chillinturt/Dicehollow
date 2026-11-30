@@ -535,7 +535,7 @@ func _endless() -> void:
 		check(open > MapStream.CHUNK * MapStream.CHUNK / 4, "%s chunk has open ground (%d cells)" % [terr, open])
 	# Through the session: an endless forest grows when the party nears an edge.
 	Session.start_offline("DM", 20, 12)
-	var m := MapGenerator.generate({"terrain": "forest", "seed": 21, "w": 30, "h": 20, "endless": true, "endless_max": 70, "include_monsters": false, "obstacles": 0.1, "interactables": 0.5})
+	var m := MapGenerator.generate({"terrain": "forest", "seed": 21, "w": 30, "h": 20, "endless": true, "endless_max": 120, "include_monsters": false, "obstacles": 0.1, "interactables": 0.5})
 	Session.add_character(CharacterStore.premades()[0], 1)
 	Session.request({"type": "dm_load_map", "map": m})
 	var st: Dictionary = Session.state
@@ -548,6 +548,10 @@ func _endless() -> void:
 	Session.request({"type": "move", "cid": hero.id, "to": _open_near(st, Vector2i(w0 - 3, h0 / 2)), "free": true})
 	check(int(st.w) > w0, "seeing the east edge adds ground to the east (%d → %d)" % [w0, int(st.w)])
 	check(int(st.stream.ox) == ox_start, "growing east moves nothing")
+	# Ground is made ahead: after the walk the party has MapStream.ahead() cells of room on every side
+	# (out of sight under fog), so the edge never comes into view mid-move.
+	var room := mini(mini(hero.pos.x, hero.pos.y), mini(int(st.w) - 1 - hero.pos.x, int(st.h) - 1 - hero.pos.y))
+	check(room >= MapStream.ahead(st), "new ground is made before the edge is in sight (%d cells of room, ahead %d)" % [room, MapStream.ahead(st)])
 	# West: everything moves right.
 	var marker := MapObjects.place(Session.engine, MapObjects.make("rock", _open_near(st, Vector2i(5, 5))))
 	var mpos: Vector2i = marker.pos
@@ -560,13 +564,17 @@ func _endless() -> void:
 	Session.state_changed.disconnect(cb)
 	var grew_w: int = int(st.w) - w1
 	var shift := events.filter(func(e): return e.get("t", "") == "map_shift")
-	check(not shift.is_empty() and shift[0].d.x == MapStream.CHUNK, "growing west sends a map_shift of one chunk")
-	check(marker.pos == mpos + Vector2i(MapStream.CHUNK, 0), "objects move with the map")
-	check(int(st.stream.ox) == ox0 - MapStream.CHUNK, "the world origin moves the other way")
+	# Ground may be made before the walk (toward where it ends) and after it: each sends its own map_shift.
+	var total := Vector2i.ZERO
+	for e in shift:
+		total += e.d
+	check(not shift.is_empty() and total.x > 0 and total.x % MapStream.CHUNK == 0 and total.y == 0, "growing west sends map_shifts of whole chunks (%s)" % str(total))
+	check(marker.pos == mpos + total, "objects move with the map")
+	check(int(st.stream.ox) == ox0 - total.x, "the world origin moves the other way")
 	check(hero.pos.x >= MapStream.CHUNK, "the party moves with the map (now at x %d)" % hero.pos.x)
 	var moves := events.filter(func(e): return e.get("t", "") == "move")
 	check(not moves.is_empty() and Vector2i(moves[0].path[moves[0].path.size() - 1]) == hero.pos, "move events are shifted too")
-	check(int(st.w) <= 70, "the size limit holds (%d ≤ 70)" % int(st.w))
+	check(int(st.w) <= 120, "the size limit holds (%d ≤ 120)" % int(st.w))
 	check(grew_w >= 0, "(width change %d)" % grew_w)
 	# Walkable: the party can reach all the new ground on foot (pockets dug to or filled in).
 	var reach := _reach(st, hero.pos)

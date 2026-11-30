@@ -162,12 +162,21 @@ var _inv_key := 0
 var shop_win: DialogPanel
 var shop_panel: ShopPanel
 var shop_cid := ""
+var over_win: DialogPanel      # Adventure mode: the game-over window
 var _shop_key := 0
 var stash_win: DialogPanel
 var stash_panel: StoragePanel
 var stash_cid := ""
 var stash_obj := ""
 var _stash_key := 0
+var talk_win: DialogPanel      # talking with an NPC (TalkPanel)
+var talk_panel: TalkPanel
+var talk_cid := ""
+var talk_nid := ""
+var quest_win: DialogPanel     # the quest log (QuestPanel)
+var quest_panel: QuestPanel
+var quests_btn: Button
+var place_npc_params := {}     # DM: an NPC from the library to put down next ("place_object" with "npc")
 var craft_win: DialogPanel
 var craft_panel: CraftingPanel
 var craft_cid := ""
@@ -186,7 +195,15 @@ var dm_xp_split := true
 var dm_away_sel := {}   # character ids ticked on the Party tab's away list: awards go to them too
 # Fog of war: what this screen may show ({} = everything; see Fog.view_for).
 var fog_view := {}
-var fog_preview := false   # DM: look through the party's eyes
+var fog_preview := false   # DM: look through the party's eyes (always, in a solo adventure's player view)
+var fog_preview_chk: CheckBox
+var saves_btn: Button
+var saves_win: DialogPanel
+var saves_panel: SaveSlotsPanel
+var admin_on := false      # solo adventure: Admin mode (DM tools as a debug panel); [ui] adv_admin
+var dm_search: LineEdit    # DM tools: find a setting by name
+var dm_results: ScrollContainer
+var dm_results_box: VBoxContainer
 var fog_mode_opt: OptionButton
 var fog_range_opt: OptionButton
 var light_opt: OptionButton
@@ -341,6 +358,12 @@ func _build_hud() -> void:
 	else:
 		notes_btn = UIKit.btn("📜 Handouts", func(): _open_notes(), "Handouts the DM has shown you, and the party journal")
 	tbr.add_child(UIKit.expand(notes_btn))
+	quests_btn = UIKit.btn("🧭 Quests", func(): _open_quests(), "The party's quests: who gave them, how they stand, where to go and the reward" + (". Write and run your own quests here." if Session.is_dm() else ""))
+	tbr.add_child(UIKit.expand(quests_btn))
+	# Adventure mode: save slots (the game also saves itself as it goes).
+	saves_btn = UIKit.btn("💾 Saves", func(): _open_saves(), "Save the adventure into a slot, or load an earlier save")
+	saves_btn.visible = _can_use_slots()
+	tbr.add_child(UIKit.expand(saves_btn))
 	tbr.add_child(_build_view_menu())
 	tb.add_child(tbr)
 	tb.add_child(_build_volume())
@@ -514,6 +537,23 @@ func _build_hud() -> void:
 		dhide.custom_minimum_size = Vector2(30, 0)
 		dh.add_child(dhide)
 		dmv.add_child(dh)
+		# Find a setting by name across every tab (_on_dm_search).
+		dm_search = UIKit.line("", "🔍 Find a setting or tool…")
+		dm_search.clear_button_enabled = true
+		dm_search.tooltip_text = "Type part of a setting's name (fog, rest, cover, XP, shop...) to list every DM tool that matches, on any tab. Click one to go to it."
+		dm_search.text_changed.connect(_on_dm_search)
+		dm_search.gui_input.connect(func(ev):
+			if ev is InputEventKey and ev.pressed and ev.keycode == KEY_ESCAPE:
+				dm_search.text = ""
+				_on_dm_search("")
+				dm_search.release_focus()
+				dm_search.accept_event())
+		dmv.add_child(dm_search)
+		dm_results_box = UIKit.vbox(2)
+		dm_results = UIKit.scroll(UIKit.margin(dm_results_box, 4))
+		UIKit.expand(dm_results, true, true)
+		dm_results.visible = false
+		dmv.add_child(dm_results)
 		dm_tabs = TabContainer.new()
 		UIKit.expand(dm_tabs, true, true)
 		# Narrower tabs and padding than the theme's, so all six titles fit across the column.
@@ -596,6 +636,16 @@ func _build_hud() -> void:
 	dice_tray.visible = bool(_ui_get("dice_tray", true))
 	dm_shown = bool(_ui_get("dm_panel", true))
 	side_shown = bool(_ui_get("side_panel", true))
+	if _solo_adventure():
+		# A solo adventure is played from the party's side: no DM tools (unless in Admin mode) and the
+		# party's fog of war.
+		admin_on = bool(_ui_get("adv_admin", false))
+		fog_preview = true
+		if fog_preview_chk != null:
+			fog_preview_chk.set_pressed_no_signal(true)
+		dm_shown = admin_on and dm_shown
+		if not admin_on and not Session.auto_monsters:
+			Session.request({"type": "dm_auto_monsters", "on": true})
 	_apply_panels()
 
 ## A narrow tab on the left or right edge of the screen that brings a hidden panel back.
@@ -610,7 +660,9 @@ func _edge_tab(text: String, tip_text: String, cb: Callable) -> Button:
 
 ## Where the map's open area starts and ends across the screen, past whichever side panels are showing.
 func _left_edge() -> float:
-	return (maxf(DM_W, dm_box.size.x) + 16.0) if dm_box != null and dm_shown else (EDGE_W + 8.0 if dm_box != null else 8.0)
+	if dm_box == null or _player_view():
+		return 8.0
+	return (maxf(DM_W, dm_box.size.x) + 16.0) if dm_shown else EDGE_W + 8.0
 
 func _right_edge() -> float:
 	var vp := ui.get_viewport_rect().size
@@ -625,6 +677,9 @@ func _build_view_menu() -> MenuButton:
 	var pm: PopupMenu = view_menu.get_popup()
 	if Session.is_dm():
 		pm.add_check_item("DM tools (left)   F1", 0)
+	if _solo_adventure():
+		pm.add_check_item("Admin mode: DM tools, for fixing or testing", 12)
+		pm.set_item_tooltip(pm.get_item_index(12), "Adventure mode is played from the party's side, with no DM. Admin mode brings back the DM tools (spawn monsters, edit the map, end a fight, heal...) as a debug panel.")
 	pm.add_check_item("Details panel (right)   F2", 1)
 	pm.add_check_item("Combat log", 2)
 	pm.add_check_item("Dice tray", 3)
@@ -641,7 +696,10 @@ func _build_view_menu() -> MenuButton:
 	if Session.is_dm():
 		pm.add_item("Clear every drawing", 11)
 	pm.about_to_popup.connect(func():
-		var marks := {0: dm_shown, 1: side_shown, 2: UIKit.section_open("hud.log"), 3: dice_tray != null and dice_tray.visible, 4: _tips_on()}
+		var marks := {0: dm_shown, 1: side_shown, 2: UIKit.section_open("hud.log"), 3: dice_tray != null and dice_tray.visible, 4: _tips_on(), 12: admin_on}
+		var di := pm.get_item_index(0)
+		if di >= 0:
+			pm.set_item_disabled(di, _player_view())
 		for id in marks:
 			var i := pm.get_item_index(id)
 			if i >= 0:
@@ -668,6 +726,7 @@ func _on_view_menu(id: int) -> void:
 		9: _toggle_draw()
 		10: Session.request({"type": "draw_clear"})
 		11: Session.request({"type": "draw_clear", "all": true})
+		12: _set_admin(not admin_on)
 
 ## Drawing on the map (P): drag to draw a line everyone sees; Shift+click a line to erase it (your own, or as the DM
 ## anyone's); [ and ] change the colour.
@@ -729,10 +788,12 @@ func _map_only(on: bool) -> void:
 	_apply_panels()
 
 func _apply_panels() -> void:
+	if _player_view():
+		dm_shown = false
 	if dm_box != null:
 		dm_box.visible = dm_shown
 	if dm_stub != null:
-		dm_stub.visible = dm_box != null and not dm_shown
+		dm_stub.visible = dm_box != null and not dm_shown and not _player_view()
 	right_panel.visible = side_shown
 	if side_stub != null:
 		side_stub.visible = not side_shown
@@ -1006,6 +1067,8 @@ func _build_dm() -> void:
 		var stat := "AC %d, %d HP" % [MapObjects.MAT_AC.get(str(kd.mat), 15), MapObjects.base_hp(k)]
 		if kd.get("storage", false):
 			stat = "the party stores things in it; unbreakable"
+		if kd.get("npc", false):
+			stat = "someone to talk to; give them words and quests" if k == "npc" else "notices: quests for anyone who reads it"
 		obj_items.append([k, "%s  (%s%s)" % [kd.name, stat, (", %d lb" % int(kd.lb)) if int(kd.lb) > 0 else ""]])
 	var oopt = UIKit.option(obj_items, place_obj, func(id): place_obj = id; _set_mode("place_object"))
 	oopt.fit_to_longest_item = false
@@ -1042,8 +1105,13 @@ func _build_dm() -> void:
 		place_obj = "trap"
 		_set_mode("place_object"), "Click the map to set this trap (hidden until someone spots it)"))
 	mpv.add_child(trow)
-	mpv.add_child(UIKit.btn("🔧 Change a door, trap or light…", func(): _set_mode("pick_object"),
-		"Click a door, secret door, trap or lamp on the map: open, close, lock or reveal it, change a trap's DCs and damage, or a light's reach, in the details panel"))
+	mpv.add_child(UIKit.btn("🔧 Change a door, trap, light or NPC…", func(): _set_mode("pick_object"),
+		"Click a door, secret door, trap, lamp or NPC on the map: open, close, lock or reveal it, change a trap's DCs and damage, a light's reach, or an NPC's name, words and quests, in the details panel"))
+	# NPCs saved to use again in any game.
+	mpv.add_child(UIKit.lbl("NPC library", 13, UIKit.MUTED))
+	npc_lib_box = UIKit.vbox(4)
+	mpv.add_child(npc_lib_box)
+	_fill_npc_lib()
 	# Place names (taverns, shops, the town...) on the map, renamable.
 	mpv = UIKit.section(mtab, "Place names", "dm.map.labels", false)
 	mpv.get_meta("header").add_child(UIKit.check("Show", map_view.show_labels, func(p):
@@ -1077,11 +1145,14 @@ For real darkness that the combat rules use, set Lighting to Darkness: then crea
 	fog_shared_chk.tooltip_text = "On: every player sees what any party member sees.\nOff: each player sees only what their own characters see."
 	mpv.add_child(fog_shared_chk)
 	var pvc = UIKit.check("Preview the players' view", fog_preview, func(p):
+		if _player_view():
+			return
 		fog_preview = p
 		_update_fog()
 		_sync_tokens([])
 		_refresh_ui())
 	pvc.tooltip_text = "Look through the party's eyes. Off, you see everything and the party's blind spots are shaded."
+	fog_preview_chk = pvc
 	mpv.add_child(pvc)
 	var fb = UIKit.hbox(4)
 	fb.add_child(UIKit.expand(UIKit.btn("Reveal brush", func():
@@ -1144,6 +1215,135 @@ For real darkness that the combat rules use, set Lighting to Darkness: then crea
 	_build_loot(lv)
 	_wrap_texts(dm_tabs)
 	_refresh_dm()
+
+## DM tools search: with text in the box, the tabs give way to a list of every tool and setting that matches
+## (its own words first, then its tooltip), each with where it lives ("Map › Fog of war"). Clicking one goes
+## there: its tab, its sections opened, scrolled into view and flashed.
+func _on_dm_search(t: String) -> void:
+	var q := t.strip_edges().to_lower()
+	dm_results.visible = q != ""
+	dm_tabs.visible = q == ""
+	if q == "":
+		return
+	UIKit.clear(dm_results_box)
+	var hits := dm_search_hits(q)
+	if hits.is_empty():
+		var nl := UIKit.lbl("Nothing matches \"%s\"." % t.strip_edges(), 13, UIKit.MUTED)
+		nl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		dm_results_box.add_child(nl)
+		return
+	for h in hits:
+		var node: Control = h.node
+		var b := UIKit.btn(str(h.text), func(): dm_goto(node), str(h.tip))
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		b.custom_minimum_size.x = 60
+		dm_results_box.add_child(b)
+		var pl := UIKit.lbl("    " + str(h.path), 11, UIKit.MUTED)
+		pl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		pl.custom_minimum_size.x = 60
+		dm_results_box.add_child(pl)
+
+const DM_SEARCH_MAX := 40
+
+## The DM tools matching every word of `q` (lower case): [{"node", "text", "path", "tip"}], best first.
+func dm_search_hits(q: String) -> Array:
+	var words := q.split(" ", false)
+	var strong: Array = []
+	var weak: Array = []
+	var seen := {}
+	for t in dm_tabs.get_tab_count():
+		_dm_search_walk(dm_tabs.get_tab_control(t), dm_tabs.get_tab_title(t), words, strong, weak, seen)
+	return (strong + weak).slice(0, DM_SEARCH_MAX)
+
+func _dm_search_walk(node: Node, path: String, words: PackedStringArray, strong: Array, weak: Array, seen: Dictionary) -> void:
+	for ch in node.get_children():
+		if not ch is Control:
+			continue
+		var body: bool = ch.has_meta("header")   # a section's body: folded sections are searched too
+		if not ch.visible and not body:
+			continue
+		var here := path
+		if body:
+			for hb in (ch.get_meta("header") as Node).get_children():
+				if hb.has_meta("section_title"):
+					here = "%s › %s" % [path, str(hb.get_meta("section_title"))]
+		var own := ""
+		var tip := str(ch.tooltip_text)
+		var target: Control = ch
+		if ch is Button and ch.has_meta("section_title"):
+			own = str(ch.get_meta("section_title"))
+			tip = ""
+		elif ch is OptionButton:
+			var items: PackedStringArray = []
+			for i in ch.item_count:
+				items.append(ch.get_item_text(i))
+			own = ch.text
+			tip += " " + " ".join(items)
+		elif ch is Button:
+			own = ch.text
+		elif ch is Label:
+			own = ch.text
+			# A label naming the control beside it: go to the whole row.
+			if ch.get_parent() is HBoxContainer:
+				target = ch.get_parent()
+		elif ch is LineEdit:
+			own = ch.placeholder_text
+		elif ch is SpinBox or ch is HSlider or ch is ColorPickerButton:
+			own = ""
+		if own != "" or (tip != "" and not body):
+			var o := own.to_lower()
+			var all_text := (own + " " + tip).to_lower()
+			var in_own := true
+			var in_all := true
+			for w in words:
+				if not w in o:
+					in_own = false
+				if not w in all_text:
+					in_all = false
+			if in_all:
+				var shown := own.strip_edges().replace("\n", " ")
+				if shown == "":
+					shown = tip.strip_edges().get_slice("\n", 0)
+				if shown.length() > 70:
+					shown = shown.substr(0, 67) + "…"
+				var key := "%s|%s" % [shown, here]
+				if not seen.has(key):
+					seen[key] = true
+					(strong if in_own else weak).append({"node": target, "text": shown, "path": here, "tip": tip.strip_edges()})
+		_dm_search_walk(ch, here, words, strong, weak, seen)
+
+## Go to a DM tool found by the search: clear the search, pick its tab, open the sections around it, scroll to
+## it and flash it.
+func dm_goto(node: Control) -> void:
+	if not is_instance_valid(node):
+		return
+	dm_search.text = ""
+	_on_dm_search("")
+	var n: Node = node
+	while n != null and n != dm_tabs:
+		if n.get_parent() == dm_tabs:
+			dm_tabs.current_tab = n.get_index()
+		if n is Control and n.has_meta("header") and not n.visible:
+			for hb in (n.get_meta("header") as Node).get_children():
+				if hb is Button and hb.has_meta("section_body"):
+					hb.emit_signal("pressed")
+		n = n.get_parent()
+	await get_tree().process_frame
+	if not is_instance_valid(node):
+		return
+	var p: Node = node.get_parent()
+	while p != null and p != dm_tabs:
+		if p is ScrollContainer:
+			p.ensure_control_visible(node)
+			break
+		p = p.get_parent()
+	var tw := create_tween()
+	for i in 2:
+		tw.tween_property(node, "modulate", Color(1.6, 1.35, 0.7), 0.18)
+		tw.tween_property(node, "modulate", Color.WHITE, 0.25)
+	if node is LineEdit or node is SpinBox or node is OptionButton:
+		node.grab_focus()
 
 ## The DM's list of place names on the map: edit to rename (Enter or leave the box), 🎲 for a new tavern
 ## name, ✕ to take the name off the map.
@@ -1484,6 +1684,7 @@ func _build_players(ptab: VBoxContainer) -> void:
 		var nm := str(Session.barred.names[key])
 		var row := UIKit.hbox(4)
 		var l := UIKit.lbl("⛔ %s is barred until the game closes" % nm, 13, UIKit.MUTED)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		UIKit.expand(l)
 		row.add_child(l)
 		row.add_child(UIKit.btn("Let back in", func(): Session.request({"type": "dm_unbar", "name": nm}), "Allow %s to join again" % nm))
@@ -1677,7 +1878,7 @@ func _export_dialog() -> void:
 
 ## Can this peer read that creature's sheet? Party members read each other's; the DM reads everyone's.
 func _can_view_sheet(c: Dictionary) -> bool:
-	return not c.is_empty() and c.kind == "pc" and Session.sheets.has(c.id) and (Session.is_dm() or c.team == "party" or _can_control(c))
+	return not c.is_empty() and c.kind == "pc" and Session.sheets.has(c.id) and (_dm() or c.team == "party" or _can_control(c))
 
 ## This machine's saved copy of the character (with its history), if there is one.
 func _local_copy(cid: String) -> Dictionary:
@@ -1812,10 +2013,10 @@ func _open_level_up(cid: String, force := false) -> LevelUpWizard:
 	if not _can_control(c) or not Session.sheets.has(cid):
 		return null
 	if not force:
-		if Session.pending_levels(cid) <= 0 and not Session.is_dm():
+		if Session.pending_levels(cid) <= 0 and not _dm():
 			_flash("No level to take yet: %s" % ("earn more XP." if Session.advancement() == "xp" else "the DM grants levels."))
 			return null
-		if Session.vstate.in_combat and not Session.is_dm():
+		if Session.vstate.in_combat and not _dm():
 			_flash("Level up after the fight. (Levels change outside combat.)")
 			return null
 	if is_instance_valid(level_win):
@@ -1861,7 +2062,7 @@ func _on_sheets_changed() -> void:
 	# Tell a player when one of their characters can level up.
 	for cid in Session.sheets:
 		var c: Dictionary = Session.vengine.C(cid)
-		if c.is_empty() or not _can_control(c) or (Session.is_dm() and int(c.owner) != 1):
+		if c.is_empty() or not _can_control(c) or (_dm() and int(c.owner) != 1):
 			continue
 		var allowed: int = Progression.allowed_level(Session.sheets[cid], Session.advancement())
 		if Session.pending_levels(cid) > 0 and int(_announced_levels.get(cid, 0)) < allowed:
@@ -2315,7 +2516,49 @@ func _lunge(tk, dir: Vector2) -> void:
 # ================================================================ UI refresh
 
 func _can_control(c: Dictionary) -> bool:
-	return not c.is_empty() and (Session.is_dm() or int(c.owner) == Session.my_peer())
+	if c.is_empty():
+		return false
+	if _player_view():
+		# A solo adventurer plays the party (their heroes and their companions), not the monsters.
+		return int(c.owner) == Session.my_peer() and str(c.get("team", "")) == "party"
+	return Session.is_dm() or int(c.owner) == Session.my_peer()
+
+## Solo Adventure mode (no DM, no network): the person at the keyboard is the host, so the game treats them as
+## the DM, but the screen shows the player's side: the DM tools are hidden, the fog is the party's view and
+## only the party can be controlled. Admin mode (☰ View) brings the DM tools back, as a debug panel.
+func _solo_adventure() -> bool:
+	return Session.is_dm() and Session.is_solo() and Adventure.on(Session.vstate)
+
+func _player_view() -> bool:
+	return not admin_on and _solo_adventure()
+
+## Whether this screen shows the DM's side of things (the DM, unless in a solo adventure's player view).
+func _dm() -> bool:
+	return Session.is_dm() and not _player_view()
+
+## Admin mode in a solo adventure: the DM tools and the DM's powers on screen, for fixing or testing things.
+## Off again, the fog goes back to the party's view.
+func _set_admin(on: bool) -> void:
+	admin_on = on
+	_ui_set("adv_admin", on)
+	if not on:
+		fog_preview = true
+		if mode != "":
+			_cancel_mode()
+		selected_ids = []
+		# With no DM at the table, the monsters have to play themselves.
+		if not Session.auto_monsters:
+			Session.request({"type": "dm_auto_monsters", "on": true})
+	if fog_preview_chk != null:
+		fog_preview_chk.set_pressed_no_signal(fog_preview)
+	dm_shown = on
+	_apply_panels()
+	_update_fog()
+	_sync_tokens([])
+	_inspect_key = "~"
+	_refresh_ui()
+	_flash("Admin mode on: the DM tools are back (F1 hides them). The fog still shows the party's view; untick \"Preview the players' view\" on the Map tab to see everything." if on
+		else "Admin mode off: you see what the party sees.")
 
 func _refresh_ui() -> void:
 	var eng: CombatEngine = Session.vengine
@@ -2333,7 +2576,7 @@ func _refresh_ui() -> void:
 					control_cid = c.id
 	if st.in_combat and not cur.is_empty() and cur.id != last_turn_id:
 		last_turn_id = cur.id
-		if _can_control(cur) and not Session.is_dm() or (Session.is_dm() and cur.kind == "pc" and int(cur.owner) == 1):
+		if _can_control(cur) and not _dm() or (_dm() and cur.kind == "pc" and int(cur.owner) == 1):
 			_show_banner("Your turn: " + cur.name)
 			Sfx.play("turn", 0.0)
 		_cancel_mode()
@@ -2391,7 +2634,12 @@ func _refresh_ui() -> void:
 		if _align_open():
 			bg_align.sync_from_state()
 	title_lbl.text = str(st.get("name", "Dicehollow"))
-	round_lbl.text = ("Round %d — %s's turn" % [st.round, cur.get("name", "")]) if st.in_combat else ("Exploration (no combat)" + ("  •  You are the DM" if Session.is_dm() else ""))
+	round_lbl.text = ("Round %d — %s's turn" % [st.round, cur.get("name", "")]) if st.in_combat else ("Exploration (no combat)" + ("  •  You are the DM" if _dm() else ""))
+	if Adventure.on(st):
+		round_lbl.text += _adventure_status(st)
+	_refresh_game_over(st)
+	if saves_btn != null:
+		saves_btn.visible = _can_use_slots()
 	_reset_hurt()
 	_refresh_initiative()
 	_refresh_card()
@@ -2849,7 +3097,7 @@ func _refresh_initiative() -> void:
 		var nl = UIKit.lbl(str(c.name).get_slice(" (", 0).substr(0, 11), 11)
 		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		v.add_child(nl)
-		var show_hp: bool = c.team == "party" or Session.is_dm()
+		var show_hp: bool = c.team == "party" or _dm()
 		var frac = float(maxi(c.hp, 0)) / maxf(1.0, c.max_hp)
 		v.add_child(UIKit.bar(c.hp if show_hp else frac * 100.0, c.max_hp if show_hp else 100.0, UIKit.GOOD if frac > 0.5 else (Color("#e8b84a") if frac > 0.25 else UIKit.BAD), 5))
 		if c.dead or c.death.dead:
@@ -2924,7 +3172,7 @@ func _refresh_card() -> void:
 		var sb = UIKit.btn("📜 Sheet", func(): _open_sheet(cid), "Character sheet, features, spells, level plan and history (C)")
 		pcol.add_child(sb)
 		var gr = UIKit.hbox(4)
-		var shop_open: bool = _can_control(c) and not Session.shop().is_empty()
+		var shop_open: bool = _can_control(c) and not Session.shop(cid).is_empty()
 		# A drawn backpack icon (the 🎒 emoji was an unreadable pink blob at this size); icon only while the
 		# Shop button needs the room.
 		var ib = UIKit.btn("" if shop_open else "Pack", func(): _open_inventory(cid), "Inventory: coins, gear, magic items, carrying weight (I)")
@@ -2934,12 +3182,18 @@ func _refresh_card() -> void:
 		else:
 			UIKit.expand(ib)
 		gr.add_child(ib)
-		if _can_control(c) and not Session.shop().is_empty():
-			var shb = UIKit.btn("🛒 Shop", func(): _open_shop(cid), "%s is open: buy and sell." % str(Session.shop().get("name", "The shop")))
+		if _can_control(c) and not Session.shop(cid).is_empty():
+			var shb = UIKit.btn("🛒 Shop", func(): _open_shop(cid), "%s is open: buy and sell." % str(Session.shop(cid).get("name", "The shop")))
 			shb.add_theme_color_override("font_color", UIKit.GOLD)
 			UIKit.expand(shb)
 			gr.add_child(shb)
 		pcol.add_child(gr)
+		# Adventure mode: the party rests without a DM.
+		if Adventure.on(Session.state) and _can_control(c) and c.kind == "pc" and not Session.state.in_combat:
+			var inn: bool = str(Session.state.stream.get("rest", "safe")) == "inn"
+			var rb = UIKit.btn("🏕 Rest", func(): _adventure_rest_menu(cid),
+				"Rest the party here: a short rest (1 hour) or a long rest (8 hours). Not with enemies nearby%s." % ("; long rests only at an inn" if inn else ""))
+			pcol.add_child(rb)
 		# A storage chest within reach: store things in it or take them back.
 		if _can_control(c) and c.kind == "pc":
 			var near: Array = MapObjects.storage_near(Session.vengine, c)
@@ -2948,6 +3202,18 @@ func _refresh_card() -> void:
 				var stb = UIKit.btn("📦 Storage", func(): _open_stash(cid, oid), "Store things in the %s beside you, or take them back." % MapObjects.name_of(near[0]).to_lower())
 				stb.add_theme_color_override("font_color", UIKit.GOLD)
 				pcol.add_child(stb)
+		# Someone to talk to within reach (Quests): what they have to say, the work they offer.
+		if _can_control(c) and str(c.get("team", "")) == "party":
+			var folk: Array = Quests.near(Session.vengine, c)
+			if not folk.is_empty():
+				var who: Dictionary = folk[0]
+				var nid := str(who.get("nid", ""))
+				var mark := Quests.npc_mark(Session.vstate, who)
+				var tb2 = UIKit.btn("💬 %s%s" % ["Read the board" if str(who.k) == "board" else "Talk to " + str(who.get("name", "")).split(" ")[0], "  " + mark if mark != "" else ""],
+					func(): _open_talk(cid, nid), "Talk with %s%s." % [Quests.npc_heading(who), (" (%d others nearby: click one on the map)" % (folk.size() - 1)) if folk.size() > 1 else ""])
+				if mark != "":
+					tb2.add_theme_color_override("font_color", UIKit.GOLD)
+				pcol.add_child(tb2)
 		# A bullseye lantern (or any light that shines one way): turn to point the beam. Free, any time on your turn.
 		if _can_control(c) and Lighting.has_beam(c):
 			var alb = UIKit.btn("🔦 Aim light", func(): _start_aim_light(), "Turn to point your beam: click where it should shine. Free, no action, as often as you like on your turn (L).")
@@ -2968,7 +3234,7 @@ func _refresh_card() -> void:
 			var lb = UIKit.btn("⬆ Level up", func(): _open_level_up(cid), "A new level is ready. Opens the guided level-up.")
 			lb.add_theme_color_override("font_color", UIKit.GOLD)
 			lb.add_theme_stylebox_override("normal", UIKit.sb(Color("#3a2c12"), UIKit.GOLD, 2))
-			lb.disabled = Session.vstate.in_combat and not Session.is_dm()
+			lb.disabled = Session.vstate.in_combat and not _dm()
 			if lb.disabled:
 				lb.tooltip_text = "Level up after the fight."
 			pcol.add_child(lb)
@@ -3165,7 +3431,7 @@ func _set_end_glow(on: bool) -> void:
 ## A creature on the map, or (for the DM) one hidden from the players.
 func _find(cid: String) -> Dictionary:
 	var c: Dictionary = Session.vengine.C(cid)
-	if c.is_empty() and Session.is_dm():
+	if c.is_empty() and _dm():
 		c = Session.vstate.get("reserve", {}).get(cid, {})
 	return c
 
@@ -3187,14 +3453,14 @@ func _sel_req(req: Dictionary) -> Dictionary:
 func _refresh_inspect() -> void:
 	# Don't rebuild under the DM's fingers while they are typing a number or a name.
 	var fo = get_viewport().gui_get_focus_owner()
-	if fo != null and inspect_box.is_ancestor_of(fo) and (fo is LineEdit or fo is SpinBox) and _inspect_key == _selection_key():
+	if fo != null and inspect_box.is_ancestor_of(fo) and (fo is LineEdit or fo is SpinBox or fo is TextEdit) and _inspect_key == _selection_key():
 		return
 	_inspect_key = _selection_key()
 	UIKit.clear(inspect_box)
 	# Long names, summaries and check boxes wrap inside the column instead of widening it.
 	_wrap_texts.call_deferred(inspect_box)
 	var eng: CombatEngine = Session.vengine
-	var dm = Session.is_dm()
+	var dm = _dm()
 	var sel := _selection()
 	var c = _find(selected_cid)
 	if c.is_empty() and dm and sel_obj.x >= 0 and _build_object_editor():
@@ -3391,12 +3657,15 @@ func _refresh_inspect() -> void:
 ## The DM sets it on any creature; a player on their own.
 ## The DM's controls for the door or trap picked with "Change a door or trap" (sel_obj). False when there's none.
 func _build_object_editor() -> bool:
-	var objs: Array = MapObjects.at(Session.vstate, sel_obj).filter(func(ob): return MapObjects.is_door(ob) or MapObjects.is_trap(ob) or MapObjects.is_lamp(ob))
+	var objs: Array = MapObjects.at(Session.vstate, sel_obj).filter(func(ob): return MapObjects.is_door(ob) or MapObjects.is_trap(ob) or MapObjects.is_lamp(ob) or Quests.is_npc(ob))
 	if objs.is_empty():
 		sel_obj = Vector2i(-1, -1)
 		return false
 	var o: Dictionary = objs[0]
 	var at := sel_obj
+	if Quests.is_npc(o):
+		_build_npc_editor(o, at)
+		return true
 	inspect_box.add_child(UIKit.lbl(MapObjects.name_of(o), 18, UIKit.GOLD))
 	var info := UIKit.rich(MapObjects.tip(o, true), true)
 	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -3495,6 +3764,108 @@ func _build_object_editor() -> bool:
 	var hint := UIKit.lbl("Esc to put it down.", 12, UIKit.MUTED)
 	inspect_box.add_child(hint)
 	return true
+
+## The DM's controls for an NPC (or a bounty board): who they are, how they look, what they say, whether the
+## players can see them yet, their quests, and the NPC library.
+func _build_npc_editor(o: Dictionary, at: Vector2i) -> void:
+	var board := str(o.get("k", "")) == "board"
+	var nid := str(o.get("nid", ""))
+	inspect_box.add_child(UIKit.lbl(Quests.npc_heading(o), 18, UIKit.GOLD))
+	var name_e := UIKit.line(str(o.get("name", "")), "Name")
+	inspect_box.add_child(name_e)
+	var title_e := UIKit.line(str(o.get("title", "")), "Title (Mayor, Innkeeper, Hermit...)")
+	if not board:
+		inspect_box.add_child(title_e)
+	var icon_o := UIKit.option(Quests.ICONS, str(o.get("icon", "hood")))
+	icon_o.fit_to_longest_item = false
+	var col_o := UIKit.option(Quests.COLORS, str(o.get("color", "#5f6b73")))
+	col_o.fit_to_longest_item = false
+	if not board:
+		var pr := UIKit.hbox(4)
+		pr.add_child(UIKit.expand(icon_o))
+		pr.add_child(col_o)
+		inspect_box.add_child(pr)
+	inspect_box.add_child(UIKit.lbl("What they say first" if not board else "What the board says", 12, UIKit.MUTED))
+	var greet_e := TextEdit.new()
+	greet_e.text = str(o.get("greet", ""))
+	greet_e.custom_minimum_size = Vector2(0, 70)
+	greet_e.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	inspect_box.add_child(greet_e)
+	inspect_box.add_child(UIKit.lbl("Their story (players read it under \"About them\")", 12, UIKit.MUTED))
+	var story_e := TextEdit.new()
+	story_e.text = str(o.get("story", ""))
+	story_e.custom_minimum_size = Vector2(0, 110)
+	story_e.wrap_mode = TextEdit.LINE_WRAPPING_BOUNDARY
+	inspect_box.add_child(story_e)
+	var fields := func() -> Dictionary:
+		return {"name": name_e.text, "title": title_e.text, "icon": QuestPanel._opt_id(icon_o), "color": QuestPanel._opt_id(col_o), "greet": greet_e.text, "story": story_e.text}
+	var save := UIKit.btn("💾 Save changes", func():
+		Session.request({"type": "dm_npc", "at": at, "params": fields.call()})
+		_inspect_key = "~"
+		_refresh_ui(), "Players see the new name, look and words at once")
+	save.add_theme_color_override("font_color", UIKit.GOLD)
+	inspect_box.add_child(save)
+	inspect_box.add_child(UIKit.check("Hidden from the players", bool(o.get("hidden", false)), func(p):
+		Session.request({"type": "dm_npc", "at": at, "params": {"hidden": p}})))
+	var row := UIKit.hbox(4)
+	row.add_child(UIKit.expand(UIKit.btn("💬 Talk", func(): _open_talk("", nid), "See the conversation as the players will (you can't take on quests yourself)")))
+	row.add_child(UIKit.expand(UIKit.btn("📚 To library", func():
+		CharacterStore.save_npc(fields.call())
+		_fill_npc_lib()
+		_flash("%s is in your NPC library: put them down in any game from the Map tab (Objects)." % name_e.text), "Save this NPC to use again in other games")))
+	inspect_box.add_child(row)
+	# Their quests.
+	var mine: Array = Quests.list(Session.vstate).filter(func(q): return str(q.get("giver", "")) == nid)
+	inspect_box.add_child(UIKit.lbl("Quests they give", 14, UIKit.GOLD))
+	for q in mine:
+		var qid := str(q.id)
+		var qb := UIKit.btn("%s  (%s)" % [str(q.title), Quests.STATUS_NAMES.get(Quests.status_of(q), "")], func(): _open_quests(qid), "Open it in 🧭 Quests")
+		qb.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		qb.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		inspect_box.add_child(qb)
+	if mine.is_empty():
+		inspect_box.add_child(UIKit.lbl("None yet." + (" Adventure townsfolk make up their own work when the party talks to them." if str(o.get("role", "")) != "" else ""), 12, UIKit.MUTED))
+	inspect_box.add_child(UIKit.btn("＋ Write a quest for them", func():
+		_open_quests("+")
+		quest_panel.new_giver = nid
+		quest_panel._key = 0
+		quest_panel.refresh(), "Opens 🧭 Quests with a new quest from this NPC"))
+	inspect_box.add_child(UIKit.btn("Remove from the map", func():
+		Session.request({"type": "dm_object", "at": at})
+		sel_obj = Vector2i(-1, -1), "Take them off the map (their quests stay in the log)"))
+	inspect_box.add_child(UIKit.lbl("Esc to put it down.", 12, UIKit.MUTED))
+
+## The Map tab's NPC library: saved NPCs to put down again.
+var npc_lib_box: VBoxContainer
+
+func _fill_npc_lib() -> void:
+	if npc_lib_box == null or not is_instance_valid(npc_lib_box):
+		return
+	UIKit.clear(npc_lib_box)
+	var lib: Array = CharacterStore.npc_library()
+	if lib.is_empty():
+		var el := UIKit.lbl("Your NPC library is empty: pick an NPC (🔧 below) and press 📚 To library.", 12, UIKit.MUTED)
+		el.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		npc_lib_box.add_child(el)
+		return
+	var items: Array = []
+	for e in lib:
+		items.append([str(e.name), ("%s, %s" % [e.name, e.title]) if str(e.title) != "" else str(e.name)])
+	var opt := UIKit.option(items, null)
+	opt.fit_to_longest_item = false
+	var row := UIKit.hbox(4)
+	row.add_child(UIKit.expand(opt))
+	row.add_child(UIKit.btn("Place", func():
+		var nm := QuestPanel._opt_id(opt)
+		for e in CharacterStore.npc_library():
+			if str(e.name) == nm:
+				place_npc_params = e
+		place_obj = "npc"
+		_set_mode("place_object"), "Click the map to put this NPC down"))
+	row.add_child(UIKit.btn("✕", func():
+		CharacterStore.delete_npc(QuestPanel._opt_id(opt))
+		_fill_npc_lib(), "Delete from the library"))
+	npc_lib_box.add_child(row)
 
 ## Chat's "to" picker: everyone, then each other player.
 func _fill_chat_to() -> void:
@@ -3851,7 +4222,7 @@ func _do_roll() -> void:
 		req.ability = parts[1]
 	req.adv = roll_adv
 	req.mod = roll_mod
-	if Session.is_dm():
+	if _dm():
 		req.hidden = roll_hidden
 		req.group = roll_group
 		req.dc = roll_dc
@@ -3881,7 +4252,7 @@ func _refresh_highlights() -> void:
 	map_view.target_cells = []
 	map_view.object_cells = []
 	map_view.range_ft = 0
-	map_view.show_spawns = Session.is_dm() and not Session.vstate.in_combat
+	map_view.show_spawns = _dm() and not Session.vstate.in_combat
 	for id in tokens:
 		var tk = tokens[id]
 		tk.is_current = Session.vstate.in_combat and eng.current().get("id", "") == id
@@ -3978,7 +4349,7 @@ func _preview_at(cell: Vector2i) -> void:
 				if not MapObjects.at(Session.vstate, cell).is_empty() and Fog.cell_visible(fog_view, eng, cell):
 					_show_tip("[color=#ff9c8f]%s can't be used on that[/color]" % _bb(a.name), UIKit.BAD)
 			elif map_view.object_cells.has(cell):
-				var txt := "[b]%s[/b] → %s" % [_bb(a.name), MapObjects.tip(ob, Session.is_dm())]
+				var txt := "[b]%s[/b] → %s" % [_bb(a.name), MapObjects.tip(ob, _dm())]
 				if a.has("atk"):
 					var p := eng.hit_chance(int(a.atk.to_hit), MapObjects.ac_of(ob), 0)
 					txt += "\n%s%s" % [_odds("Hit chance", p), _odds_word(p)]
@@ -4001,11 +4372,11 @@ func _preview_at(cell: Vector2i) -> void:
 		var reach: Dictionary = map_view.reach_cells
 		var obj_here: Array = MapObjects.at(Session.vstate, cell) if Fog.cell_visible(fog_view, eng, cell) else []
 		# Traps and secret doors nobody has found stay secret (the DM sees them unless previewing the party's view).
-		obj_here = obj_here.filter(func(ob): return not MapObjects.hidden(ob) or (Session.is_dm() and not fog_preview))
+		obj_here = obj_here.filter(func(ob): return not MapObjects.hidden(ob) or (_dm() and not fog_preview))
 		if not o2.is_empty():
 			_show_tip(_creature_tip(o2))
 		elif not obj_here.is_empty() and not (Session.vstate.in_combat and reach.has(cell)):
-			_show_tip(MapObjects.tip(obj_here[0], Session.is_dm()) + ("\n[color=#a59cb5]Actions tab: Attack Object, Pick Up, Open…[/color]" if _tips_on() else ""))
+			_show_tip(MapObjects.tip(obj_here[0], _dm()) + ("\n[color=#a59cb5]Actions tab: Attack Object, Pick Up, Open…[/color]" if _tips_on() else ""))
 		elif Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and reach.has(cell) and not reach[cell].get("occupied", false):
 			var path: Array = eng.path_to(c, cell, reach)
 			map_view.path_cells = [c.pos] + path
@@ -4105,7 +4476,7 @@ func _creature_tip(o: Dictionary) -> String:
 	var hp_col := "#5cc892" if frac > 0.5 else ("#e8b84a" if frac > 0.25 else "#ff7a6a")
 	if o.get("dead", false) or o.get("death", {}).get("dead", false):
 		txt += "\n[color=#ff7a6a]Dead[/color]"
-	elif Session.is_dm() or o.team == "party":
+	elif _dm() or o.team == "party":
 		txt += "\n[color=%s]HP %d / %d[/color]%s" % [hp_col, maxi(int(o.hp), 0), int(o.max_hp), ("  +%d temp" % int(o.temp_hp)) if int(o.get("temp_hp", 0)) > 0 else ""]
 		if o.kind == "pc" and int(o.hp) <= 0:
 			txt += "  [color=#ff9c8f]dying ✓%d ✗%d[/color]" % [int(o.death.s), int(o.death.f)]
@@ -4319,7 +4690,7 @@ func _can_aim_light(c: Dictionary) -> bool:
 	var eng: CombatEngine = Session.vengine
 	if not _can_control(c) or not Lighting.has_beam(c) or c.hp <= 0 or eng.is_incapacitated(c):
 		return false
-	return not Session.vstate.in_combat or eng.is_turn_of(c) or Session.is_dm()
+	return not Session.vstate.in_combat or eng.is_turn_of(c) or _dm()
 
 ## Aiming mode for a bullseye lantern: the hovered cell previews the lit cone, a click turns the bearer.
 func _start_aim_light() -> void:
@@ -4377,7 +4748,7 @@ func _set_mode(m: String) -> void:
 			var what_obj: String = MapObjects.TRAPS[place_trap].name.to_lower() + " trap" if place_obj == "trap" else MapObjects.KINDS[place_obj].name.to_lower()
 			mode_lbl.text = "Click to place: %s%s (click an object to remove it)" % [what_obj, (" (locked, DC %d)" % place_dc) if place_obj_locked and (place_obj == "chest" or MapObjects.KINDS[place_obj].get("door", false)) else ""]
 		"pick_object":
-			mode_lbl.text = "Click a door, secret door, trap or lamp to change it in the details panel"
+			mode_lbl.text = "Click a door, secret door, trap, lamp or NPC to change it in the details panel"
 		"ruler":
 			mode_lbl.text = "Ruler: drag on the map to measure (R or Esc to stop)"
 		"draw":
@@ -4514,16 +4885,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_ESCAPE:
 				if mode != "":
 					_user_cancel()
-				elif Session.is_dm() and sel_obj.x >= 0:
+				elif _dm() and sel_obj.x >= 0:
 					sel_obj = Vector2i(-1, -1)
 					_inspect_key = "~"
 					_refresh_ui()
-				elif Session.is_dm() and selected_cid != "":
+				elif _dm() and selected_cid != "":
 					selected_cid = ""
 					selected_ids = []
 					_refresh_ui()
 			KEY_F1:
-				if dm_box != null:
+				if _player_view():
+					_flash("Adventure mode has no DM tools: you play the party. For fixing or testing, turn on Admin mode in ☰ View.")
+				elif dm_box != null:
 					_set_panel("dm", not dm_shown)
 			KEY_F2:
 				_set_panel("side", not side_shown)
@@ -4558,11 +4931,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				else:
 					_start_aim_light()
 			KEY_DELETE:
-				if Session.is_dm() and mode == "":
+				if _dm() and mode == "":
 					_remove_selected()
 			KEY_Z:
 				# Ctrl+Z: the DM takes back the last step (see Session "undo").
-				if Session.is_dm() and (event.ctrl_pressed or event.meta_pressed) and mode == "":
+				if _dm() and (event.ctrl_pressed or event.meta_pressed) and mode == "":
 					Session.request({"type": "undo"})
 			KEY_I:
 				# Inventory of your character (or the selected party member).
@@ -4581,7 +4954,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					else:
 						_open_sheet(want)
 			KEY_H:
-				if Session.is_dm() and mode == "" and not _selection().is_empty() and not _selection().any(func(id): return _find(id).kind == "pc"):
+				if _dm() and mode == "" and not _selection().is_empty() and not _selection().any(func(id): return _find(id).kind == "pc"):
 					Session.request(_sel_req({"type": "dm_hidden"}))
 
 ## True while a text field has the keyboard (so WASD and hotkeys don't fire).
@@ -4648,12 +5021,25 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			return
 		"place_object":
 			if eng.in_bounds(cell):
-				Session.request({"type": "dm_object", "k": place_obj, "at": cell, "locked": place_obj_locked, "dc": place_dc, "spot": place_spot, "trap": place_trap})
+				var preq := {"type": "dm_object", "k": place_obj, "at": cell, "locked": place_obj_locked, "dc": place_dc, "spot": place_spot, "trap": place_trap}
+				var had_npc := not Quests.npc_at(Session.vstate, cell).is_empty()
+				if place_obj == "npc" and not place_npc_params.is_empty():
+					preq.params = place_npc_params
+				Session.request(preq)
+				# A new NPC: straight to its editor (name it, give it words and a quest).
+				if place_obj in ["npc", "board"] and not had_npc and not Quests.npc_at(Session.vstate, cell).is_empty():
+					place_npc_params = {}
+					sel_obj = cell
+					selected_cid = ""
+					selected_ids = []
+					_set_mode("pick_object")
+					_inspect_key = "~"
+					_refresh_ui()
 			return
 		"pick_object":
-			var picked: Array = MapObjects.at(Session.vstate, cell).filter(func(ob): return MapObjects.is_door(ob) or MapObjects.is_trap(ob) or MapObjects.is_lamp(ob))
+			var picked: Array = MapObjects.at(Session.vstate, cell).filter(func(ob): return MapObjects.is_door(ob) or MapObjects.is_trap(ob) or MapObjects.is_lamp(ob) or Quests.is_npc(ob))
 			if picked.is_empty():
-				_flash("No door, trap or lamp there.")
+				_flash("No door, trap, lamp or NPC there.")
 				return
 			sel_obj = cell
 			selected_cid = ""
@@ -4686,11 +5072,11 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 				_cancel_mode()
 			return
 	var o = _creature_at_pointer(cell)
-	if o.is_empty() and Session.is_dm():
+	if o.is_empty() and _dm():
 		o = _hidden_at(cell)
 	var c = eng.C(control_cid)
 	if not o.is_empty():
-		if ctrl and Session.is_dm():
+		if ctrl and _dm():
 			# Ctrl+click: add to or take out of the selection.
 			if o.id == selected_cid:
 				selected_cid = selected_ids.pop_front() if not selected_ids.is_empty() else ""
@@ -4709,13 +5095,22 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			control_cid = o.id
 		_refresh_ui()
 		return
+	# An NPC (Quests): click to talk with them (one of your characters has to be near enough; the DM listens in).
+	var npc := Quests.npc_at(Session.vstate, cell)
+	if not npc.is_empty() and (_dm() or not Quests.secret_npc(npc)) and not (_dm() and _is_hidden(selected_cid)):
+		var talker: Dictionary = c if not c.is_empty() and _can_control(c) else {}
+		if talker.is_empty() and not _dm():
+			_flash("Select one of your characters, walk up to %s and click again to talk." % Quests.npc_name(npc))
+			return
+		_open_talk(str(talker.get("id", "")), str(npc.get("nid", "")))
+		return
 	# The DM moves a hidden monster by selecting it and clicking an empty cell.
-	if Session.is_dm() and _is_hidden(selected_cid) and eng.in_bounds(cell):
+	if _dm() and _is_hidden(selected_cid) and eng.in_bounds(cell):
 		Session.request({"type": "dm_move_hidden", "cid": selected_cid, "to": cell})
 		return
 	if c.is_empty() or not _can_control(c) or not eng.in_bounds(cell):
 		return
-	if Session.vstate.in_combat and not eng.is_turn_of(c) and not (Session.is_dm() and (free_move or shift)):
+	if Session.vstate.in_combat and not eng.is_turn_of(c) and not (_dm() and (free_move or shift)):
 		Sfx.play("error", 0.0)
 		_flash("It's not %s's turn." % c.name)
 		return
@@ -4815,7 +5210,7 @@ func _give_targets(cid: String) -> Array:
 
 func _gear_key(cid: String) -> int:
 	var c: Dictionary = Session.vengine.C(cid)
-	return hash([c.get("inventory", []), c.get("coins", {}), c.get("scores", {}), Session.state.get("encumbrance", ""), Session.shop(), _give_targets(cid), _stash_targets(cid)])
+	return hash([c.get("inventory", []), c.get("coins", {}), c.get("scores", {}), Session.state.get("encumbrance", ""), Session.shop(cid), _give_targets(cid), _stash_targets(cid)])
 
 ## A character's inventory window (read-only for party members who don't control it).
 func _open_inventory(cid: String) -> DialogPanel:
@@ -4940,13 +5335,13 @@ func _open_crafting(cid: String) -> DialogPanel:
 ## The DM's open shop, for one of your characters.
 func _open_shop(cid: String) -> DialogPanel:
 	var c: Dictionary = Session.vengine.C(cid)
-	if not _can_control(c) or Session.shop().is_empty():
+	if not _can_control(c) or Session.shop(cid).is_empty():
 		return null
 	if is_instance_valid(shop_win):
 		shop_win.close()
 	shop_cid = cid
-	shop_win = DialogPanel.new("🛒 %s — %s" % [str(Session.shop().get("name", "Shop")), c.name], Vector2(720, 660))
-	shop_panel = ShopPanel.new(func(): return Session.vengine.C(shop_cid), func(): return Session.shop())
+	shop_win = DialogPanel.new("🛒 %s — %s" % [str(Session.shop(cid).get("name", "Shop")), c.name], Vector2(720, 660))
+	shop_panel = ShopPanel.new(func(): return Session.vengine.C(shop_cid), func(): return Session.shop(shop_cid))
 	shop_panel.op_requested.connect(func(op: Dictionary):
 		var r: Dictionary = op.duplicate()
 		r.type = "inv"
@@ -4959,6 +5354,166 @@ func _open_shop(cid: String) -> DialogPanel:
 	ui.add_child(shop_win)
 	return shop_win
 
+# ================================================================ Adventure mode
+
+## The top bar on an Adventure map: the danger level where your character stands, and whether it is outside
+## the fight under way.
+func _adventure_status(st: Dictionary) -> String:
+	var c: Dictionary = Session.vengine.C(control_cid)
+	if c.is_empty() or not c.get("pos", null) is Vector2i:
+		for o in Session.vengine.all_combatants():
+			if o.kind == "pc" and o.team == "party":
+				c = o
+				break
+	if c.is_empty():
+		return ""
+	var out := "  •  ⚠ Danger %d (%d ft out)" % [Adventure.danger_at(st, c.pos), Adventure.feet_from_home(st, c.pos)]
+	var site: Dictionary = Adventure.site_at(st, c.pos)
+	if not site.is_empty():
+		out += "  •  %s" % str(site.name)
+	if st.in_combat and st.get("fight_only", false) and c.team == "party" and not c.id in st.order:
+		out += "  •  %s is outside the fight" % str(c.name)
+	return out
+
+func _adventure_rest_menu(cid: String) -> void:
+	var pm := PopupMenu.new()
+	pm.add_item("🏕 Short rest (1 hour)", 0)
+	pm.add_item("🌙 Long rest (8 hours)", 1)
+	pm.id_pressed.connect(func(id: int): Session.request({"type": "adv_rest", "cid": cid, "long": id == 1}))
+	pm.popup_hide.connect(pm.queue_free)
+	ui.add_child(pm)
+	pm.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i.ZERO))
+
+## Game over (the whole party fell on an Adventure map): a window for everyone; the host can load the last save
+## or carry on as DM.
+func _refresh_game_over(st: Dictionary) -> void:
+	var over: bool = Adventure.on(st) and st.get("adv_over", false)
+	if not over:
+		if is_instance_valid(over_win):
+			over_win.close()
+		return
+	if is_instance_valid(over_win):
+		return
+	over_win = DialogPanel.new("☠ Game over", Vector2(520, 260))
+	var msg := "The whole party has fallen."
+	if Session.is_dm():
+		msg += " Load the last save to try again from before the fight." if Session.campaign_name != "" else " This game isn't saved: host a game under a name to have it saved, so a party wipe can be tried again."
+	else:
+		msg += " Waiting for the host to load the last save."
+	var l := UIKit.lbl(msg, 15)
+	l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	over_win.body.add_child(l)
+	if Session.is_dm():
+		var row := UIKit.hbox(8)
+		if Session.campaign_name != "":
+			var lb := UIKit.btn("⟲ Load last save", func():
+				if Session.adventure_reload():
+					get_tree().reload_current_scene(), "Load the game as it was last saved (before this fight)")
+			lb.add_theme_color_override("font_color", UIKit.GOLD)
+			UIKit.expand(lb)
+			row.add_child(lb)
+		if _can_use_slots() and CharacterStore.used_slots(Session.campaign_name) > 0:
+			var sb := UIKit.btn("💾 Load a save…", _open_saves, "Load one of your save slots instead")
+			UIKit.expand(sb)
+			row.add_child(sb)
+		var cb := UIKit.btn("Carry on as DM", func():
+			if _player_view():
+				_set_admin(true)
+			Session.request({"type": "adv_continue"}), "Keep playing from here, as the DM (raise the fallen, say)" + (". This turns on Admin mode." if _player_view() else ""))
+		UIKit.expand(cb)
+		row.add_child(cb)
+		over_win.body.add_child(row)
+	ui.add_child(over_win)
+
+## Save slots are for Adventure games this computer hosts under a name.
+func _can_use_slots() -> bool:
+	return Session.is_server() and Session.is_dm() and Session.campaign_name != "" and Adventure.on(Session.vstate)
+
+## The 💾 Saves window (SaveSlotsPanel): the game's own save and its slots, to save into or load.
+func _open_saves() -> DialogPanel:
+	if not _can_use_slots():
+		return null
+	if is_instance_valid(saves_win):
+		saves_win.close()
+	saves_win = DialogPanel.new("💾 Saves — %s" % Session.campaign_name, Vector2(660, 600))
+	saves_panel = SaveSlotsPanel.new(Session.campaign_name, true, Session.slot_save_blocked())
+	saves_panel.save_pressed.connect(func(n: int, label: String):
+		Session.save_slot(n, label)
+		saves_panel.save_blocked = Session.slot_save_blocked())
+	saves_panel.load_pressed.connect(func(n: int):
+		var ok := Session.adventure_reload() if n == 0 else Session.load_slot(n)
+		if ok:
+			get_tree().reload_current_scene())
+	var sc := UIKit.scroll(saves_panel)
+	UIKit.expand(sc, true, true)
+	saves_win.body.add_child(sc)
+	ui.add_child(saves_win)
+	return saves_win
+
+# ================================================================ NPCs and quests (Quests)
+
+## Talk with NPC `nid` as character `cid` (the DM may listen in with no character). Tells the host, so an
+## Adventure NPC makes up the work it has.
+func _open_talk(cid: String, nid: String) -> DialogPanel:
+	var o := Quests.npc_by_nid(Session.vstate, nid)
+	if o.is_empty():
+		return null
+	var c: Dictionary = Session.vengine.C(cid)
+	if not _dm() and (not _can_control(c) or not Quests.in_reach(Session.vengine, c, o)):
+		_flash("Walk up to %s to talk." % Quests.npc_name(o))
+		return null
+	if is_instance_valid(talk_win):
+		talk_win.close()
+	talk_cid = cid if _can_control(c) else ""
+	talk_nid = nid
+	Session.request({"type": "npc_talk", "cid": talk_cid, "npc": nid})
+	talk_win = DialogPanel.new("💬 %s" % Quests.npc_heading(o), Vector2(640, 640))
+	talk_panel = TalkPanel.new(func(): return Session.vengine.C(talk_cid), func(): return Quests.npc_by_nid(Session.vstate, talk_nid))
+	talk_panel.request_made.connect(func(r: Dictionary):
+		var q: Dictionary = r.duplicate()
+		q.cid = talk_cid
+		Session.request(q))
+	var sc = UIKit.scroll(talk_panel)
+	UIKit.expand(sc, true, true)
+	talk_win.body.add_child(sc)
+	ui.add_child(talk_win)
+	Sfx.play("click", 0.0)
+	return talk_win
+
+## The quest log (players: the party's quests; the DM: every quest, and the quest editor). Toggles.
+func _open_quests(show_id := "") -> void:
+	if is_instance_valid(quest_win) and show_id == "":
+		quest_win.close()
+		return
+	if not is_instance_valid(quest_win):
+		quest_win = DialogPanel.new("🧭 Quests", Vector2(980, 680))
+		quest_panel = QuestPanel.new(_dm(), func(): return Session.vengine.C(control_cid if control_cid != "" else selected_cid))
+		quest_panel.request_made.connect(func(r: Dictionary):
+			var q: Dictionary = r.duplicate()
+			if not q.has("cid"):
+				q.cid = control_cid if control_cid != "" else selected_cid
+			Session.request(q))
+		quest_win.body.add_child(quest_panel)
+		ui.add_child(quest_win)
+	if quest_win.minimized:
+		quest_win.set_minimized(false)
+	if show_id != "":
+		quest_panel._sel = show_id
+		quest_panel._key = 0
+		quest_panel.refresh()
+
+## The Quests button glows while a quest is ready to hand in.
+func _mark_quests_btn() -> void:
+	if quests_btn == null or not is_instance_valid(quests_btn):
+		return
+	var ready := Quests.list(Session.vstate).filter(func(q): return Quests.status_of(q) == "ready").size()
+	var going := Quests.list(Session.vstate).filter(func(q): return Quests.status_of(q) in ["active", "ready"]).size()
+	quests_btn.text = "🧭 Quests" + (" (%d)" % going if going > 0 else "")
+	if ready > 0:
+		quests_btn.add_theme_color_override("font_color", UIKit.GOLD)
+	else:
+		quests_btn.remove_theme_color_override("font_color")
+
 ## Keep open inventory and shop windows in step with the game (only rebuilt when something changed).
 func _refresh_gear_windows() -> void:
 	if is_instance_valid(inv_win):
@@ -4969,7 +5524,7 @@ func _refresh_gear_windows() -> void:
 			inv_panel.opts.variant = str(Session.state.get("encumbrance", "")) == "variant"
 			inv_panel.refresh()
 	if is_instance_valid(shop_win):
-		if Session.vengine.C(shop_cid).is_empty():
+		if Session.vengine.C(shop_cid).is_empty() or Session.shop(shop_cid).is_empty():
 			shop_win.close()
 		elif _gear_key(shop_cid) != _shop_key:
 			_shop_key = _gear_key(shop_cid)
@@ -4978,11 +5533,22 @@ func _refresh_gear_windows() -> void:
 		var sc: Dictionary = Session.vengine.C(stash_cid)
 		var so := MapObjects.by_id(Session.vstate, stash_obj)
 		# Walked away (or the chest is gone): the window closes. The DM can reach any chest.
-		if sc.is_empty() or so.is_empty() or not MapObjects.is_storage(so) or (not Session.is_dm() and not MapObjects._in_reach(Session.vengine, sc, so, 5)):
+		if sc.is_empty() or so.is_empty() or not MapObjects.is_storage(so) or (not _dm() and not MapObjects._in_reach(Session.vengine, sc, so, 5)):
 			stash_win.close()
 		elif _stash_key_of() != _stash_key:
 			_stash_key = _stash_key_of()
 			stash_panel.refresh()
+	if is_instance_valid(talk_win):
+		var tn := Quests.npc_by_nid(Session.vstate, talk_nid)
+		var tc: Dictionary = Session.vengine.C(talk_cid)
+		# Walked away (or they're gone): the conversation ends. The DM can listen in from anywhere.
+		if tn.is_empty() or (not _dm() and (tc.is_empty() or not Quests.in_reach(Session.vengine, tc, tn))):
+			talk_win.close()
+		else:
+			talk_panel.refresh()
+	if is_instance_valid(quest_win):
+		quest_panel.refresh()
+	_mark_quests_btn()
 	if is_instance_valid(craft_win):
 		if Session.vengine.C(craft_cid).is_empty() or not Session.sheets.has(craft_cid):
 			craft_win.close()
@@ -5067,7 +5633,9 @@ func _build_loot(ltab: VBoxContainer) -> void:
 	lv.add_child(skr)
 	# Give treasure first: it's what the DM reaches for mid-game; the house rules below rarely change.
 	lv = UIKit.section(ltab, "Give treasure", "dm.loot.give", true)
-	lv.add_child(UIKit.lbl("To the selected characters (none selected: the whole party)", 12, UIKit.MUTED))
+	var sel_l := UIKit.lbl("To the selected characters (none selected: the whole party)", 12, UIKit.MUTED)
+	sel_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lv.add_child(sel_l)
 	var cr = UIKit.hbox(4)
 	var cs = UIKit.spin(1, 1000000, loot_coins, func(v): loot_coins = int(v))
 	UIKit.expand(cs)
@@ -5392,7 +5960,7 @@ func _prep_mine() -> Array:
 	var out: Array = []
 	for c in Session.vstate.combatants.values():
 		if c.kind == "pc" and c.get("prep_open", false) and _can_control(c) and Session.sheets.has(c.id) \
-				and (int(c.owner) == Session.my_peer() or not Session.is_dm()) and Session.vengine.prepares_spells(c):
+				and (int(c.owner) == Session.my_peer() or not _dm()) and Session.vengine.prepares_spells(c):
 			out.append(c)
 	return out
 
@@ -5411,7 +5979,7 @@ func _open_prepare(cid: String) -> PreparePanel:
 	if Session.vstate.in_combat:
 		_flash("Spells are prepared outside a fight.")
 		return null
-	if not c.get("prep_open", false) and not Session.is_dm():
+	if not c.get("prep_open", false) and not _dm():
 		_flash("%s has already prepared spells since the last long rest." % c.name)
 		return null
 	if is_instance_valid(prep_win) and not prep_win.is_queued_for_deletion():
@@ -5439,7 +6007,7 @@ func _rest_mine() -> Array:
 		return out
 	for cid in rs.get("who", []):
 		var c: Dictionary = Session.vengine.C(str(cid))
-		if not c.is_empty() and _can_control(c) and (c.kind == "pc" or not Session.is_dm()):
+		if not c.is_empty() and _can_control(c) and (c.kind == "pc" or not _dm()):
 			out.append(c)
 	return out
 
@@ -5578,7 +6146,7 @@ func _refresh_restcast() -> void:
 	var on: bool = rs is Dictionary and not rs.is_empty()
 	var mine := _rest_mine()
 	if rest_win_btn != null:
-		rest_win_btn.visible = on and (not mine.is_empty() or Session.is_dm())
+		rest_win_btn.visible = on and (not mine.is_empty() or _dm())
 	# The window closes when its character's one change is used up or a fight starts.
 	if is_instance_valid(prep_win) and not prep_win.is_queued_for_deletion() and Session.vstate.in_combat:
 		prep_win.close()

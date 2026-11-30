@@ -25,6 +25,9 @@ const G_GRASS := 5     # floor: grass           wall: hedge
 const G_RUG := 6       # floor: rug / carpet
 const G_STRAW := 7     # floor: straw / hay
 const G_LEAF := 8      # floor: woven leaf-wood (elven)  wall: living wood
+## 20 and up: another terrain's own floor and walls (the changing country of an Adventure map), by theme.
+const G_BIOME := 20
+const BIOME_THEMES := ["forest", "cave", "snow", "swamp", "ruins", "badlands", "village", "stone"]
 
 ## Each terrain: how it is laid out, its colour theme and the default environment sliders.
 ## "habitat" is the monster habitat it draws from (defaults to the terrain's own id), "structures" its default
@@ -83,6 +86,10 @@ const DEFAULTS := {
 	"endless": false,       # grow new ground as the party nears an edge (MapStream; outdoor, cave and town maps)
 	"endless_max": 100,     # largest the map gets on a side before far ground is dropped
 	"endless_foes": 0.0,    # chance that new ground holds a few wandering monsters
+	"endless_loot": false,  # new ground: a guarded chest with each wandering group (off: no treasure in new ground)
+	"adventure": false,     # Adventure mode (see Adventure): changing country, towns, danger by distance, fights that start themselves
+	"adventure_rest": "safe",  # Adventure rests: "safe" (any rest with no enemy in sight) or "inn" (long rests only at an inn)
+	"adventure_start": "random",  # where an adventure begins (Adventure.STARTS); a settings dictionary without it gets "classic"
 	"light": "bright",      # the map's ambient light (a Lighting.AMBIENTS id)
 	"fog": "heavy",         # fog of war the map starts with (a Fog.PRESETS id)
 }
@@ -209,8 +216,20 @@ func _run(settings: Dictionary) -> Dictionary:
 		out.labels = labels
 	if not objects.is_empty():
 		out.objects = objects
-	if bool(s.get("endless", false)) and MapStream.supports(str(s.terrain)):
+	# Adventure mode is an endless map with more to it.
+	if (bool(s.get("endless", false)) or bool(s.get("adventure", false))) and MapStream.supports(str(s.terrain)):
 		out.stream = MapStream.make(s)
+		if out.stream.get("adv", false):
+			# Where the party sets out (danger grows with the distance from here) and how big the first map is
+			# (the first town lies just past it).
+			var home: Vector2i = spawns[0] if not spawns.is_empty() else Vector2i(w / 2, h / 2)
+			out.stream.home = [home.x, home.y]
+			out.stream.first = [w, h]
+			# Setting out from a town, an ambush, a cave or a goblin camp: the first map is rebuilt around it.
+			# (Settings that don't say, such as maps scripted before starts existed, keep the classic start.)
+			var start := str(settings.get("adventure_start", "classic"))
+			if start != "classic":
+				Adventure.setup_start(out, s, start)
 	out.report.objects = objects.size()
 	return out
 

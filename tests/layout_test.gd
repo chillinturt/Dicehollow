@@ -40,7 +40,7 @@ func _menu() -> void:
 	add_child(m)
 	await _frames()
 	await audit(m, "menu/welcome")
-	for f in ["_show_host", "_show_join", "_show_solo"]:
+	for f in ["_show_host", "_show_join", "_show_solo", "_show_adventure"]:
 		m.call(f)
 		await audit(m, "menu/" + f.trim_prefix("_show_"))
 	# The host screen with a saved game under the name typed in: its summary and the "start rested" tick box.
@@ -285,6 +285,55 @@ func _battle() -> void:
 	Session.request({"type": "dm_object", "at": spot_t})
 	DirAccess.remove_absolute(CharacterStore.BG_DIR + "/" + hkey + ".jpg")
 	await _frames(1)
+	# NPCs and quests: an NPC in the details panel (the DM's editor), talking with them (an offer with a long
+	# story, a quest to hand in), the 🧭 Quests window for the DM (with the editor) and for a player.
+	var npc_at := Vector2i(1, 1)
+	Session.request({"type": "dm_object", "at": npc_at, "k": "npc"})
+	var npc := Quests.npc_at(Session.state, npc_at)
+	Session.request({"type": "dm_npc", "at": npc_at, "params": {"name": "Wilhelmina Thistlewaite-Underbough", "title": "Keeper of the Old Lighthouse",
+		"greet": "Long words. ".repeat(30), "story": "A long story about the lighthouse and the storm. ".repeat(12)}})
+	var gob_l: String = Session.add_monster("goblin", Vector2i(6, 6))
+	Session.request({"type": "dm_quest", "op": "save", "qid": "", "params": {"title": "The light that went out on the night of the great storm, and what came ashore",
+		"giver": str(npc.nid), "intro": "She leans close. ".repeat(40), "goal": "Find out what put the light out and deal with it.", "target": {"kind": "kill", "cids": [gob_l]},
+		"reward": {"gp": 1250, "xp": 2300, "items": [{"id": "potion_greater_healing", "qty": 2}, {"id": "cloak_of_protection", "qty": 1}]}, "dm_note": "It was the goblins. ".repeat(10)}})
+	Session.request({"type": "dm_quest", "op": "save", "qid": "", "params": {"title": "Bring back the lens", "giver": str(npc.nid), "target": {"kind": "fetch", "item": "The great lens"}, "reward": {"gp": 50}}})
+	Session.request({"type": "dm_quest", "op": "status", "qid": str(Quests.list(Session.state)[-1].id), "status": "ready"})
+	b.selected_cid = ""
+	b.selected_ids = []
+	b.sel_obj = npc_at
+	b._inspect_key = "~"
+	b._refresh_ui()
+	await audit(b.ui, "battle/object-editor/npc", b)
+	b.sel_obj = Vector2i(-1, -1)
+	b._open_talk("", str(npc.nid))
+	await _frames(2)
+	await audit(b.ui, "battle/talk", b)
+	b.talk_win.close()
+	await _frames(1)
+	b._open_quests()
+	await _frames(2)
+	await audit(b.ui, "battle/quests-dm", b)
+	b.quest_panel._sel = str(Quests.list(Session.state)[0].id)
+	b.quest_panel._key = 0
+	b.quest_panel.refresh()
+	await audit(b.ui, "battle/quests-dm-edit", b)
+	b.quest_panel._sel = "+"
+	b.quest_panel._key = 0
+	b.quest_panel.refresh()
+	await audit(b.ui, "battle/quests-dm-new", b)
+	b.quest_win.close()
+	await _frames(1)
+	var qwin := DialogPanel.new("🧭 Quests", Vector2(980, 680))
+	var qpanel := QuestPanel.new(false, func(): return {})
+	qwin.body.add_child(qpanel)
+	b.ui.add_child(qwin)
+	await _frames(2)
+	await audit(b.ui, "battle/quests-player", b)
+	qwin.close()
+	Session.state.quests = []
+	Session.request({"type": "dm_object", "at": npc_at})
+	Session.state.combatants.erase(gob_l)
+	await _frames(1)
 	# The 🌙 Restcasting window during a long rest that waits for the DM.
 	Session.request({"type": "dm_long_rest", "window": true})
 	b._refresh_ui()
@@ -395,6 +444,9 @@ func _battle() -> void:
 			b._refresh_ui()
 			await _frames(1)
 	# The DM toolbox keeps to its column on every tab (a wide row would push it over the map).
+	# Show it first: a hidden panel (the player's saved F1 setting) keeps stale sizes.
+	b.dm_shown = true
+	b._apply_panels()
 	for t in b.dm_tabs.get_tab_count():
 		b.dm_tabs.current_tab = t
 		await _frames(2)

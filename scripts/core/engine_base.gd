@@ -914,6 +914,9 @@ func skill_bonus(c: Dictionary, skill: String) -> int:
 		base += 5
 	if skill == "stealth" and pass_without_trace(c):
 		base += 10
+	# Hide in Plain Sight (ranger 10th): camouflaged and not moved since.
+	if skill == "stealth" and has_tag(c, "camouflage"):
+		base += 10
 	return base
 
 ## Is `c` proficient in `skill`? A character's sheet says (Jack of All Trades and Remarkable Athlete's half
@@ -1136,7 +1139,9 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 			dis = true
 	for cond in ["blinded", "frightened", "poisoned", "prone", "restrained"]:
 		if has_cond(a, cond): dis = true
-	if (has_cond(t, "invisible") and not _sees_invisible(a)) or t.get("hidden", false): dis = true
+	# Feral Senses (ranger 18th): not seeing the target imposes no disadvantage.
+	var feral: bool = a.get("features", {}).has("feral_senses")
+	if ((has_cond(t, "invisible") and not _sees_invisible(a)) or t.get("hidden", false)) and not feral: dis = true
 	# Cloak of Displacement: attacks against the wearer have disadvantage, unless it was hurt since its last
 	# turn began, or is incapacitated, restrained or unable to move.
 	if t.get("tags", {}).has("displacement") and not t.get("displace_off", false) and not is_incapacitated(t) \
@@ -1170,14 +1175,14 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 		dis = true
 	# Heavy obscurement: an unseen target is attacked at disadvantage, an unseen attacker gains
 	# advantage, so two creatures that can't see each other roll normally.
-	if obscured_between(a, t):
+	if obscured_between(a, t) and not feral:
 		dis = true
 	if obscured_between(t, a):
 		adv = true
 	# Darkness is heavily obscured too (PHB p.183): a target the attacker can't see by the light there is
 	# attacked at disadvantage, and an attacker the target can't see attacks with advantage. A torch-bearer
 	# stands in its own light, so creatures in the dark see it while it can't see them.
-	if Lighting.hidden_by_dark(self, a, t):
+	if Lighting.hidden_by_dark(self, a, t) and not feral:
 		dis = true
 	if Lighting.hidden_by_dark(self, t, a) and conscious(t):
 		adv = true
@@ -1362,7 +1367,7 @@ const FIX_NAMES := {
 	"protective_field": "Protective Field", "shadowy_dodge": "Shadowy Dodge", "spectral_defense": "Spectral Defense",
 	"armor_of_hexes": "Armor of Hexes", "restore_balance": "Restore Balance", "projected_ward": "Projected Ward",
 	"combat_inspiration": "Combat Inspiration", "retaliation": "Retaliation", "storms_fury": "Storm's Fury",
-	"swarming_dispersal": "Swarming Dispersal",
+	"swarming_dispersal": "Swarming Dispersal", "favored_foe": "Favored Foe",
 	"shield": "Shield", "absorb_elements": "Absorb Elements", "silvery_barbs": "Silvery Barbs", "counterspell": "Counterspell",
 	"feather_fall": "Feather Fall", "hellish_rebuke": "Hellish Rebuke", "temporal_shunt": "Temporal Shunt",
 	"guidance": "Guidance",
@@ -1388,6 +1393,7 @@ const FIX_RULES := {
 	"restore_balance": {"res": "restore_balance", "react": true}, "projected_ward": {"feat": "projected_ward", "react": true},
 	"combat_inspiration": {"tag": "bardic_inspiration"}, "retaliation": {"feat": "retaliation", "react": true},
 	"storms_fury": {"feat": "storms_fury", "react": true}, "swarming_dispersal": {"res": "swarming_dispersal", "react": true},
+	"favored_foe": {"feat": "favored_foe", "res": "favored_foe"},
 }
 
 ## The Session turns this on while it resolves a request, so questions can be asked. Off (the default),
@@ -3391,6 +3397,11 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 	else:
 		t.hp = 0
 		t.dead = true
+		# Ranger's Companion: a new beast only after the ranger's next long rest.
+		if t.get("beast_companion", false):
+			var rgr: Dictionary = C(str(t.get("summoner", "")))
+			if not rgr.is_empty():
+				rgr.companion_lost = true
 		if t.get("vanishes", false):
 			# A familiar or conjured steed has no body to leave: it is gone (and taken off the map: `gone`).
 			t.gone = true

@@ -573,6 +573,18 @@ static func feature_choices(features: Array) -> Array:
 		out.append({"key": "multiattack_volley", "title": "Hunter: Multiattack", "items": [["volley", "Volley (ranged attack against every creature within 10 ft of a point)"], ["whirlwind", "Whirlwind Attack (melee attack against every creature within 5 ft)"]], "default": "whirlwind"})
 	if "superior_hunters_defense" in features:
 		out.append({"key": "superior_hunters_defense", "title": "Hunter: Superior Hunter's Defense", "items": [["evasion", "Evasion"], ["stand_against_the_tide", "Stand Against the Tide (a missed melee attack hits another creature)"], ["uncanny_dodge", "Uncanny Dodge (halve an attack's damage)"]], "default": "uncanny_dodge"})
+	# Ranger: Tasha's optional class features or the PHB ones they replace.
+	if "favored_enemy" in features:
+		out.append({"key": "ranger_favored", "title": "Ranger 1st: Favored Foe or Favored Enemy", "items": [["foe", "Favored Foe (Tasha's): mark a creature you hit, extra damage once a turn"], ["enemy", "Favored Enemy (PHB): tracking and lore about one creature type"]], "default": "foe"})
+	if "natural_explorer" in features:
+		out.append({"key": "ranger_explorer", "title": "Ranger 1st: Deft Explorer or Natural Explorer", "items": [["deft", "Deft Explorer (Tasha's): expertise, then speed and climb/swim, then temporary HP"], ["natural", "Natural Explorer (PHB): a favored terrain for travel"]], "default": "deft"})
+		var sk: Array = []
+		for k in Data.SKILLS:
+			sk.append([k, str(k).capitalize().replace("_", " ")])
+		sk.sort_custom(func(a, b): return a[1] < b[1])
+		out.append({"key": "canny_skill", "title": "Deft Explorer: expertise skill (one you are proficient in)", "items": sk, "default": "survival"})
+	if "rangers_companion" in features:
+		out.append({"key": "ranger_beast", "title": "Ranger's Companion beast", "items": CombatantFactory.ranger_beasts().map(func(mid): return [mid, CombatantFactory.ranger_beast_label(mid)]), "default": "wolf"})
 	if "transmuters_stone" in features:
 		out.append({"key": "transmuters_stone", "title": "Transmuter's Stone benefit", "items": [["darkvision", "Darkvision 60 ft"], ["speed", "+10 ft speed"], ["con_save", "Constitution save proficiency"], ["resist_fire", "Fire resistance"], ["resist_cold", "Cold resistance"], ["resist_acid", "Acid resistance"], ["resist_lightning", "Lightning resistance"], ["resist_thunder", "Thunder resistance"]], "default": "speed"})
 	if "pact_boon" in features:

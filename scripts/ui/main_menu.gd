@@ -34,6 +34,7 @@ func _ready() -> void:
 	for item in [["Characters", _open_characters, "Create and edit characters, upload portraits."],
 			["Host a Game (DM)", _show_host, "Run a game: build maps, place monsters, run combat."],
 			["Join a Game", _show_join, "Join a DM's game over the network with one of your characters."],
+			["Adventure", _show_adventure, "Play like a computer RPG, no DM needed: explore an endless land, take quests, level up. Saved as you go."],
 			["Solo Test Battle", _show_solo, "Try the combat system locally against a sample encounter."],
 			["Quit", func(): get_tree().quit(), ""]]:
 		var b = UIKit.btn(item[0], item[1], item[2])
@@ -223,6 +224,8 @@ func _show_welcome() -> void:
 • Players join with the DM's IP address. On your turn, click a cell to move and click an action on the hotbar, then a target. Attack rolls, saving throws, damage, resistances, concentration, reactions (Shield, Counterspell, opportunity attacks…) and class features resolve automatically.
 
 • Monsters play themselves (or the DM can take control), and anyone can press [b]Auto Turn[/b] to let the AI play their turn.
+
+• No DM? [b]Adventure[/b] is a solo game like a computer RPG: an endless land of towns, wilds and caves, quests from the townsfolk, fights that start when monsters spot you, and XP as you go.
 
 [color=#a59cb5]Tip:[/color] start with [b]Solo Test Battle[/b] to see everything working with the premade party.""", true)
 	right.add_child(r)
@@ -578,6 +581,196 @@ func _show_solo() -> void:
 		get_tree().change_scene_to_file("res://scenes/battle.tscn"))
 	go.custom_minimum_size = Vector2(0, 44)
 	right.add_child(go)
+
+## Adventure mode on its own (no DM, no network): saved solo games on an endless Adventure map. The saved
+## adventures are listed first (continue one, load one of its save slots, or delete it); below, a new one.
+func _show_adventure() -> void:
+	UIKit.clear(right)
+	right.add_child(UIKit.header("Adventure"))
+	var intro = UIKit.lbl("Play like a computer RPG, no DM needed. You control the party; monsters play themselves. The land goes on forever and gets more dangerous the farther you go. Towns have shops, an inn and work on offer; fights start when a group spots you; XP is awarded automatically. The game saves as you go, and you can keep extra saves in slots (💾 Saves in the game).", 14, UIKit.MUTED)
+	intro.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(intro)
+	# The saved adventures, most recently played first.
+	var saved: Array = CharacterStore.list_adventures()
+	if not saved.is_empty():
+		right.add_child(UIKit.lbl("Your adventures", 16, UIKit.GOLD))
+		var alist := UIKit.vbox(4)
+		for g in saved:
+			alist.add_child(_adventure_row(str(g)))
+		var asc = UIKit.scroll(alist)
+		asc.custom_minimum_size = Vector2(0, mini(saved.size(), 3) * 58)
+		right.add_child(asc)
+		right.add_child(HSeparator.new())
+		right.add_child(UIKit.lbl("New adventure", 16, UIKit.GOLD))
+	var aname: LineEdit = _form_row(right, "Adventure name", UIKit.line("My Adventure"))
+	aname.text = _free_adventure_name()
+	var saved_lbl = UIKit.lbl("", 13, UIKit.GOLD)
+	saved_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(saved_lbl)
+	# A fresh adventure: the heroes, where they set out, and how resting works.
+	var fresh := UIKit.vbox(8)
+	UIKit.expand(fresh, true, true)
+	right.add_child(fresh)
+	fresh.add_child(UIKit.lbl("Pick up to four heroes (level 1 works best: the land levels up with you).", 14, UIKit.MUTED))
+	var chars = _all_characters()
+	var picks: Array = []
+	var list = UIKit.vbox(4)
+	var order: Array = range(chars.size())
+	# Level-1 characters first in the default picks.
+	for i in order:
+		if picks.size() < 4 and Rules.total_level(chars[i]) <= 1:
+			picks.append(i)
+	for i in order:
+		if picks.size() < 4 and not i in picks:
+			picks.append(i)
+	for i in chars.size():
+		var idx = i
+		list.add_child(UIKit.check("%s — %s" % [chars[i].name, Rules.class_summary(chars[i])], idx in picks, func(p):
+			if p and not idx in picks: picks.append(idx)
+			elif not p: picks.erase(idx)))
+	var sc = UIKit.scroll(list)
+	sc.custom_minimum_size = Vector2(0, 120 if not saved.is_empty() else 200)
+	UIKit.expand(sc, true, true)
+	fresh.add_child(sc)
+	var start_sel := ["random"]
+	var so: OptionButton = _form_row(fresh, "Where you set out", UIKit.option(Adventure.STARTS, "random", func(id): start_sel[0] = str(id)))
+	so.tooltip_text = "Town: in a town square with work on offer. Ambush: robbers attack on the road (their strongbox is nearby), and the road leads to a town. Wilds: by a cave down into the Underdark, where a gnome has a job for you. Goblin camp: a deadly war band with its chief's hoard, close by. Open country: a town to the east."
+	var rest_sel := ["safe"]
+	_form_row(fresh, "Resting", UIKit.option([["safe", "Rest anywhere no enemy is near"], ["inn", "Short rests anywhere safe, long rests only at an inn"]], "safe", func(id): rest_sel[0] = str(id)))
+	var go = UIKit.btn("Set Out", func(): pass)
+	go.custom_minimum_size = Vector2(0, 44)
+	right.add_child(go)
+	var has_save := [false]
+	var refresh := func(t: String):
+		var sum: Dictionary = CharacterStore.campaign_summary(t)
+		has_save[0] = not sum.is_empty()
+		fresh.visible = not has_save[0]
+		saved_lbl.text = "" if sum.is_empty() else ("There is already a saved game called \"%s\": this continues it. Type a new name to start a different adventure." % t.strip_edges())
+		saved_lbl.visible = has_save[0]
+		go.text = ("▶ Continue \"%s\"" % t.strip_edges()) if has_save[0] else "Set Out"
+	aname.text_changed.connect(refresh)
+	refresh.call(aname.text)
+	go.pressed.connect(func():
+		var nm := aname.text.strip_edges()
+		if nm.validate_filename() == "":
+			_show_error("Give the adventure a name (it's saved under that name).")
+			return
+		if has_save[0]:
+			_continue_adventure(nm)
+			return
+		if picks.is_empty():
+			_show_error("Tick at least one hero to set out with.")
+			return
+		_start_adventure(nm, picks.slice(0, 4).map(func(i): return chars[i]), start_sel[0], rest_sel[0])
+		get_tree().change_scene_to_file("res://scenes/battle.tscn"))
+
+## "My Adventure", or "My Adventure 2"... the first name no saved game has.
+static func _free_adventure_name() -> String:
+	var nm := "My Adventure"
+	var i := 2
+	while not CharacterStore.campaign_summary(nm).is_empty():
+		nm = "My Adventure %d" % i
+		i += 1
+	return nm
+
+## One saved adventure on the Adventure screen: its name, party and when it was played, with Continue,
+## Saves (its slots) and Delete.
+func _adventure_row(g: String) -> Control:
+	var sum: Dictionary = CharacterStore.campaign_summary(g)
+	var row := UIKit.hbox(8)
+	var v := UIKit.vbox(0)
+	UIKit.expand(v)
+	var nl := UIKit.lbl(g, 15)
+	nl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	nl.custom_minimum_size.x = 80
+	v.add_child(nl)
+	var names: Array = []
+	for ch in sum.get("characters", []):
+		names.append("%s L%d" % [str(ch.name), int(ch.level)])
+	var bits: Array = []
+	if int(sum.get("saved", 0)) > 0:
+		bits.append("played %s" % UIKit.when_text(int(sum.saved)))
+	if not names.is_empty():
+		bits.append(", ".join(names))
+	var used := CharacterStore.used_slots(g)
+	if used > 0:
+		bits.append("%d save slot%s" % [used, "" if used == 1 else "s"])
+	var dl := UIKit.lbl(" · ".join(bits), 12, UIKit.MUTED)
+	dl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	dl.custom_minimum_size.x = 80
+	dl.tooltip_text = " · ".join(bits)
+	dl.mouse_filter = Control.MOUSE_FILTER_PASS
+	v.add_child(dl)
+	row.add_child(v)
+	var cb := UIKit.btn("▶ Continue", func(): _continue_adventure(g), "Carry on from where the game last saved itself")
+	cb.add_theme_color_override("font_color", UIKit.GOLD)
+	row.add_child(cb)
+	row.add_child(UIKit.btn("💾 Saves", func(): _show_adventure_slots(g), "Load one of this adventure's save slots"))
+	var db := UIKit.btn("🗑", Callable(), "Delete this adventure and all its saves (click twice)")
+	db.pressed.connect(func():
+		if db.text == "🗑":
+			db.text = "Delete?"
+			return
+		CharacterStore.delete_campaign(g)
+		_show_error("Deleted the adventure \"%s\"." % g)
+		_show_adventure())
+	row.add_child(db)
+	return row
+
+var slots_win: DialogPanel
+
+## The save slots of adventure `g`, to load one.
+func _show_adventure_slots(g: String) -> void:
+	if is_instance_valid(slots_win):
+		slots_win.queue_free()
+	slots_win = DialogPanel.new("💾 Saves of \"%s\"" % g, Vector2(640, 560))
+	add_child(slots_win)
+	var p := SaveSlotsPanel.new(g, false)
+	p.load_pressed.connect(func(n): _continue_adventure(g, n))
+	var sc := UIKit.scroll(p)
+	UIKit.expand(sc, true, true)
+	slots_win.body.add_child(sc)
+
+## Carry on with the saved adventure `nm`: from its own save, or from save slot `slot` (which becomes its save;
+## the save it replaces is kept as the "undo" copy).
+func _continue_adventure(nm: String, slot := 0) -> void:
+	if slot > 0:
+		var book: Dictionary = CharacterStore.load_slot(nm, slot)
+		if book.is_empty():
+			_show_error("That save can't be read.")
+			return
+		book.erase("slot_label")
+		CharacterStore.keep_undo(nm)
+		if not CharacterStore.save_campaign(nm, book):
+			_show_error("Couldn't load that save: %s." % CharacterStore.campaign_error)
+			return
+	Session.start_offline("You", 20, 12)
+	Session.game_name = nm
+	Session.open_campaign(nm)
+	get_tree().change_scene_to_file("res://scenes/battle.tscn")
+
+## A new solo adventure called `nm` with these character sheets: an offline session saved under the name, the
+## heroes added, and a fresh Adventure map loaded (start = an Adventure.STARTS id, rest = "safe" / "inn").
+static func _start_adventure(nm: String, heroes: Array, start: String, rest: String) -> void:
+	Session.start_offline("You", 40, 30)
+	Session.game_name = nm
+	Session.state.name = nm
+	Session.auto_monsters = true
+	Session.open_campaign(nm)
+	for sheet in heroes:
+		var ch: Dictionary = sheet.duplicate(true)
+		ch.name = str(ch.name).replace("[Premade] ", "")
+		Session.add_character(ch, 1)
+	var party: Array = []
+	for c in Session.engine.all_combatants():
+		if c.kind == "pc":
+			party.append({"name": c.name, "level": int(c.get("level", 1)), "classes": c.get("class_levels", {}).duplicate()})
+	var m := MapGenerator.generate({"terrain": "forest", "seed": randi() % 100000, "w": 40, "h": 30, "adventure": true,
+		"adventure_start": start, "adventure_rest": rest, "endless": true, "endless_foes": 0.5, "include_monsters": false,
+		"party": party, "spawn_count": maxi(6, party.size())})
+	Session.request({"type": "dm_load_map", "map": m})
+	# Saved at once, so the name continues it from the menu even if the window closes before the first autosave.
+	Session._save_campaign()
 
 func _sample_map(kind: String) -> void:
 	var eng = Session.engine

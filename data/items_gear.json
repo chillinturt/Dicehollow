@@ -82,6 +82,7 @@
   {"id":"silvered_weapon","name":"Silvered Weapon","name_fmt":"Silvered %s","kind":"special","price":10000,"base_kind":"weapon","effects":{"silver":true},"desc":"Coated in silver (100 gp on top of the weapon). It gets past the resistance of creatures, such as lycanthropes, that only shrug off weapons that are neither magical nor silvered."},
   {"id":"silvered_ammo","name":"Silvered Ammunition","name_fmt":"Silvered %s","kind":"special","price":1000,"base_kind":"ammo","effects":{"silver":true},"desc":"Priced per piece (100 gp for ten). Shots get past the resistance of creatures that only shrug off weapons that are neither magical nor silvered. Silver stays on a piece that hits."},
 
+  {"id":"quest_item","name":"Quest item","kind":"gear","cat":"quest","price":0,"lb":1,"desc":"Something you carry for a quest. Take it where it needs to go: the quest log (🧭 Quests) says where."},
   {"id":"gem_10","name":"Ornamental stone (10 gp)","kind":"gear","cat":"treasure","price":1000,"lb":0,"desc":"A small, pretty stone. Gems and art keep their full value: a shop pays the whole price."},
   {"id":"gem_50","name":"Semiprecious stone (50 gp)","kind":"gear","cat":"treasure","price":5000,"lb":0,"desc":"A polished semiprecious stone. Sells for its full value."},
   {"id":"gem_100","name":"Fine gemstone (100 gp)","kind":"gear","cat":"treasure","price":10000,"lb":0,"desc":"A clear, well-cut gemstone. Sells for its full value."},

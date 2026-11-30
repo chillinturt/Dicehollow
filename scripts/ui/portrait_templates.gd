@@ -9,7 +9,18 @@ const DS := "fill='none' stroke='#000' stroke-opacity='.55' stroke-width='2' str
 
 ## Icons drawn here; "hat", "hood", "helm" and "dragon" come from MonsterIcons.
 const SVG := {
-	"sword": "<path " + W + " d='M29 4 L35 4 L36 40 L28 40 Z'/>"
+	# NPC portraits (Quests.ICONS).
+	"mug": "<rect " + W + " x='14' y='18' width='28' height='36' rx='4'/><rect " + W + " x='11' y='11' width='34' height='10' rx='5'/>"
+		+ "<path fill='none' stroke='#fff' stroke-width='6' d='M42 25 Q55 25 55 36 Q55 47 42 47'/>"
+		+ "<rect " + D + " x='20' y='27' width='3' height='21'/><rect " + D + " x='31' y='27' width='3' height='21'/>",
+	"pitchfork": "<rect " + W + " x='29.5' y='24' width='5' height='37' rx='2'/>"
+		+ "<path fill='none' stroke='#fff' stroke-width='4.5' stroke-linecap='round' d='M17 5 L17 19 Q17 27 32 27 Q47 27 47 19 L47 5 M32 5 L32 27'/>",
+	"coin": "<ellipse " + W + " cx='32' cy='46' rx='21' ry='8'/><rect " + W + " x='11' y='29' width='42' height='17'/>"
+		+ "<ellipse " + W + " cx='32' cy='29' rx='21' ry='8'/><ellipse " + D + " cx='32' cy='29' rx='13' ry='4.5'/>"
+		+ "<rect " + D + " x='11' y='37' width='42' height='2'/>",
+	"scroll": "<rect " + W + " x='15' y='12' width='34' height='40' rx='2'/><circle " + W + " cx='15' cy='14' r='7'/><circle " + W + " cx='49' cy='50' r='7'/>"
+		+ "<rect " + D + " x='22' y='21' width='21' height='3'/><rect " + D + " x='22' y='29' width='21' height='3'/><rect " + D + " x='22' y='37' width='14' height='3'/>",
+	"sword":"<path " + W + " d='M29 4 L35 4 L36 40 L28 40 Z'/>"
 		+ "<rect " + D + " x='31.3' y='8' width='1.4' height='30'/>"
 		+ "<rect " + W + " x='17' y='40' width='30' height='5' rx='2'/>"
 		+ "<rect " + W + " x='29.5' y='45' width='5' height='10'/><circle " + W + " cx='32' cy='58' r='4'/>",

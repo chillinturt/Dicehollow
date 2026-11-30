@@ -726,10 +726,18 @@ func _rpc_kicked(reason: String) -> void:
 ## memory gives one away (the DM's own screen keeps them). The live state is never changed.
 func _player_state() -> Dictionary:
 	var objs = state.get("objects", null)
-	if not objs is Array or not objs.any(func(o): return o is Dictionary and MapObjects.hidden(o)):
+	var secret := func(o): return o is Dictionary and (MapObjects.hidden(o) or Quests.secret_npc(o))
+	var hide_objs: bool = objs is Array and objs.any(secret)
+	# Quests: the DM's own notes on them stay on the DM's machine.
+	var qs = state.get("quests", null)
+	var hide_notes: bool = qs is Array and qs.any(func(q): return q is Dictionary and str(q.get("dm_note", "")) != "")
+	if not hide_objs and not hide_notes:
 		return state
 	var st := state.duplicate(false)
-	st.objects = objs.filter(func(o): return not (o is Dictionary and MapObjects.hidden(o)))
+	if hide_objs:
+		st.objects = objs.filter(func(o): return not secret.call(o))
+	if hide_notes:
+		st.quests = Quests.for_players(qs)
 	return st
 
 @rpc("authority", "reliable")
@@ -923,12 +931,12 @@ func _rpc_request(req: Dictionary) -> void:
 
 const REQ_MAX_BYTES := 1024 * 1024
 const REQ_STRINGS := ["type", "cid", "aid", "uid", "op", "mode", "kind", "skill", "ability", "tool", "spell", "item",
-	"what", "label", "key", "text", "name", "base", "dtype", "infusion", "window", "pick", "a_pick", "b_pick", "theme"]
+	"what", "label", "key", "text", "name", "base", "dtype", "infusion", "window", "pick", "a_pick", "b_pick", "theme", "npc", "qid", "obj", "status"]
 const REQ_NUMBERS := ["qty", "minutes", "seconds", "amount", "days", "value", "delta", "feet", "rounds", "dc", "mod", "adv",
 	"adv_a", "adv_b", "i", "hp", "temp_hp", "max_hp", "pid"]
 const REQ_ARRAYS := ["cids", "targets", "away", "cells", "pts"]
 const REQ_DICTS := ["params", "sheet", "coins", "spells", "slots", "res"]
-const REQ_BOOLS := ["on", "use", "never", "free", "hidden", "group", "final", "resources", "move", "bar", "reveal", "half"]
+const REQ_BOOLS := ["on", "use", "never", "free", "hidden", "group", "final", "resources", "move", "bar", "reveal", "half", "long"]
 ## Requests the DM's own screen sends; players never may (the DM is the host, so these never arrive by network).
 const DM_ONLY_UNPREFIXED := ["undo", "undo_answer"]
 
@@ -1169,6 +1177,10 @@ func _broadcast(events: Array) -> void:
 	# Loot picked up, potions drunk, scrolls read: save what changed to the characters' sheets.
 	_sync_gear()
 	_stream_update(events)
+	# Adventure mode: fights that start themselves, towns and danger in the log.
+	_adventure_tick(events)
+	# Quests: goals met or lost, Adventure quest monsters put down (see "NPCs and quests").
+	_quest_tick(events)
 	# Fog of war: whatever the party sees now (or saw along the way) is remembered.
 	Fog.update_seen(engine, events)
 	_publish_scenes()
@@ -1184,13 +1196,21 @@ func _broadcast(events: Array) -> void:
 
 ## Endless maps (MapStream): grow the map toward any edge the party can see, place wandering monsters that
 ## turned up in the new ground, and tell clients how far everything moved.
-func _stream_update(events: Array) -> void:
-	var res: Dictionary = MapStream.update(engine)
+## `toward`: cells a party creature is about to walk to (ground near them is made before the walk). Returns
+## how far everything moved.
+func _stream_update(events: Array, toward: Array = []) -> Vector2i:
+	# Wandering groups are built for a party of this size.
+	if MapStream.enabled(state):
+		state.stream.psize = maxi(1, engine.all_combatants().filter(func(c): return c.kind == "pc" and c.team == "party").size())
+	var res: Dictionary = MapStream.update(engine, toward)
 	if res.is_empty():
-		return
+		return Vector2i.ZERO
 	var d: Vector2i = res.shift
 	if d != Vector2i.ZERO:
-		MapStream.shift_in_place(events, d)
+		# An earlier map_shift in the same request (ground made before a walk) keeps its own offset.
+		for e in events:
+			if not (e is Dictionary and e.get("t", "") == "map_shift"):
+				MapStream.shift_in_place(e, d)
 		events.append({"t": "map_shift", "d": d})
 		# Characters away from this map come back to the spot they left, which has moved like everything else.
 		for e in roster.values():
@@ -1200,6 +1220,7 @@ func _stream_update(events: Array) -> void:
 	for id in res.get("remove", []):
 		var t: Dictionary = engine.C(str(id))
 		if not t.is_empty():
+			Quests.creature_gone(state, t)
 			_remove_creature(t)
 	var named := {}
 	for f in res.get("foes", []):
@@ -1208,6 +1229,12 @@ func _stream_update(events: Array) -> void:
 		if not _fits(probe, at, "", true):
 			continue
 		var cid := add_monster(str(f.mid), at)
+		# A wandering group knows its own: when one is seen or attacked, the rest come too (Adventure).
+		if str(f.get("group", "")) != "":
+			engine.C(cid).group = str(f.group)
+		# A camp's chief has a name of their own.
+		if str(f.get("name", "")) != "":
+			engine.C(cid).name = str(f.name)
 		named[str(engine.C(cid).name)] = true
 	var lines: Array = ["[color=#a59cb5]New ground comes into view. The map is now %d × %d squares.[/color]" % [state.w, state.h]]
 	if not named.is_empty():
@@ -1218,6 +1245,129 @@ func _stream_update(events: Array) -> void:
 		# log_line queues the event on engine.events; make sure it reaches this broadcast either way.
 		if not is_same(events, engine.events):
 			events.append(engine.events[before])
+	return d
+
+# ================================================================ Adventure mode (see Adventure)
+
+## An Adventure map has just been loaded: it levels by XP and its monsters play themselves.
+func _adventure_begin(fresh: bool) -> void:
+	state.erase("adv_over")
+	auto_monsters = true
+	if advancement() != "xp":
+		state.advancement = "xp"
+		engine.log_line("[color=#ffd166]Adventure mode levels by XP: every enemy defeated is worth experience, shared by the party.[/color]")
+	if not fresh:
+		return
+	# A new world: the work its towns gave out belongs to the old one (the DM's own quests stay).
+	state.quests = Quests.list(state).filter(func(q): return not q.get("auto", false))
+	state.erase("quest_npc")
+	var st: Dictionary = state.stream
+	engine.log_line("[color=#ffd166][b]🗺 Adventure mode.[/b] The land goes on in every direction and grows more dangerous the farther you go from here. Monsters notice you when you come within sight: hide, or keep to the dark, to slip past.%s[/color]" % (
+		(" A town, %s, lies to the east." % Adventure.town_name(st, Adventure.first_town(st))) if Adventure.start_kind(st) == "classic" else ""))
+	var goal := _adventure_goal(st)
+	if goal != "":
+		engine.log_line(goal)
+	engine.log_line("[color=#a59cb5]Rest %s (🏕 Rest under your portrait). If the whole party falls, the game is over%s.[/color]" % [
+		"anywhere no enemy is near" if str(st.get("rest", "safe")) == "safe" else "briefly anywhere safe, and take long rests at an inn",
+		": load the last save to try again" if campaign_name != "" else " (host the game under a name to have it saved)"])
+	engine.log_line("[color=#a59cb5]Towns have people to talk to: the bounty board and its townsfolk have work for adventurers (a [color=#ffd166]![/color] over someone's head). Walk up and press 💬 Talk; 🧭 Quests keeps track.[/color]")
+
+## The first goal of an adventure that sets out from a set piece (Adventure.STARTS), for the log ("" classic).
+func _adventure_goal(st: Dictionary) -> String:
+	var kind := Adventure.start_kind(st)
+	var home := Vector2(Adventure._home(st))
+	var town := Adventure.first_town(st)
+	var tname := Adventure.town_name(st, town)
+	var tc := Vector2(town * MapStream.CHUNK) + Vector2(MapStream.CHUNK, MapStream.CHUNK)
+	var far := func(to: Vector2) -> String:
+		return "about %d ft %s" % [maxi(50, int(round((to - home).length() * 5.0 / 50.0)) * 50), Quests.compass(to - home)]
+	var boss := str(st.start.get("boss", "")) if st.get("start", null) is Dictionary else ""
+	match kind:
+		"town":
+			return "[color=#ffd166][b]🏘 You set out from %s.[/b] Work first: read the bounty board in the square, and talk to the townsfolk with a [color=#ffd166]![/color] over their heads. Walk inside a shop to trade; rest at the inn. Then out into the wilds.[/color]" % tname
+		"ambush":
+			return "[color=#ff9c8f][b]⚔ Ambush![/b] Your cart lies wrecked across the road, and %s and the band close in from the trees. Fight them off: robbers like these keep their takings close, and a strongbox is hidden somewhere nearby.[/color]\n[color=#ffd166]Then follow the road east to %s, %s.[/color]" % [
+				boss if boss != "" else "robbers", tname, far.call(tc)]
+		"wild":
+			var gnome := Quests.start_npc(st, "gnome")
+			var mouth := Vector2(Adventure.underdark_rect(st).position) + Vector2(0, 10)
+			return "[color=#ffd166][b]🕳 The wilds.[/b] A cave mouth gapes in the rock %s: the way down into the Underdark. %s, a gnome, waits beside it, wringing their hands: walk up and press 💬 Talk.[/color]\n[color=#a59cb5]The nearest town, %s, lies %s.[/color]" % [
+				far.call(mouth), Quests.npc_name(gnome), tname, far.call(tc)]
+		"camp":
+			return "[color=#ff9c8f][b]🔥 Smoke on the wind.[/b] A goblin camp stands %s: %s's war band. High risk, high reward: the chief sits on a chest of plunder. Scout it, pick your moment, and don't go in all at once.[/color]\n[color=#a59cb5]If you'd rather start safe, %s lies %s.[/color]" % [
+				far.call(Vector2(Adventure.site_center(st))), boss if boss != "" else Adventure.camp_chief(st), tname, far.call(tc)]
+	return ""
+
+## After each request: start the fight an enemy group has noticed, bring in whoever has come into sight of the
+## one under way, make the stock of any shop a character has walked into, and note towns and danger levels.
+func _adventure_tick(events: Array) -> void:
+	if _backstage or not is_server() or not Adventure.on(state) or state.get("adv_over", false):
+		return
+	var before: int = engine.events.size()
+	var r: Dictionary = Adventure.tick(engine)
+	if r.has("start") and not state.in_combat:
+		for sp in r.get("spot", []).slice(0, 3):
+			engine.log_line("[color=#ff9c8f]👁 %s spots %s![/color]" % [str(sp[0]), str(sp[1])])
+		if r.get("spot", []).is_empty():
+			engine.log_line("[color=#ff9c8f]The attack gives you away![/color]")
+		engine.start_combat(r.get("surprised", []), r.start)
+		_ai_hold = {}
+		_maybe_run_ai.call_deferred()
+	for id in r.get("join", []):
+		var j: Dictionary = engine.C(str(id))
+		if not j.is_empty() and not j.id in state.order and state.in_combat:
+			_join_initiative(j)
+	for c in engine.all_combatants():
+		if c.kind == "pc":
+			Adventure.shop_for(state, c, true)
+	for line in Adventure.notes(engine):
+		engine.log_line(line)
+	# Nobody left standing (a trap, a fall): the adventure ends here too.
+	if not state.in_combat and _party_fallen():
+		_game_over()
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before))
+
+## Every player character on the map is down or dead.
+func _party_fallen() -> bool:
+	var pcs: Array = engine.all_combatants().filter(func(c): return c.kind == "pc" and c.team == "party")
+	return not pcs.is_empty() and pcs.all(func(c): return c.get("dead", false) or int(c.hp) <= 0)
+
+## The whole party has fallen on an Adventure map: the game stops until the host loads the last save (or, as
+## DM, carries on: adv_continue).
+func _game_over() -> void:
+	if state.get("adv_over", false):
+		return
+	state.adv_over = true
+	if state.in_combat:
+		engine.end_combat()
+	engine.log_line("[color=#ff5050][b]☠ Game over. The whole party has fallen.[/b][/color]")
+	engine.log_line("[color=#a59cb5]%s[/color]" % ("Load the last save to try again: in Adventure mode the game isn't saved during a fight, so it picks up before this one." if campaign_name != ""
+		else "This game isn't saved. Host a game under a name to have it saved, so a party wipe can be tried again."))
+	engine.sfx("defeat")
+
+## The host loads the last save after a game over. Players' characters come back to the players still here.
+func adventure_reload(note := "") -> bool:
+	if not is_server() or campaign_name == "":
+		return false
+	var nm := campaign_name
+	for c in engine.all_combatants():
+		state.combatants.erase(c.id)
+	state.in_combat = false
+	state.order = []
+	state.erase("fight_only")
+	state.erase("adv_over")
+	sheets = {}
+	open_campaign(nm)
+	for peer in players:
+		var pname := str(players[peer].get("name", ""))
+		for e in roster.values():
+			if pname != "" and str(e.get("player", "")) == pname and _pc_on_map(str(e.id)).is_empty():
+				_roster_enter(e, int(peer))
+	engine.log_line("[color=#ffd166]%s[/color]" % (note if note != "" else "⟲ The last save of \"%s\" is loaded. Try again!" % nm))
+	_broadcast_sheets()
+	_broadcast(engine.events)
+	return true
 
 ## Everything the UI wants to do goes through here.
 func request(req: Dictionary) -> void:
@@ -1254,7 +1404,8 @@ func add_character(ch: Dictionary, owner: int, at = null) -> String:
 	var c = CombatantFactory.from_character(cid, ch, owner)
 	c.pos = at if at is Vector2i else _spawn_cell()
 	state.combatants[cid] = c
-	if state.in_combat:
+	# (A fight of some creatures only, on an Adventure map: newcomers join when they come into sight of it.)
+	if state.in_combat and not state.get("fight_only", false):
 		_join_initiative(c)
 	return cid
 
@@ -1273,7 +1424,7 @@ func add_monster(mid: String, at: Vector2i) -> String:
 			n += 1
 		c.name = "%s %d" % [base, n]
 	state.combatants[cid] = c
-	if state.in_combat:
+	if state.in_combat and not state.get("fight_only", false):
 		_join_initiative(c)
 	return cid
 
@@ -1308,6 +1459,10 @@ func _handle(peer: int, req: Dictionary) -> void:
 		if typ in BACKSTAGE_REFUSE:
 			status.emit("You're editing %s backstage. Go back to the party (↩ on the banner) to do that." % str(_edit.state.name))
 			return
+	# Adventure mode, game over: the table waits for the host (load the last save, or carry on as DM).
+	if state.get("adv_over", false) and peer != 1:
+		_tell(peer, "Game over: the host can load the last save.")
+		return
 	if not state.get("pending_fix", {}).is_empty():
 		return  # a player is deciding whether to use an ability: the game waits for the answer
 	# Undo: keep the state this request starts from (not again when it is re-run after a question's answer).
@@ -1453,16 +1608,28 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 	match typ:
 		"move":
 			if can_control(peer, c):
-				var free: bool = dm and (not state.in_combat or req.get("free", false))
+				# Adventure mode: a party member outside the fight walks freely, until it's seen and joins.
+				var outside: bool = _outside_fight(c)
+				var free: bool = (dm and (not state.in_combat or req.get("free", false))) or outside
 				if state.in_combat and not free and not engine.is_turn_of(c):
 					return
-				engine.move(c, req.to, free, dm and bool(req.get("free", false)))
+				# Endless map: a party creature walking toward an edge finds the ground there already made
+				# (rather than the edge coming into view on the way and the ground popping in afterwards).
+				var to: Vector2i = req.to
+				if not _backstage and c.get("team", "") == "party" and MapStream.enabled(state):
+					to += _stream_update(engine.events, [to])
+				engine.move(c, to, free, dm and bool(req.get("free", false)))
 		"action":
 			if can_control(peer, c):
-				# A player acting for themselves is asked about on-hit choices (Divine Smite...).
-				engine.interactive = not _should_auto(c)
-				engine.execute(c.id, req.aid, req.get("params", {}))
-				engine.interactive = false
+				# Adventure mode: acting brings a party member outside the fight into it (then it waits for its turn).
+				if _outside_fight(c):
+					_join_initiative(c)
+					_tell(peer, "%s joins the fight: wait for its turn." % c.name)
+				else:
+					# A player acting for themselves is asked about on-hit choices (Divine Smite...).
+					engine.interactive = not _should_auto(c)
+					engine.execute(c.id, req.aid, req.get("params", {}))
+					engine.interactive = false
 		"face":
 			# Turn to aim a bullseye lantern (or any beam): free, on your own turn or out of combat.
 			if can_control(peer, c) and (dm or not state.in_combat or engine.is_turn_of(c)):
@@ -1510,6 +1677,28 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			_give(peer, c, engine.C(str(req.get("to", ""))), req)
 		"stash":
 			_stash(peer, c, req)
+		"adv_rest":
+			# Adventure mode: anyone may call a rest for the party, where no enemy is near (long rests at an inn
+			# under the "inn" rule). No restcasting window: the rest is over at once.
+			if not Adventure.on(state) or (not dm and not can_control(peer, c)):
+				return
+			var long_r := bool(req.get("long", false))
+			var rwhy: String = Adventure.rest_problem(engine, long_r)
+			if rwhy == "" and not engine.resting().is_empty():
+				rwhy = "A rest is already under way."
+			if rwhy != "":
+				_tell(peer, rwhy)
+				return
+			engine.log_line("[color=#c8a0ff]🏕 %s calls for a %s rest.[/color]" % [str(c.get("name", "The party")) if not c.is_empty() else "The party", "long" if long_r else "short"])
+			if long_r:
+				engine.long_rest()
+			else:
+				engine.short_rest()
+		"adv_continue":
+			# After a game over, the DM carries on (to raise the fallen, say).
+			if dm and state.get("adv_over", false):
+				state.erase("adv_over")
+				engine.log_line("[color=#a59cb5]The DM takes over: the game goes on.[/color]")
 		"rest_task":
 			# Restcasting window: book time on a downtime task against the character's hour (59:59 at most).
 			if can_control(peer, c):
@@ -1873,7 +2062,18 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 							extra.dc = clampi(int(req.get("dc", 15)), 5, 30)
 						if MapObjects.KINDS[k].get("secret", false):
 							extra.spot = clampi(int(req.get("spot", 15)), 1, 30)
-					if k == "trap":
+					if MapObjects.KINDS[k].get("npc", false):
+						# Someone to talk to (or a bounty board): a made-up name, or one from the DM's NPC library (params).
+						if not engine.creature_at(at).is_empty() or (engine.blocks_move(at) and k == "npc"):
+							status.emit("There's no room there.")
+							return
+						var npc := Quests.default_npc(k)
+						if req.get("params", null) is Dictionary:
+							var lp: Dictionary = req.params.duplicate()
+							lp.erase("nid")
+							Quests.clean_npc_into(npc, lp)
+						MapObjects.place(engine, MapObjects.make(k, at, EngineBase.FLOOR, npc))
+					elif k == "trap":
 						var trp := MapObjects.make_trap(str(req.get("trap", "pit")), at)
 						if req.get("params", null) is Dictionary:
 							MapObjects.clean_trap_into(trp, req.params)
@@ -2048,6 +2248,19 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"dm_handout", "dm_journal", "dm_note":
 			if dm:
 				_table_op(req)
+		"npc_talk":
+			# Talk with an NPC within reach (see "NPCs and quests").
+			if not _npc_talk(peer, c, req):
+				return
+		"quest_accept", "quest_turn_in", "quest_abandon":
+			if not _quest_op(peer, c, req):
+				return
+		"dm_npc":
+			if not dm or not _dm_npc(req):
+				return
+		"dm_quest":
+			if not dm or not _dm_quest(req):
+				return
 		"zz_fault":
 			# Tests only: change something, then hit a script error, to check the game rolls the request back.
 			if not debug_faults:
@@ -2058,6 +2271,11 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 	_check_victory()
 	_broadcast(engine.events)
 	_maybe_run_ai()
+
+## Adventure mode: a party creature outside the fight under way (it walks freely and joins when it acts).
+func _outside_fight(c: Dictionary) -> bool:
+	return not c.is_empty() and state.in_combat and state.get("fight_only", false) and Adventure.on(state) \
+		and str(c.get("team", "")) == "party" and not c.id in state.order
 
 ## The creatures a request is about: "cids" (a multi-selection) or the single "cid".
 func _targets(req: Dictionary) -> Array:
@@ -2074,7 +2292,7 @@ func _targets(req: Dictionary) -> Array:
 ## True if creature c could stand at p: on the map, not in a wall or pit, not on anyone else.
 func _fits(c: Dictionary, p: Vector2i, ignore := "", check_reserve := false) -> bool:
 	for q in engine.occupied_cells(c, p):
-		if not engine.in_bounds(q) or engine.blocks_move(q) or not engine.creature_at(q, ignore).is_empty():
+		if not engine.in_bounds(q) or engine.blocks_move(q) or not engine.creature_at(q, ignore).is_empty() or not Quests.npc_at(state, q).is_empty():
 			return false
 		if check_reserve:
 			for h in state.get("reserve", {}).values():
@@ -2294,7 +2512,8 @@ const UNDO_NAMES := {"dm_hp": "hit points", "dm_set_hp": "set hit points", "dm_f
 	"dm_bg_rect": "map picture aligned", "dm_inspiration": "Inspiration", "dm_short_rest": "a short rest", "dm_long_rest": "a long rest",
 	"dm_finish_rest": "the end of a rest", "dm_object": "an object", "dm_team": "a side switched", "dm_hidden": "hidden or revealed",
 	"roll": "a roll", "dm_call_check": "a check called", "call_roll": "a called check rolled", "dm_call_close": "a called check closed",
-	"dm_contest": "a contest", "dm_door": "a door", "dm_trap": "a trap", "dm_lamp": "a light"}
+	"dm_contest": "a contest", "dm_door": "a door", "dm_trap": "a trap", "dm_lamp": "a light",
+	"npc_talk": "a talk", "dm_npc": "an NPC changed", "dm_quest": "a quest changed", "quest_accept": "a quest taken on", "quest_turn_in": "a quest handed in", "quest_abandon": "a quest given up"}
 
 var _undo: Array = []            # steps, newest last: {"id", "state", "sheets", "label", "peer", "type", "cid"}
 var _undo_open: Dictionary = {}  # the step the request now running will become
@@ -2777,10 +2996,21 @@ func _contest(req: Dictionary) -> bool:
 
 func _check_victory() -> void:
 	var side = engine.side_defeated()
+	var adv := Adventure.on(state)
 	if side == "enemy":
 		engine.log_line("[color=#7fdc7f][b]Victory! All enemies are defeated.[/b][/color]")
 		engine.sfx("victory")
 		engine.end_combat()
+		# Adventure mode: no DM to hand out experience, so it comes at once.
+		if adv and advancement() == "xp" and encounter_xp() > 0:
+			_award_encounter_xp()
+	elif side == "party" and adv:
+		engine.end_combat()
+		if _party_fallen():
+			_game_over()
+		else:
+			engine.log_line("[color=#ff9c8f][b]Everyone in the fight has fallen…[/b] but %s still stands. Get to them before they bleed out![/color]" %
+				", ".join(engine.all_combatants().filter(func(c): return c.kind == "pc" and c.team == "party" and int(c.hp) > 0 and not c.get("dead", false)).map(func(c): return str(c.name))))
 	elif side == "party":
 		engine.log_line("[color=#ff5050][b]The party has fallen…[/b][/color]")
 		engine.sfx("defeat")
@@ -3092,6 +3322,9 @@ func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 		nc.team = mon.get("team", "enemy")
 		if str(mon.get("name", "")) != "":
 			nc.name = str(mon.name)
+		# A band that fights together (an Adventure start's ambushers or goblin camp).
+		if str(mon.get("group", "")) != "":
+			nc.group = str(mon.group).substr(0, 40)
 		if mon.get("hidden", false):
 			_toggle_hidden(cid)
 	# Player characters go to the start points; anyone left over (or standing in a wall) finds a free cell.
@@ -3105,6 +3338,8 @@ func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 		if c.kind != "monster" and not _fits(c, c.pos, c.id):
 			c.pos = _fit_near(c, c.pos)
 	engine.log_line("Map \"%s\" loaded." % state.name)
+	if Adventure.on(state) and is_server():
+		_adventure_begin(live.is_empty())
 	if not missing.is_empty():
 		engine.log_line("[color=#ff9c8f]Unknown monsters skipped: %s[/color]" % ", ".join(missing))
 
@@ -3567,7 +3802,8 @@ func _clear_scenes() -> void:
 # costs a minute at most. Hosting the same name again resumes it (open_campaign).
 
 ## Party-wide settings and the table's clock, kept in `state` and saved with the game.
-const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks"]
+const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks",
+	"quests", "quest_seq", "quest_npc"]
 
 func _game_state() -> Dictionary:
 	var out := {"auto_monsters": auto_monsters}
@@ -3636,6 +3872,21 @@ func _load_game_state(g) -> void:
 	if sh is Dictionary and sh.get("open", false) and sh.get("stock", null) is Array and Inventory.SHOPS.has(str(sh.get("kind", ""))):
 		state.shop = sh.duplicate(true)
 	state.clock = maxi(int(state.get("clock", 0)), int(g.get("clock", 0)))
+	# Quests (see Quests), and when each NPC has more work.
+	if g.get("quests", null) is Array:
+		state.quests = Quests.clean_list(g.quests)
+	var top_q := int(g.get("quest_seq", 0))
+	for q in Quests.list(state):
+		if str(q.id).begins_with("q") and str(q.id).substr(1).is_valid_int():
+			top_q = maxi(top_q, int(str(q.id).substr(1)))
+	state.quest_seq = top_q
+	if g.get("quest_npc", null) is Dictionary:
+		var qn := {}
+		for k in g.quest_npc:
+			var v = g.quest_npc[k]
+			if v is Dictionary and qn.size() < 2000:
+				qn[str(k).substr(0, 80)] = {"n": clampi(int(v.get("n", 0)), 0, 10000), "next": maxi(0, int(v.get("next", 0)))}
+		state.quest_npc = qn
 	if g.get("log", null) is Array:
 		var lines: Array = g.log.filter(func(l): return l is String)
 		state.log = lines.slice(maxi(0, lines.size() - 300))
@@ -3650,7 +3901,72 @@ func _load_game_state(g) -> void:
 func _save_campaign() -> bool:
 	if campaign_name == "" or not is_server() or _backstage or role != "dm":
 		return false
+	var book := _campaign_book()
+	var ok := CharacterStore.save_campaign(campaign_name, book)
+	var was_ok: bool = last_save.ok
+	last_save = {"t": int(book.saved) if ok else int(last_save.t), "ok": ok, "error": CharacterStore.campaign_error}
+	if ok:
+		_save_dirty = false
+		if not was_ok:
+			status.emit("Saving works again: the game is saved.")
+	elif was_ok:
+		status.emit("⚠ The game could NOT be saved: %s. It will keep trying; your last good save is untouched." % CharacterStore.campaign_error)
+	campaign_saved.emit(ok)
+	return ok
+
+## Whether this is a game on this computer only (no network): a solo battle or a solo adventure.
+func is_solo() -> bool:
+	return is_server() and multiplayer.multiplayer_peer is OfflineMultiplayerPeer
+
+## Why the game can't be saved into a slot right now ("" when it can).
+func slot_save_blocked() -> String:
+	if campaign_name == "" or not is_server() or role != "dm":
+		return "This game isn't saved under a name."
+	if _backstage:
+		return "Come back from backstage first."
+	if state.get("adv_over", false):
+		return "The party has fallen: load a save instead."
+	if state.in_combat:
+		return "You can't save during a fight. Finish it first (the game keeps its save from before the fight)."
+	return ""
+
+## Adventure mode: save the game as it stands into slot n (CharacterStore save slots), and write the game's
+## own save too. `label` is an optional note shown on the slot.
+func save_slot(n: int, label := "") -> bool:
+	var why := slot_save_blocked()
+	if why != "":
+		status.emit(why)
+		return false
+	_save_campaign()
+	var book := _campaign_book()
+	book.slot_label = label.strip_edges().substr(0, 60)
+	var ok := CharacterStore.save_slot(campaign_name, n, book)
+	status.emit(("💾 Saved in slot %d." % n) if ok else ("⚠ Couldn't save in slot %d: %s." % [n, CharacterStore.slot_error]))
+	return ok
+
+## Adventure mode: load slot n. It becomes the game's save (the one it replaces is kept as the newest
+## backup) and the game reopens from it, the way a game over reloads (adventure_reload).
+func load_slot(n: int) -> bool:
+	if campaign_name == "" or not is_server():
+		return false
+	var book := CharacterStore.load_slot(campaign_name, n)
+	if book.is_empty():
+		status.emit("Slot %d is empty or can't be read." % n)
+		return false
+	book.erase("slot_label")
+	# The save being replaced can be put back with the host screen's Restore ("undo").
+	CharacterStore.keep_undo(campaign_name)
+	if not CharacterStore.save_campaign(campaign_name, book):
+		status.emit("⚠ Couldn't load slot %d: %s." % [n, CharacterStore.campaign_error])
+		return false
+	var ok := adventure_reload("⟲ Slot %d of \"%s\" is loaded." % [n, campaign_name])
+	return ok
+
+## The whole game as a book to save (see CharacterStore.save_campaign).
+func _campaign_book() -> Dictionary:
 	var book := {"version": 2, "app": VERSION, "saved": int(Time.get_unix_time_from_system()), "seq": _scene_seq}
+	if Adventure.on(state):
+		book.adventure = true
 	if scenes.is_empty():
 		# No scene book: the one map the game has is saved as a scene, and loads back without a book.
 		var only := {"id": "s0", "name": str(state.name), "shown": true, "map": {}, "live": {}}
@@ -3666,17 +3982,7 @@ func _save_campaign() -> bool:
 	book.table = _table_record()
 	# The password stays in the DM's file: it is never part of the state players are sent.
 	book.password = game_password
-	var ok := CharacterStore.save_campaign(campaign_name, book)
-	var was_ok: bool = last_save.ok
-	last_save = {"t": int(book.saved) if ok else int(last_save.t), "ok": ok, "error": CharacterStore.campaign_error}
-	if ok:
-		_save_dirty = false
-		if not was_ok:
-			status.emit("Saving works again: the game is saved.")
-	elif was_ok:
-		status.emit("⚠ The game could NOT be saved: %s. It will keep trying; your last good save is untouched." % CharacterStore.campaign_error)
-	campaign_saved.emit(ok)
-	return ok
+	return book
 
 ## Save the game, then write all of it to one file at `path` for another computer (CharacterStore.export_campaign).
 func export_campaign(path: String) -> bool:
@@ -3690,6 +3996,10 @@ func export_campaign(path: String) -> bool:
 
 ## The timer's tick (or, with `now`, a fight just ended): save if anything changed since the last save.
 func _autosave(now := false) -> void:
+	# Adventure mode keeps the save from before a fight (and never saves a game over), so a party wipe
+	# can be tried again.
+	if Adventure.on(state) and (state.in_combat or state.get("adv_over", false)):
+		return
 	if not autosave_on and not now:
 		return
 	if _save_dirty and role == "dm" and is_server() and campaign_name != "" and not _in_handle and not _backstage:
@@ -3898,7 +4208,7 @@ func _roster_enter(e: Dictionary, owner: int, at = null) -> String:
 	# The stats come from the sheet again (the rules data may have changed since the save); what has happened to
 	# the character stays: damage, spent slots and features, conditions, lasting spells.
 	_apply_sheet(c, sheets[c.id])
-	if state.in_combat and engine.alive(c):
+	if state.in_combat and engine.alive(c) and not state.get("fight_only", false):
 		_join_initiative(c)
 	e.c = c.duplicate(true)
 	_save_dirty = true
@@ -4007,7 +4317,7 @@ func _roster_row(id: String, sheet: Dictionary, c: Dictionary, player: String, a
 const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remove", "dm_hidden", "dm_reveal_all", "dm_move_hidden", "dm_cells",
 	"dm_spawn", "dm_hp", "dm_set_hp", "dm_condition", "dm_exhaustion", "dm_team", "dm_rename", "dm_clear_dead", "dm_resize", "dm_load_map",
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
-	"dm_background", "dm_bg_layer", "dm_bg_rect", "dm_grid_style", "dm_door", "dm_trap", "dm_lamp", "draw", "draw_erase", "draw_clear"]
+	"dm_background", "dm_bg_layer", "dm_bg_rect", "dm_grid_style", "dm_door", "dm_trap", "dm_lamp", "dm_npc", "draw", "draw_erase", "draw_clear"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
 	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "dm_place_character", "dm_owner", "dm_init",
 	"dm_fall", "prepare", "dm_prepare", "dm_mount_mode", "dm_call_check", "call_roll", "dm_call_close", "dm_contest"]
@@ -4473,8 +4783,13 @@ func _commit_gear(c: Dictionary) -> void:
 	_store_for_owner(c, sh, "", {})
 	_broadcast_sheets()
 
-## The shop the DM has open ({} when none).
-func shop() -> Dictionary:
+## The shop the DM has open ({} when none). With `cid`, on an Adventure map: the town shop that character is
+## standing in comes first (Adventure.shop_for).
+func shop(cid := "") -> Dictionary:
+	if cid != "" and Adventure.on(state):
+		var ts: Dictionary = Adventure.shop_for(state, state.combatants.get(cid, {}))
+		if not ts.is_empty():
+			return ts
 	var sh = state.get("shop", {})
 	return sh if sh is Dictionary and sh.get("open", false) else {}
 
@@ -4486,7 +4801,7 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 	var op := str(req.get("op", ""))
 	var fighting: bool = state.in_combat
 	if op in ["buy", "sell"]:
-		if shop().is_empty():
+		if shop(c.id).is_empty():
 			_tell(peer, "There's no shop open.")
 			return
 		if fighting and not dm:
@@ -4514,7 +4829,7 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 			_tell(peer, "That takes an action, and %s has none left." % c.name)
 			return
 	# Attunement waits for a rest unless the DM does it, or has switched on "attune without a rest".
-	var ctx := {"in_combat": fighting, "shop": shop(), "free": dm, "info": Inventory.sheet_info(sheets[c.id]),
+	var ctx := {"in_combat": fighting, "shop": shop(c.id), "free": dm, "info": Inventory.sheet_info(sheets[c.id]),
 		"attune_now": dm or bool(state.get("attune_free", false)), "sheet": sheets[c.id]}
 	# Dropping in play leaves the item on the ground for someone else to pick up.
 	var dropped := {}
@@ -4538,7 +4853,7 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 			var qn := int(req.get("qty", 1))
 			engine.log_line("[color=#ffd166]%s buys %s%s.[/color]" % [c.name, ("%d× " % qn) if qn > 1 else "", Inventory.display_name(probe)])
 		"sell":
-			engine.log_line("[color=#ffd166]%s sells something to the %s.[/color]" % [c.name, str(shop().get("name", "shop"))])
+			engine.log_line("[color=#ffd166]%s sells something to the %s.[/color]" % [c.name, str(shop(c.id).get("name", "shop"))])
 		"drop":
 			engine.log_line("%s drops %s." % [c.name, Inventory.display_name(dropped)])
 		"equip":
@@ -5416,3 +5731,227 @@ static func is_private_ip(ip: String) -> bool:
 	var a := int(p[0])
 	var b := int(p[1])
 	return a == 10 or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31) or (a == 100 and b >= 64 and b <= 127) or (a == 169 and b == 254)
+
+# ================================================================ NPCs and quests (see Quests)
+# NPCs stand on the map (MapObjects kinds "npc" and "board"); a party creature within Quests.TALK_FT talks with one
+# (npc_talk), takes on the work it offers (quest_accept), and hands it in (quest_turn_in) to whoever is waiting
+# for it. Adventure NPCs make their work up the first time someone talks to them; the DM writes quests by hand
+# (dm_quest) and edits NPCs (dm_npc). After every request the game checks the goals (_quest_tick) and, on an
+# Adventure map, puts down the monsters (and the chest) of a quest whose goal has come onto the map.
+
+## The NPC a request points at: req.npc (its nid) or req.at (its cell).
+func _req_npc(req: Dictionary) -> Dictionary:
+	if str(req.get("npc", "")) != "":
+		return Quests.npc_by_nid(state, str(req.npc))
+	if req.get("at", null) is Vector2i:
+		return Quests.npc_at(state, req.at)
+	return {}
+
+## npc_talk {cid, npc}: one of your creatures talks with an NPC within reach. In Adventure mode the NPC makes up
+## the work it has. False when nothing changed.
+func _npc_talk(peer: int, c: Dictionary, req: Dictionary) -> bool:
+	var o := _req_npc(req)
+	if o.is_empty() or (Quests.secret_npc(o) and peer != 1):
+		return false
+	if peer != 1 and (not can_control(peer, c) or not Quests.in_reach(engine, c, o)):
+		_tell(peer, "Walk up to %s to talk." % Quests.npc_name(o))
+		return false
+	return not Quests.ensure_offers(engine, o).is_empty()
+
+## quest_accept / quest_turn_in / quest_abandon {cid, qid, npc}.
+func _quest_op(peer: int, c: Dictionary, req: Dictionary) -> bool:
+	var q := Quests.by_id(state, str(req.get("qid", "")))
+	if q.is_empty() or c.is_empty() or not can_control(peer, c) or str(c.get("team", "")) != "party":
+		return false
+	var o := _req_npc(req)
+	match str(req.type):
+		"quest_accept":
+			if Quests.status_of(q) != "offered" or o.is_empty() or str(o.get("nid", "")) != str(q.get("giver", "")):
+				return false
+			if peer != 1 and not Quests.in_reach(engine, c, o):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(o))
+				return false
+			Quests.accept(engine, q, c)
+		"quest_turn_in":
+			if not Quests.status_of(q) in ["active", "ready"] or o.is_empty():
+				return false
+			if peer != 1 and not Quests.in_reach(engine, c, o):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(o))
+				return false
+			var why := Quests.handin_problem(engine, q, o, c)
+			if why != "":
+				_tell(peer, why)
+				return false
+			_pay_quest(q, c, Quests.npc_name(o))
+		"quest_abandon":
+			if not Quests.status_of(q) in ["active", "ready"]:
+				return false
+			Quests.abandon(engine, q)
+			engine.log_line("[color=#a59cb5]📜 The party gives up on %s. %s still has it on offer.[/color]" % [str(q.title), str(q.get("giver_name", "Its giver"))])
+		_:
+			return false
+	return true
+
+## The party's characters on the map (alive), who share a quest's gold and XP.
+func _quest_party() -> Array:
+	return engine.all_combatants().filter(func(t): return t.kind == "pc" and t.team == "party" and not t.get("dead", false))
+
+## Quest `q` is done: its item handed over, the reward paid. Gold is shared among the party's characters on the
+## map, items go to whoever handed it in (`c`), bonus XP is shared like an encounter's.
+func _pay_quest(q: Dictionary, c: Dictionary, from_name: String) -> void:
+	var r: Dictionary = Quests.complete(engine, q)
+	engine.log_line("[color=#ffd166][b]🏆 Quest complete: %s![/b][/color]" % str(q.title))
+	if str(q.get("done_text", "")) != "":
+		engine.log_line("[color=#e8dcc0][i]%s[/i][/color]" % str(q.done_text).replace("[", "[lb]"))
+	var pcs := _quest_party()
+	if pcs.is_empty() and not c.is_empty():
+		pcs = [c]
+	var gp := int(r.get("gp", 0))
+	if gp > 0 and not pcs.is_empty():
+		var each: int = gp / pcs.size()
+		var extra: int = gp % pcs.size()
+		for i in pcs.size():
+			Inventory.give_cp(pcs[i], (each + (1 if i < extra else 0)) * 100)
+		engine.log_line("[color=#ffd166]💰 %s pays %d gp%s.[/color]" % [from_name, gp, (" (about %d gp each)" % each) if pcs.size() > 1 else ""])
+	var to: Dictionary = c if not c.is_empty() else (pcs[0] if not pcs.is_empty() else {})
+	var got: PackedStringArray = []
+	if not to.is_empty():
+		for e in r.get("items", []):
+			var ent := Inventory.add_entry(to, e)
+			if not ent.is_empty():
+				got.append(Inventory.display_name(ent))
+		if not got.is_empty():
+			to.gear_dirty = true
+			engine.log_line("[color=#ffd166]🎁 %s also receives %s.[/color]" % [str(to.name), ", ".join(got)])
+	var xp := int(r.get("xp", 0))
+	var who: Array = pcs.filter(func(t): return sheets.has(t.id))
+	if xp > 0 and not who.is_empty():
+		_award_xp(who, xp, true)
+	engine.sfx("victory")
+
+## dm_npc {at | npc, params}: change an NPC on the map (name, title, portrait, greeting, story, hidden).
+func _dm_npc(req: Dictionary) -> bool:
+	var o := _req_npc(req)
+	if o.is_empty() or not req.get("params", null) is Dictionary:
+		return false
+	var p: Dictionary = req.params.duplicate()
+	p.erase("nid")   # quests point at it
+	Quests.clean_npc_into(o, p)
+	for q in Quests.list(state):
+		if str(q.get("giver", "")) == str(o.nid):
+			q.giver_name = Quests.npc_name(o)
+		if str(q.get("target", {}).get("to", "")) == str(o.nid):
+			q.target.to_name = Quests.npc_name(o)
+	return true
+
+## dm_quest {op, qid, params, status, obj}: the DM's quests.
+##   save — write a new quest (qid "") or change one (params: title, giver, intro, goal, done_text, dm_note,
+##          reward, target); status — set its status (offered → active gives a parcel to the first party member);
+##   complete — hand it in for the party (the reward is paid); delete; place — put its item in container `obj`.
+func _dm_quest(req: Dictionary) -> bool:
+	var q := Quests.by_id(state, str(req.get("qid", "")))
+	var p: Dictionary = req.get("params", {}) if req.get("params", null) is Dictionary else {}
+	match str(req.get("op", "")):
+		"save":
+			if q.is_empty():
+				q = Quests.make_custom(state, p)
+				status.emit("Quest written: %s." % str(q.title))
+			else:
+				Quests.apply_edit(state, q, p)
+		"status":
+			var to := str(req.get("status", ""))
+			if q.is_empty() or not to in Quests.STATUSES or to == Quests.status_of(q):
+				return false
+			var was := Quests.status_of(q)
+			var pcs := _quest_party()
+			if to == "active" and was == "offered" and not pcs.is_empty():
+				Quests.accept(engine, q, pcs[0])
+			else:
+				q.status = to
+			match to:
+				"ready":
+					engine.log_line("[color=#ffd166]📜 [b]%s[/b]: done! Go back to %s for the reward.[/color]" % [str(q.title), str(q.get("giver_name", "whoever asked"))])
+				"failed":
+					engine.log_line("[color=#ff9c8f]📜 [b]%s[/b] has failed.[/color]" % str(q.title))
+				"done":
+					engine.log_line("[color=#ffd166]📜 [b]%s[/b] is over.[/color]" % str(q.title))
+		"complete":
+			if q.is_empty() or Quests.status_of(q) == "done":
+				return false
+			var pcs2 := _quest_party()
+			var giver := Quests.npc_by_nid(state, str(q.get("giver", "")))
+			_pay_quest(q, pcs2[0] if not pcs2.is_empty() else {}, Quests.npc_name(giver) if not giver.is_empty() else (str(q.get("giver_name", "")) if str(q.get("giver_name", "")) != "" else "The DM"))
+		"delete":
+			if q.is_empty():
+				return false
+			Quests.list(state).erase(q)
+			status.emit("Quest deleted: %s." % str(q.title))
+		"place":
+			var o := MapObjects.by_id(state, str(req.get("obj", "")))
+			if q.is_empty() or o.is_empty() or not MapObjects.kind(o).get("container", false):
+				return false
+			var item := str(q.get("target", {}).get("item", ""))
+			var loot: Dictionary = o.get("loot", {})
+			var gear: Array = loot.get("gear", [])
+			gear.append({"id": Quests.QUEST_ITEM, "qty": 1, "label": item if item != "" else "Quest item", "quest": str(q.id)})
+			loot.gear = gear
+			o.loot = loot
+			status.emit("%s is in the %s now." % [item if item != "" else "The quest item", MapObjects.name_of(o).to_lower()])
+		_:
+			return false
+	return true
+
+## After each request: quest goals met (or lost), and on an Adventure map the monsters of a quest whose goal has
+## come onto the map.
+func _quest_tick(events: Array) -> void:
+	if _backstage or not is_server() or Quests.list(state).is_empty():
+		return
+	var before: int = engine.events.size()
+	for q in Quests.due_spawns(state):
+		_spawn_quest(q)
+	for line in Quests.update(engine):
+		engine.log_line(line)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before))
+
+## Put an Adventure quest's monsters down around its goal (the named leader of a bounty first), and the chest
+## holding the item to recover.
+func _spawn_quest(q: Dictionary) -> void:
+	var t: Dictionary = q.target
+	var at := Quests.target_cell(state, q)
+	if at.x < 0:
+		return
+	t.spawned = true
+	var named := false
+	var i := 0
+	for m in t.get("mids", []):
+		for n in int(m[1]):
+			var probe := CombatantFactory.from_monster("probe", str(m[0]))
+			var spot := _fit_near(probe, at + Vector2i((i % 3) * 2 - 2, (i / 3) * 2 - 1))
+			i += 1
+			if not _fits(probe, spot, "", true):
+				continue
+			var mc: Dictionary = engine.C(add_monster(str(m[0]), spot))
+			mc.quest = str(q.id)
+			mc.group = "q" + str(q.id)
+			if not named and str(t.get("boss", "")) != "" and str(m[0]) == str(t.get("boss_mid", m[0])):
+				mc.name = str(t.boss)
+				named = true
+	if Quests.goal_kind(q) == "fetch" and Quests.carrier(engine, str(q.id)).is_empty() and not Quests.item_on_map(state, str(q.id)):
+		var best := Vector2i(-1, -1)
+		for r in range(2, 6):
+			for dx in range(-r, r + 1):
+				for dy in range(-r, r + 1):
+					var p := at + Vector2i(dx, dy)
+					if best.x < 0 and maxi(absi(dx), absi(dy)) == r and engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR \
+							and engine.creature_at(p).is_empty() and MapObjects.at(state, p).is_empty():
+						best = p
+		if best.x >= 0:
+			var rng := RandomNumberGenerator.new()
+			rng.seed = hash([str(q.id), "chest"])
+			var loot := MapObjects.roll_loot(rng, int(q.get("danger", 1)), false)
+			var gear: Array = loot.get("gear", [])
+			gear.append({"id": Quests.QUEST_ITEM, "qty": 1, "label": str(t.get("item", "Quest item")), "quest": str(q.id)})
+			loot.gear = gear
+			MapObjects.place(engine, MapObjects.make("chest", best, EngineBase.FLOOR, {"loot": loot}))
+	engine.log_line("[color=#ffd166]📜 %s: you're getting close. The %s is marked on the map.[/color]" % [str(q.title), "lair" if Quests.goal_kind(q) == "fetch" else "quarry"])

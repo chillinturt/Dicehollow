@@ -294,7 +294,7 @@ func campaign_backups(game: String) -> Array:
 	if game.strip_edges().validate_filename() == "":
 		return out
 	var path := _campaign_path(game)
-	var names := {"start": "From the start of the last session", "undo": "The save replaced by the last restore"}
+	var names := {"start": "From the start of the last session", "undo": "The save replaced by the last restore or loaded slot"}
 	for k in BACKUP_KINDS:
 		var p: String = path + "." + k
 		var d := _read_campaign_file(p)
@@ -370,6 +370,23 @@ func campaign_summary(game: String) -> Dictionary:
 	var book := load_campaign(game)
 	if book.is_empty():
 		return {}
+	return _summarize(book)
+
+## Whether a saved book is an Adventure-mode game: saved with the flag, or (older saves) a scene on an
+## Adventure map.
+static func book_is_adventure(book: Dictionary) -> bool:
+	if bool(book.get("adventure", false)):
+		return true
+	var scs = book.get("scenes", {})
+	if scs is Dictionary:
+		for sc in scs.values():
+			if sc is Dictionary and sc.get("map", null) is Dictionary:
+				var st = sc.map.get("stream", {})
+				if st is Dictionary and bool(st.get("adv", false)):
+					return true
+	return false
+
+func _summarize(book: Dictionary) -> Dictionary:
 	var implicit: bool = book.get("implicit", false)
 	var act = book.get("scenes", {}).get(str(book.get("active", "")), {})
 	var chars: Array = []
@@ -381,7 +398,8 @@ func campaign_summary(game: String) -> Dictionary:
 				chars.append({"name": str(e.sheet.get("name", "?")), "player": str(e.get("player", "")), "level": Rules.total_level(e.sheet)})
 	return {"scenes": 0 if implicit else book.get("scenes", {}).size(), "at": str(act.get("name", "")) if act is Dictionary else "",
 		"saved": int(book.get("saved", 0)), "characters": chars, "from": campaign_loaded_from,
-		"password": str(book.get("password", "")) if book.get("password", "") is String else ""}
+		"password": str(book.get("password", "")) if book.get("password", "") is String else "",
+		"adventure": book_is_adventure(book)}
 
 func delete_campaign(game: String) -> void:
 	if game.strip_edges().validate_filename() == "":
@@ -389,6 +407,100 @@ func delete_campaign(game: String) -> void:
 	for p in _campaign_sources(game):
 		if FileAccess.file_exists(p):
 			DirAccess.remove_absolute(p)
+	for n in range(1, ADVENTURE_SLOTS + 1):
+		delete_slot(game, n)
+
+## The saved games that are Adventure-mode games (file names), most recently played first.
+func list_adventures() -> Array:
+	var out: Array = []
+	for g in list_campaigns():
+		var s := campaign_summary(g)
+		if not s.is_empty() and s.adventure:
+			out.append([g, int(s.saved)])
+	out.sort_custom(func(a, b): return a[1] > b[1])
+	return out.map(func(e): return e[0])
+
+# ---------------------------------------------------------------- save slots (Adventure mode)
+# Besides its own save (written as it goes), an adventure has ADVENTURE_SLOTS slots the player saves into by
+# hand: <file>.slot1 .. .slotN beside the campaign file, each a whole book. Loading one puts it in as the
+# game's save (CharacterStore.save_campaign, so the save it replaces becomes the newest backup).
+const ADVENTURE_SLOTS := 6
+var slot_error := ""
+
+func _slot_path(game: String, n: int) -> String:
+	return "%s.slot%d" % [_campaign_path(game), n]
+
+## Write `book` into slot n of `game`: a temp copy read back before it replaces the slot. False (see
+## slot_error) when the slot is unchanged.
+func save_slot(game: String, n: int, book: Dictionary) -> bool:
+	slot_error = ""
+	if game.strip_edges().validate_filename() == "" or n < 1 or n > ADVENTURE_SLOTS:
+		slot_error = "there is no such slot"
+		return false
+	DirAccess.make_dir_recursive_absolute(CAMPAIGN_DIR)
+	var path := _slot_path(game, n)
+	var tmp := path + ".tmp"
+	var f = FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		slot_error = "can't write to %s (error %d)" % [ProjectSettings.globalize_path(CAMPAIGN_DIR), FileAccess.get_open_error()]
+		return false
+	f.store_var(book)
+	var werr: int = f.get_error()
+	f.close()
+	if werr != OK or _read_campaign_file(tmp).is_empty():
+		DirAccess.remove_absolute(tmp)
+		slot_error = "the save didn't read back correctly (disk full?)"
+		return false
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	if DirAccess.rename_absolute(tmp, path) != OK:
+		slot_error = "couldn't put the save in place"
+		return false
+	return true
+
+## The book in slot n, or {} for an empty or damaged slot.
+func load_slot(game: String, n: int) -> Dictionary:
+	if game.strip_edges().validate_filename() == "":
+		return {}
+	return _read_campaign_file(_slot_path(game, n))
+
+func delete_slot(game: String, n: int) -> void:
+	if game.strip_edges().validate_filename() == "":
+		return
+	for p in [_slot_path(game, n), _slot_path(game, n) + ".tmp"]:
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
+
+## Every slot of `game`, in order: [{"slot": n, "empty": true}] or the slot's summary (see campaign_summary)
+## with "slot" and "empty": false. A damaged slot shows as {"slot", "empty": false, "broken": true}.
+func list_slots(game: String) -> Array:
+	var out: Array = []
+	for n in range(1, ADVENTURE_SLOTS + 1):
+		var p := _slot_path(game, n)
+		if game.strip_edges().validate_filename() == "" or not FileAccess.file_exists(p):
+			out.append({"slot": n, "empty": true})
+			continue
+		var book := _read_campaign_file(p)
+		if book.is_empty():
+			out.append({"slot": n, "empty": false, "broken": true})
+			continue
+		var s := _summarize(book)
+		s.slot = n
+		s.empty = false
+		s.label = str(book.get("slot_label", ""))
+		out.append(s)
+	return out
+
+## How many slots of `game` hold a save.
+func used_slots(game: String) -> int:
+	return list_slots(game).filter(func(s): return not s.empty).size()
+
+## Keep the game's save as it is now as <file>.undo (offered by the host screen's ⏪ Restore), before
+## something replaces it on purpose (loading a save slot).
+func keep_undo(game: String) -> void:
+	var path := _campaign_path(game)
+	if game.strip_edges().validate_filename() != "" and not _read_campaign_file(path).is_empty():
+		DirAccess.copy_absolute(path, path + ".undo")
 
 # ---------------------------------------------------------------- custom monsters
 
@@ -411,6 +523,47 @@ func save_custom_monster(m: Dictionary) -> void:
 func delete_custom_monster(id: String) -> void:
 	DirAccess.remove_absolute(MONSTER_DIR + "/" + id.validate_filename() + ".json")
 	Data.unregister_monster(id)
+
+# ---------------------------------------------------------------- the DM's NPC library
+
+## NPCs the DM has saved to use again in any game: [{"name", "title", "icon", "color", "greet", "story"}], by name.
+const NPC_LIBRARY := "user://npcs.json"
+const NPC_FIELDS := ["name", "title", "icon", "color", "greet", "story"]
+
+func npc_library() -> Array:
+	if not FileAccess.file_exists(NPC_LIBRARY):
+		return []
+	var arr = JSON.parse_string(FileAccess.get_file_as_string(NPC_LIBRARY))
+	if not arr is Array:
+		return []
+	var out: Array = []
+	for e in arr:
+		if e is Dictionary and str(e.get("name", "")) != "":
+			var o := {}
+			for k in NPC_FIELDS:
+				o[k] = str(e.get(k, ""))
+			out.append(o)
+	return out
+
+## Save NPC `o` (an NPC object or library entry) to the library; one with the same name is replaced.
+func save_npc(o: Dictionary) -> void:
+	var entry := {}
+	for k in NPC_FIELDS:
+		entry[k] = str(o.get(k, ""))
+	if entry.name == "":
+		return
+	var lib := npc_library().filter(func(e): return str(e.name) != str(entry.name))
+	lib.append(entry)
+	lib.sort_custom(func(a, b): return str(a.name).naturalnocasecmp_to(str(b.name)) < 0)
+	_write_npcs(lib)
+
+func delete_npc(npc_name: String) -> void:
+	_write_npcs(npc_library().filter(func(e): return str(e.name) != npc_name))
+
+func _write_npcs(lib: Array) -> void:
+	var f := FileAccess.open(NPC_LIBRARY, FileAccess.WRITE)
+	if f:
+		f.store_string(JSON.stringify(lib, "\t"))
 
 # ---------------------------------------------------------------- map backgrounds
 

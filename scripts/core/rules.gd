@@ -387,6 +387,30 @@ static func derive(ch: Dictionary) -> Dictionary:
 		var shd: String = str((ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}).get("superior_hunters_defense", "uncanny_dodge"))
 		if shd in ["evasion", "uncanny_dodge"]:
 			feats_set[shd] = true
+	# Ranger: Tasha's optional features take the place of the PHB ones unless the sheet picks the PHB ones.
+	var rchs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+	var rl: int = int(cl.get("ranger", 0))
+	var swap_info = func(old_id: String, new_ids: Array) -> void:
+		for i in feature_info.size():
+			if str(feature_info[i].id) == old_id:
+				var src: String = str(feature_info[i].src)
+				feature_info.remove_at(i)
+				var at: int = i
+				for nid in new_ids:
+					var fd2 = Data.feature(nid)
+					feature_info.insert(at, {"id": nid, "name": fd2.get("name", nid), "desc": fd2.get("desc", ""), "src": src, "auto": true})
+					at += 1
+				return
+	if feats_set.has("favored_enemy") and str(rchs.get("ranger_favored", "foe")) != "enemy":
+		feats_set["favored_foe"] = true
+		swap_info.call("favored_enemy", ["favored_foe"])
+	if feats_set.has("natural_explorer") and str(rchs.get("ranger_explorer", "deft")) != "natural":
+		var deft: Array = ["deft_explorer"]
+		if rl >= 6: deft.append("roving")
+		if rl >= 10: deft.append("tireless")
+		for d in deft:
+			feats_set[d] = true
+		swap_info.call("natural_explorer", deft)
 	st.features = feats_set
 	st.feature_info = feature_info
 	for t in mm.tags:
@@ -447,6 +471,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 		if not s in skill_prof:
 			skill_prof.append(s)
 	var expertise: Array = ch.get("expertise", []) + dom.exp
+	# Deft Explorer (Canny): expertise in one skill the ranger is proficient in.
+	if feats_set.has("deft_explorer"):
+		var canny := str(rchs.get("canny_skill", "survival"))
+		if canny in skill_prof and not canny in expertise:
+			expertise.append(canny)
 	var skills: Dictionary = {}
 	var jack = feats_set.has("jack_of_all_trades")
 	for s in Data.SKILLS:
@@ -574,6 +603,8 @@ static func derive(ch: Dictionary) -> Dictionary:
 	var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
 	if feats_set.has("superior_mobility"): speed += 10
 	if feats_set.has("transmuters_stone") and str(chs.get("transmuters_stone", "speed")) == "speed": speed += 10
+	# Roving (Deft Explorer, ranger 6th): +5 ft walking speed (climbing and swimming speeds below).
+	if feats_set.has("roving"): speed += 5
 	# Boots of Striding and Springing: at least 30 ft.
 	speed = maxi(speed, int(mm.speed_min))
 	st.speed = speed
@@ -594,6 +625,9 @@ static func derive(ch: Dictionary) -> Dictionary:
 		st.darkvision = maxi(int(st.darkvision), 60)
 	# Flying speeds that are always on: Wind Soul (Storm sorcerer 18th) 60 ft.
 	st.fly = 60 if feats_set.has("wind_soul") else 0
+	# Roving: climbing and swimming speeds equal to the walking speed.
+	st.climb = speed if feats_set.has("roving") else 0
+	st.swim = speed if feats_set.has("roving") else 0
 	st.stealth_dis = bool(armor.get("stealth_dis", false)) and not eq.get("no_stealth_dis", false)
 
 	# --- initiative
@@ -854,7 +888,8 @@ static func derive(ch: Dictionary) -> Dictionary:
 			["fey_reinforcements", "Fey Reinforcements", 1, "long"],
 			["misty_wanderer", "Misty Wanderer", maxi(1, mods.wis), "long"], ["swarming_dispersal", "Swarming Dispersal", pb, "long"],
 			["writhing_tide", "Writhing Tide", pb, "long"], ["natural_recovery", "Natural Recovery", 1, "long"],
-			["mantle_of_majesty", "Mantle of Majesty", 1, "long"]]:
+			["mantle_of_majesty", "Mantle of Majesty", 1, "long"], ["favored_foe", "Favored Foe", pb, "long"],
+			["tireless", "Tireless", pb, "long"]]:
 		if feats_set.has(row[0]):
 			add_res.call(row[0], row[1], int(row[2]), row[3])
 	# Psionic Power (Psi Warrior, Soulknife): Psionic Energy dice, twice the proficiency bonus.

@@ -27,6 +27,15 @@ func run_turn(c: Dictionary) -> void:
 	if c.get("no_attack", false):
 		_familiar_turn(c)
 		return
+	# A Beast Master's companion with no command moves up beside the nearest enemy and Dodges.
+	if c.get("beast_companion", false) and eng.beast_commanded(c) == "":
+		var foe = _nearest_enemy(c)
+		if allow_move and not foe.is_empty() and eng.dist(c, foe) > 5 and eng.move_budget(c) > 0:
+			_approach(c, foe)
+		if eng.alive(c) and c.hp > 0 and eng.can_pay(c, "action"):
+			eng.execute(c.id, "dodge", {})
+		return
+	_command_beast(c)
 	if use_resources:
 		_pre_buffs(c)
 	for a in eng.get_actions(c):
@@ -111,6 +120,33 @@ func _familiar_turn(c: Dictionary) -> void:
 	eng.execute(c.id, "help", {"targets": [target.id]})
 	if spot != home and eng.move_budget(c) > 0:
 		eng.move(c, home)
+
+## A Beast Master sends its companion in when an enemy is within the beast's reach this turn (its speed plus
+## 5 ft). From 5th level that costs one of the ranger's attacks, so it always pays; before that it costs the
+## ranger's action, so only when the beast hits harder than the ranger's best attack.
+func _command_beast(c: Dictionary) -> void:
+	var o: Dictionary = eng.beast_companion_of(c) if c.get("features", {}).has("rangers_companion") else {}
+	if o.is_empty() or o.hp <= 0:
+		return
+	var a: Dictionary = {}
+	for x in eng.get_actions(c):
+		if x.id == "beast_cmd_attack" and x.enabled:
+			a = x
+	if a.is_empty():
+		return
+	var foe = _nearest_enemy(o)
+	if foe.is_empty() or eng.dist(o, foe) > eng.eff_speed(o) + 5:
+		return
+	if a.cost == "action":
+		var mine := 0.0
+		for atk in eng.attacks_of(c):
+			mine = maxf(mine, _avg_parts(atk.get("damage", [])))
+		var theirs := 0.0
+		for atk in eng.attacks_of(o):
+			theirs = maxf(theirs, _avg_parts(atk.get("damage", [])))
+		if theirs < mine:
+			return
+	eng.execute(c.id, "beast_cmd_attack", {})
 
 func _do(c: Dictionary, plan: Dictionary) -> bool:
 	if plan.has("cell") and plan.cell != c.pos and plan.get("move", true):

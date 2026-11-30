@@ -49,6 +49,10 @@ const HABITATS := {
 		"giant_eagle", "air_elemental", "stone_giant", "ettin", "troll", "wight", "ghost", "specter", "ogre"],
 	"graveyard": ["skeleton", "zombie", "ogre_zombie", "ghoul", "ghast", "shadow", "specter", "will_o_wisp", "wight", "wraith",
 		"vampire_spawn", "mummy", "banshee", "ghost", "cultist", "cult_fanatic", "acolyte", "priest", "giant_rat", "swarm_of_rats", "cat", "wolf"],
+	# The world beneath the world (an Adventure map's wild start).
+	"underdark": ["drow", "duergar", "grick", "carrion_crawler", "nothic", "spectator", "giant_spider", "giant_wolf_spider", "stirge", "gray_ooze",
+		"ochre_jelly", "black_pudding", "rust_monster", "gelatinous_cube", "giant_rat", "swarm_of_rats", "chuul", "mimic", "phase_spider",
+		"troll", "kobold", "bugbear", "shadow", "ghoul", "basilisk", "minotaur", "earth_elemental"],
 	"mountain": ["griffon", "hippogriff", "giant_eagle", "manticore", "harpy", "wyvern", "chimera", "young_red_dragon", "stone_giant",
 		"hill_giant", "ogre", "ettin", "orc", "goblin", "hobgoblin", "kobold", "gorgon", "basilisk", "air_elemental", "earth_elemental",
 		"giant_elk", "lion", "giant_hyena", "gnoll", "dire_wolf", "wolf", "scout", "veteran", "bandit", "bandit_captain", "giant_ape", "oni"],

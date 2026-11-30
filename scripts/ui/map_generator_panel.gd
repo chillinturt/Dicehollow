@@ -49,6 +49,8 @@ func _init(selected_pc_ids: Array = []) -> void:
 		settings = remembered.settings.duplicate(true)
 		party_mode = remembered.party_mode
 		custom_party = remembered.custom_party.duplicate(true)
+	if not settings.has("adventure_start"):
+		settings.adventure_start = "random"
 	# Characters on the map: the DM's selection if it holds any, otherwise everyone.
 	var pcs := _pcs()
 	for c in pcs:
@@ -411,6 +413,25 @@ func _build_environment() -> VBoxContainer:
 	_slider(endless_box, "Largest size", "endless_max", 40, MapStream.MAX_LIMIT, 10, func(x): return "%d sq per side" % int(x),
 		"Past this, ground far behind the party is dropped (it comes back freshly made if they return)")
 	_slider(endless_box, "Wandering monsters", "endless_foes", 0, 1, 0.05, _pct, "Chance that each new stretch of ground holds a few monsters (an easy group for the party)")
+	var tc := UIKit.check("Treasure in new ground: each wandering group guards a chest", bool(settings.get("endless_loot", false)), func(p): settings.endless_loot = p; _changed())
+	tc.tooltip_text = "Off: new ground holds no treasure at all (crates are empty). On: crates follow the Loot setting, and every wandering group has a chest beside it."
+	endless_box.add_child(tc)
+	_section(endless_box, "Adventure mode")
+	var ac := UIKit.check("Adventure mode: play like an RPG, no DM needed", bool(settings.get("adventure", false)), func(p):
+		settings.adventure = p
+		if p:
+			settings.endless = true
+			if float(settings.get("endless_foes", 0.0)) <= 0.0:
+				settings.endless_foes = 0.5
+		_changed())
+	ac.tooltip_text = "An endless map where the land changes as you travel (forest, mountains, swamp, snow, graveyards, caves), towns have shops and an inn, monsters get tougher every 300 ft from the start, and fights start by themselves when a group spots you. Treasure comes with every group, XP is awarded automatically, and a party wipe is game over."
+	endless_box.add_child(ac)
+	var so: OptionButton = UIKit.option(Adventure.STARTS, str(settings.get("adventure_start", "random")), func(id): settings.adventure_start = str(id); _changed())
+	so.tooltip_text = "Where the party sets out. Town: in a town square with work on offer. Ambush: robbers attack on the road (their strongbox is nearby), and the road leads to a town. Wilds: by a cave down into the Underdark, where a gnome has a job for you. Goblin camp: a deadly war band with its chief's hoard, close by. Open country: the old start, a town to the east."
+	endless_box.add_child(so)
+	var rests: Array = [["safe", "Rest anywhere no enemy is near"], ["inn", "Short rests anywhere safe, long rests only at an inn"]]
+	endless_box.add_child(UIKit.option(rests, str(settings.get("adventure_rest", "safe")), func(id): settings.adventure_rest = str(id); _changed()))
+	endless_box.add_child(_note("Adventure mode turns on Endless and works best with XP levelling (switched on for you). Start a level-1 party and explore: loot, level up, and head back to town to shop and rest."))
 	v.add_child(endless_box)
 	endless_note = _note("Endless works for outdoor terrain, caves and town streets.")
 	v.add_child(endless_note)
@@ -671,7 +692,7 @@ func _update_summary() -> void:
 			bits.append("no loot")
 		else:
 			bits.append("[color=#ffd166]%s loot%s[/color]" % [lv.name, (" (%d gp in coin)" % int(gp)) if gp >= 1 else ""])
-		if result.has("stream"): bits.append("[color=#8fd0ff]endless (grows to %d squares a side)[/color]" % int(result.stream.max))
+		if result.has("stream"): bits.append("[color=#8fd0ff]%s (grows to %d squares a side)[/color]" % ["Adventure mode" if result.stream.get("adv", false) else "endless", int(result.stream.max)])
 		lines.append("  " + "  ·  ".join(bits))
 	var taverns: Array = []
 	var others := 0
