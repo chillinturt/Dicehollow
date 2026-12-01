@@ -22,6 +22,7 @@ extends RefCounted
 ## stock, made the first time someone walks in), "seen_danger" / "seen_town" (for the log), "psize".
 
 const SIGHT := 12            # how far (in squares) a wandering monster notices someone: 60 ft
+const ALLY_HEAR := 6         # a party member this close (30 ft) to an ally in a fight hears it and joins, walls or not
 const DANGER_STEP := 60      # squares per danger level: 300 ft
 const REGION := 4            # chunks per region side (80 squares)
 const TOWN_CHANCE := 0.2     # chance a region holds a town
@@ -556,6 +557,15 @@ static func spotters(eng: EngineBase, c: Dictionary) -> Array:
 		return []
 	return _foes(eng).filter(func(o): return notices(eng, o, c))
 
+## Whether party creature `p` (outside a fight) is near enough to ally `a` (in it) to come to its aid: within
+## SIGHT squares with a clear line between them, or within ALLY_HEAR squares (it hears the fight through walls).
+static func near_ally(eng: EngineBase, p: Dictionary, a: Dictionary) -> bool:
+	if p.id == a.id or not p.has("pos") or not a.has("pos") or not eng.same_space(p, a) or eng.in_rope(p) or eng.in_rope(a):
+		return false
+	var d: Vector2i = p.pos - a.pos
+	var dist := maxi(absi(d.x), absi(d.y))
+	return dist <= ALLY_HEAR or (dist <= SIGHT and eng.los(p, a))
+
 ## Groups of enemies: the same "group" tag (a wandering group), or standing within 5 squares of each other.
 static func groups(eng: EngineBase, foes: Array) -> Array:
 	var n := foes.size()
@@ -620,10 +630,13 @@ static func tick(eng: EngineBase) -> Dictionary:
 				for o in outside:
 					join.append(o.id)
 					foe_in.append(o)
+		# A party creature near an ally in the fight comes to its aid too.
+		var ally_in: Array = party.filter(func(p): return in_fight(s, p))
 		for p in party:
 			if in_fight(s, p):
 				continue
-			if foe_in.any(func(o): return notices(eng, p, o) or notices(eng, o, p)):
+			if foe_in.any(func(o): return notices(eng, p, o) or notices(eng, o, p)) \
+					or ally_in.any(func(a): return near_ally(eng, p, a)):
 				join.append(p.id)
 		return {"join": join} if not join.is_empty() else {}
 	var start: Array = []
@@ -678,6 +691,11 @@ static func tick(eng: EngineBase) -> Dictionary:
 					best = p
 		if not best.is_empty():
 			start.append(best.id)
+	# Party members near one already in it come to their aid.
+	var allies_in: Array = party.filter(func(p): return p.id in start)
+	for p in party:
+		if not p.id in start and allies_in.any(func(a): return near_ally(eng, p, a)):
+			start.append(p.id)
 	return {"start": start, "surprised": surprised, "spot": spot}
 
 ## Why the party can't rest here ("" when it can). `long`: a long rest.

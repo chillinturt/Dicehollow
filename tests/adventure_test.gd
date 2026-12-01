@@ -247,6 +247,18 @@ func _fights() -> void:
 	blind.hp = int(blind.hp) - 1
 	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
 	check(st.in_combat and blind.id in st.order and (blind.get("surprised", false) or str(st.get("log", [])).contains("Surprised: ")), "attacking it starts a fight, and it is surprised")
+	check(not friend.id in st.order, "a party member far off stays out of it")
+	# An ally near someone in the fight comes to their aid (the friend is blinded, so it can't see the goblin).
+	Session.engine.add_effect(friend, {"name": "Blinded", "cond": "blinded", "rounds": 100})
+	friend.pos = _open_near(st, hero.pos + Vector2i(-4, 0))
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(friend.id in st.order, "a party member near an ally in the fight joins it")
+	Session.request({"type": "dm_end_combat"})
+	# At the start too: an ally beside the one attacked is in the fight from the first round.
+	friend.pos = _open_near(st, hero.pos + Vector2i(-3, 0))
+	blind.hp = int(blind.hp) - 1
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(st.in_combat and hero.id in st.order and friend.id in st.order, "an ally near the fight's start is in it from the start")
 	Session.request({"type": "dm_end_combat"})
 
 # ================================================================ rests and shops
