@@ -20,6 +20,8 @@ const MANEUVERS_KNOWN := {3: 3, 7: 5, 10: 7, 15: 9}
 const METAMAGIC_KNOWN := {3: 2, 10: 3, 17: 4}
 const INVOCATIONS_KNOWN := {2: 2, 5: 3, 7: 4, 9: 5, 12: 6, 15: 7, 18: 8}
 const INFUSIONS_ACTIVE := {2: 2, 6: 3, 10: 4, 14: 5, 18: 6}
+## Infusions an artificer knows (TCoE p.12): 4 at 2nd level, 6 at 6th, 8 at 10th, 10 at 14th, 12 at 18th.
+const INFUSIONS_KNOWN := {2: 4, 6: 6, 10: 8, 14: 10, 18: 12}
 const EXPERTISE_BY_CLASS := {"rogue": {1: 2, 6: 4}, "bard": {3: 2, 10: 4}}
 ## Skills a class grants when you multiclass into it (PHB p.164).
 const MC_SKILLS := {"bard": 1, "ranger": 1, "rogue": 1}
@@ -361,11 +363,16 @@ static func option_limits(ch: Dictionary) -> Array:
 		var opts := {}
 		var boon := pact_boon_of(ch, f)
 		for k in Data.INVOCATIONS:
-			if invocation_unmet(k, int(cl.get("warlock", 0)), boon) == "" or k in ch.get("invocations", []):
+			if invocation_unmet(k, int(cl.get("warlock", 0)), boon, knows_eldritch_blast(ch)) == "" or k in ch.get("invocations", []):
 				opts[k] = Data.INVOCATIONS[k]
 		out.append({"key": "invocations", "title": "Eldritch Invocations", "options": opts, "limit": inv})
 	if f.has("infuse_item"):
-		out.append({"key": "infusions", "title": "Infusions (active)", "options": Data.INFUSIONS, "limit": table_count(INFUSIONS_ACTIVE, int(cl.get("artificer", 0)))})
+		# Only infusions the artificer is high enough level for (Radiant Weapon: 6th), plus any already picked.
+		var iopts := {}
+		for k in Data.INFUSIONS:
+			if int(cl.get("artificer", 0)) >= int(Inventory.INFUSION_LEVEL.get(k, 2)) or k in ch.get("infusions", []):
+				iopts[k] = Data.INFUSIONS[k]
+		out.append({"key": "infusions", "title": "Infusions known (%d items infused at a time)" % table_count(INFUSIONS_ACTIVE, int(cl.get("artificer", 0))), "options": iopts, "limit": table_count(INFUSIONS_KNOWN, int(cl.get("artificer", 0)))})
 	for o in out:
 		o["chosen"] = ch.get(o.key, []).size()
 	return out
@@ -385,8 +392,23 @@ const INVOCATION_PREREQ := {
 	"bond_of_the_talisman": {"level": 12, "pact": "talisman"},
 }
 
+## Invocations that change Eldritch Blast, which the warlock must know (PHB p.110, XGtE p.56-57).
+const EB_INVOCATIONS := ["agonizing_blast", "repelling_blast", "eldritch_spear", "grasp_of_hadar", "lance_of_lethargy"]
+
+## Whether `ch` knows Eldritch Blast (as a warlock cantrip, from a Book of Shadows, or a feat).
+static func knows_eldritch_blast(ch: Dictionary) -> bool:
+	for k in ch.get("spells", {}):
+		if "eldritch_blast" in ch.spells[k]:
+			return true
+	for fid in ch.get("feat_spells", {}):
+		if ch.feat_spells[fid] is Dictionary and "eldritch_blast" in ch.feat_spells[fid].get("spells", []):
+			return true
+	return false
+
 ## What invocation `id` still needs ("" when a warlock of `level` with pact boon `boon` may take it).
-static func invocation_unmet(id: String, level: int, boon: String) -> String:
+static func invocation_unmet(id: String, level: int, boon: String, knows_eb := true) -> String:
+	if id in EB_INVOCATIONS and not knows_eb:
+		return "the Eldritch Blast cantrip"
 	var p: Dictionary = INVOCATION_PREREQ.get(id, {})
 	if level < int(p.get("level", 0)):
 		return "warlock level %d" % int(p.level)
@@ -405,15 +427,22 @@ static func pact_boon_of(ch: Dictionary, features: Dictionary = {}) -> String:
 ## Fighting styles each class may pick from (PHB, plus the Tasha's styles the game has). The fighter (and the
 ## Fighting Initiate feat) can take any; the College of Swords bard only Dueling or Two-Weapon Fighting.
 const CLASS_STYLES := {
-	"paladin": ["defense", "dueling", "great_weapon_fighting", "protection", "interception", "blind_fighting"],
-	"ranger": ["archery", "defense", "dueling", "two_weapon_fighting", "thrown_weapon_fighting", "blind_fighting"],
+	"paladin": ["defense", "dueling", "great_weapon_fighting", "protection", "interception", "blind_fighting", "blessed_warrior"],
+	"ranger": ["archery", "defense", "dueling", "two_weapon_fighting", "thrown_weapon_fighting", "blind_fighting", "druidic_warrior"],
 	"swords": ["dueling", "two_weapon_fighting"],
 }
 
+const CLASS_ONLY_STYLES := ["blessed_warrior", "druidic_warrior"]
+
 ## The fighting styles this character's classes and feats let it choose from.
 static func style_options(ch: Dictionary, cl: Dictionary, feats: Array) -> Dictionary:
+	# Blessed Warrior (paladin) and Druidic Warrior (ranger) belong to their class (TCoE p.53, p.57).
 	if int(cl.get("fighter", 0)) >= 1 or "fighting_initiate" in feats:
-		return Data.FIGHTING_STYLES
+		var all: Dictionary = {}
+		for k in Data.FIGHTING_STYLES:
+			if not k in CLASS_ONLY_STYLES or (k == "blessed_warrior" and int(cl.get("paladin", 0)) >= 2) or (k == "druidic_warrior" and int(cl.get("ranger", 0)) >= 2) or k in ch.get("fighting_styles", []):
+				all[k] = Data.FIGHTING_STYLES[k]
+		return all
 	var ok: Array = []
 	if int(cl.get("paladin", 0)) >= 2: ok.append_array(CLASS_STYLES.paladin)
 	if int(cl.get("ranger", 0)) >= 2: ok.append_array(CLASS_STYLES.ranger)
@@ -565,6 +594,15 @@ static func feature_choices(features: Array) -> Array:
 		var hl: Array = Rules.HUNTERS_LORE_SKILLS.map(func(k): return [k, Data.pretty(k)])
 		out.append({"key": "lore_skill_a", "title": "Hunter's Lore: first skill", "items": hl, "default": "perception"})
 		out.append({"key": "lore_skill_b", "title": "Hunter's Lore: second skill", "items": hl, "default": "survival"})
+	if "dedicated_weapon" in features:
+		var dw: Array = [["", "None"]] + Rules.dedicatable_weapons().map(func(k): return [k, str(Data.item(k).get("name", Data.pretty(k)))])
+		out.append({"key": "dedicated_weapon", "title": "Dedicated Weapon: a weapon you are proficient with becomes a monk weapon", "items": dw, "default": ""})
+	if "natural_recovery" in features:
+		var lands: Array = Rules.LAND_SPELLS.keys().map(func(k): return [k, str(k).capitalize()])
+		out.append({"key": "land_type", "title": "Circle of the Land: your land (circle spells from 3rd level)", "items": lands, "default": "forest"})
+	if "training_in_war_and_song" in features:
+		var bw: Array = Rules.bladesinger_weapons().map(func(k): return [k, str(Data.item(k).get("name", Data.pretty(k)))])
+		out.append({"key": "bladesong_weapon", "title": "Training in War and Song: one-handed melee weapon", "items": bw, "default": "rapier"})
 	if "armor_model" in features:
 		out.append({"key": "armor_model", "title": "Armor model", "items": [["guardian", "Guardian (Thunder Gauntlets, Defensive Field)"], ["infiltrator", "Infiltrator (Lightning Launcher, +5 ft speed)"]], "default": "guardian"})
 	# Divine Domains.

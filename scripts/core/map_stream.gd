@@ -73,6 +73,13 @@ static func clean(st) -> Dictionary:
 		sp.append(str(k))
 	out.spawned = sp.slice(-400)
 	out.grown = int(st.get("grown", 0))
+	var parked: Array = []
+	for e in st.get("parked", []):
+		if e is Dictionary and e.get("c", null) is Dictionary and e.c.get("pos", null) is Vector2i and str(e.c.get("id", "")) != "" \
+				and e.get("o", null) is Array and e.o.size() == 2:
+			parked.append({"c": e.c.duplicate(true), "o": [int(e.o[0]), int(e.o[1])]})
+	if not parked.is_empty():
+		out.parked = parked.slice(-PARK_MAX)
 	out.treasure = bool(st.get("treasure", false)) or bool(st.get("adv", false))
 	if bool(st.get("adv", false)):
 		out.adv = true
@@ -231,6 +238,7 @@ static func _grow(eng: EngineBase, st: Dictionary, side: String, out: Dictionary
 	out.rects.append(rect)
 	st.grown = int(st.get("grown", 0)) + 1
 	_fill(eng, st, rect, out)
+	_unpark(eng, st, rect, out)
 
 ## Drop `n` columns / rows on `side` to keep the map under its size limit. Refused (false) while a living
 ## creature stands in them, or a party creature is close enough to see the edge move.
@@ -247,15 +255,30 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 	# Kept wider than the grow-ahead distance, so trimming a side never brings the party within ahead() of it.
 	var guard := strip.grow(maxi(LOOK, ahead(st)) + 2)
 	var bodies: Array = eng.all_combatants() + s.get("reserve", {}).values()
+	var pinned := _quest_pinned(s)
+	# Monsters left on the strip are stored off the map and come back with their ground (see _park / _unpark).
+	var leave: Array = []
 	for c in bodies:
 		if not c.has("pos"):
 			continue
-		var live: bool = eng.alive(c) and not c.get("dead", false)
-		for q in eng.occupied_cells(c):
-			if live and strip.has_point(q):
+		if not (eng.alive(c) and not c.get("dead", false)):
+			continue
+		var cells: Array = eng.occupied_cells(c)
+		if c.get("team", "") == "party" and cells.any(func(q): return guard.has_point(q)):
+			return false
+		if cells.any(func(q): return strip.has_point(q)):
+			if not _parkable(eng, c, pinned):
 				return false
-			if live and c.get("team", "") == "party" and guard.has_point(q):
-				return false
+			if not c in leave:
+				leave.append(c)
+	for c in leave:
+		if str(c.get("quest", "")) != "":
+			# A quest's monsters already come back as a group when the party returns (Quests.creature_gone).
+			if not out.has("remove"):
+				out.remove = []
+			out.remove.append(str(c.id))
+		else:
+			_park(eng, st, c)
 	# What's left in the strip goes: corpses of monsters (the caller removes them), loose items, objects, zones.
 	for c in eng.all_combatants():
 		if c.get("kind", "") != "pc" and not eng.alive(c) and strip.has_point(c.pos):
@@ -284,6 +307,98 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 		for f in out.foes:
 			f.pos += d
 	return true
+
+# ================================================================ monsters off the map
+
+## How many monsters an endless map remembers off the map (the oldest are forgotten first).
+const PARK_MAX := 200
+
+## Creatures a quest names by id (a DM's "defeat these" quest): they never leave the map, or the quest
+## would count them as defeated.
+static func _quest_pinned(s: Dictionary) -> Dictionary:
+	var out := {}
+	for q in s.get("quests", []):
+		if q is Dictionary and q.get("target", null) is Dictionary:
+			for cid in q.target.get("cids", []):
+				out[str(cid)] = true
+	return out
+
+## Whether creature c may leave the map with the ground it stands on: a monster that is out of any fight,
+## not hidden by the DM, not part of a mount / rider pair, nobody's summons and not pinned by a quest.
+static func _parkable(eng: EngineBase, c: Dictionary, pinned: Dictionary) -> bool:
+	var s: Dictionary = eng.s
+	if str(c.get("team", "")) == "party" or str(c.get("kind", "")) == "pc":
+		return false
+	if s.get("reserve", {}).has(c.id) or not s.combatants.has(c.id) or pinned.has(str(c.id)):
+		return false
+	if s.get("in_combat", false) and c.id in s.get("order", []):
+		return false
+	if c.has("mount") or c.has("rider") or str(c.get("summoner", "")) != "" or eng.in_rope(c):
+		return false
+	return true
+
+## Take monster c off the map and remember it: "o" is the map origin at the time, so its cells can be
+## put back in place however far the map has moved since.
+static func _park(eng: EngineBase, st: Dictionary, c: Dictionary) -> void:
+	if c.get("conc", {}) is Dictionary and not c.get("conc", {}).is_empty():
+		eng.end_concentration(c, true)
+	eng.s.combatants.erase(c.id)
+	var idx: int = eng.s.get("order", []).find(c.id)
+	if idx >= 0 and not eng.s.get("in_combat", false):
+		eng.s.order.remove_at(idx)
+	if not st.get("parked", null) is Array:
+		st.parked = []
+	st.parked.append({"c": c, "o": [int(st.ox), int(st.oy)]})
+	if st.parked.size() > PARK_MAX:
+		st.parked = st.parked.slice(-PARK_MAX)
+
+## New ground in local rect r: remembered monsters that stood there come back (near their spot if it is
+## taken). Their ids go in out.back.
+static func _unpark(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -> void:
+	var parked = st.get("parked", null)
+	if not parked is Array or parked.is_empty():
+		return
+	var s: Dictionary = eng.s
+	var keep: Array = []
+	for e in parked:
+		var c: Dictionary = e.c
+		var d := Vector2i(int(e.o[0]) - int(st.ox), int(e.o[1]) - int(st.oy))
+		var at: Vector2i = c.pos + d
+		if not r.has_point(at):
+			keep.append(e)
+			continue
+		var spot = _park_spot(eng, c, at, r)
+		if spot == null:
+			keep.append(e)
+			continue
+		shift_in_place(c, d)
+		c.pos = spot
+		if s.combatants.has(c.id):
+			c.id = eng.new_id("m")
+		s.combatants[c.id] = c
+		if not out.has("back"):
+			out.back = []
+		out.back.append(str(c.id))
+	st.parked = keep
+
+## A free cell for c at `at` or close by, inside r: the cell itself, then rings up to 4 out.
+static func _park_spot(eng: EngineBase, c: Dictionary, at: Vector2i, r: Rect2i):
+	for rad in 5:
+		for dy in range(-rad, rad + 1):
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dy)) != rad:
+					continue
+				var p := at + Vector2i(dx, dy)
+				if not r.has_point(p):
+					continue
+				var ok := true
+				for q in eng.occupied_cells(c, p):
+					if not eng.in_bounds(q) or eng.blocks_move(q) or not eng.creature_at(q).is_empty() or not Quests.npc_at(eng.s, q).is_empty():
+						ok = false
+						break
+				if ok:
+					return p
+	return null
 
 ## Change the map to nw × nh with everything on it moved by `d` (cells, ground, fog memory, props, labels, and
 ## every Vector2i anywhere in the state: creatures, zones, items, objects, ropes, start points...). Whatever ends

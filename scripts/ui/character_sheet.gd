@@ -391,7 +391,7 @@ func _tab_spells() -> void:
 				var always: bool = sid in e.get("bonus_spells", [])
 				var tag: String = "  [color=#5cc892](always prepared)[/color]" if always else ""
 				if e.has("feat"):
-					tag = ("  [color=#5cc892](free once per long rest%s)[/color]" % (", or with a slot" if e.get("slot_cast", false) else "")) if lv > 0 else ""
+					tag = ("  [color=#5cc892](%s%s)[/color]" % [str(e.get("free_text", "free once per long rest")), ", or with a slot" if e.get("slot_cast", false) else ""]) if lv > 0 else ""
 				txt += "• [b]%s[/b]%s  [color=#a59cb5]%s[/color]\n" % [sp.get("name", sid), tag, str(sp.get("summary", "")).replace("[", "(")]
 		if not (e.get("rituals", []) as Array).is_empty():
 			txt += "[color=#c8a0ff]Rituals (cast only as rituals)[/color]\n" + ", ".join((e.rituals as Array).map(func(x): return Data.spell(x).get("name", x))) + "\n"

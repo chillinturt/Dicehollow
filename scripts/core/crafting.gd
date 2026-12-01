@@ -660,6 +660,9 @@ static func is_master_scrivener(sh: Dictionary) -> bool:
 
 ## The Wizardly Quill (Order of Scribes, 2nd level): copying a spell into the spellbook takes 2 minutes per level.
 static func has_wizardly_quill(sh: Dictionary) -> bool:
+	# A combatant carries class_levels + subclasses; a sheet carries a classes list.
+	if int(sh.get("class_levels", {}).get("wizard", 0)) >= 2 and str(sh.get("subclasses", {}).get("wizard", "")) == "scribes":
+		return true
 	for c in sh.get("classes", []):
 		if str(c.get("id", "")) == "wizard" and str(c.get("subclass", "")) == "scribes" and int(c.get("level", 0)) >= 2:
 			return true

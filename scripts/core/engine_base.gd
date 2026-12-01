@@ -998,10 +998,26 @@ func check_adv(c: Dictionary, ab: String) -> bool:
 	return ab == "cha" and has_tag(c, "living_legend")
 
 ## Peerless Athlete: Athletics and Acrobatics. Living Legend: every Charisma check.
+## Mind Sharpener (artificer infusion): worn armor or robes let a creature that failed a concentration save use its
+## reaction and a charge to succeed instead. True when it did.
+func _mind_sharpener(t: Dictionary) -> bool:
+	if not t.get("inventory", null) is Array or not can_react(t):
+		return false
+	for e in t.inventory:
+		if str(e.get("infused", "")) == "mind_sharpener" and e.get("eq", false) and int(e.get("charges", 0)) > 0:
+			e.charges = int(e.charges) - 1
+			use_reaction(t)
+			log_line("  %s's Mind Sharpener jolts them back to focus (%d charge%s left)." % [nm(t), int(e.charges), "" if int(e.charges) == 1 else "s"])
+			return true
+	return false
+
 func skill_adv(c: Dictionary, skill: String) -> bool:
 	if skill == "stealth" and has_tag(c, "trickster_blessing"):
 		return true
 	if skill in ["athletics", "acrobatics"] and has_tag(c, "peerless_athlete"):
+		return true
+	# Bladesong (Bladesinging 2nd): advantage on Dexterity (Acrobatics) checks.
+	if skill == "acrobatics" and has_tag(c, "bladesong"):
 		return true
 	if skill == "perception" and has_tag(c, "surge_eye"):
 		return true
@@ -1386,7 +1402,7 @@ const FIX_NAMES := {
 	"protective_field": "Protective Field", "shadowy_dodge": "Shadowy Dodge", "spectral_defense": "Spectral Defense",
 	"armor_of_hexes": "Armor of Hexes", "restore_balance": "Restore Balance", "projected_ward": "Projected Ward",
 	"combat_inspiration": "Combat Inspiration", "retaliation": "Retaliation", "storms_fury": "Storm's Fury",
-	"swarming_dispersal": "Swarming Dispersal", "favored_foe": "Favored Foe",
+	"swarming_dispersal": "Swarming Dispersal", "favored_foe": "Favored Foe", "magical_inspiration": "Magical Inspiration",
 	"shield": "Shield", "absorb_elements": "Absorb Elements", "silvery_barbs": "Silvery Barbs", "counterspell": "Counterspell",
 	"feather_fall": "Feather Fall", "hellish_rebuke": "Hellish Rebuke", "temporal_shunt": "Temporal Shunt",
 	"guidance": "Guidance",
@@ -1477,6 +1493,7 @@ static func fix_owned(c: Dictionary) -> Array:
 			out.append(fid)
 	# Anyone can be handed these by an ally.
 	out.append("bardic_inspiration")
+	out.append("magical_inspiration")
 	out.append("emboldening_bond")
 	out.append("protective_bond")
 	out.append("guidance")
@@ -2987,7 +3004,7 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	elif not t.conc.is_empty() and dealt > 0:
 		var dc = maxi(10, dealt / 2)
 		log_line("  %s must maintain concentration (DC %d)." % [nm(t), dc])
-		if not saving_throw(t, "con", dc, {}, {"concentration": true}):
+		if not saving_throw(t, "con", dc, {}, {"concentration": true}) and not _mind_sharpener(t):
 			end_concentration(t)
 	# Thunderbolt Strike (Tempest Domain 6th): lightning damage pushes a Large or smaller foe up to 10 ft away.
 	if not src.is_empty() and src.get("features", {}).has("thunderbolt_strike") and _has_type(parts, "lightning") and not "lightning" in immune \

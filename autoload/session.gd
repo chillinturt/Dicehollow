@@ -734,9 +734,15 @@ func _player_state() -> Dictionary:
 	# The calendar's schedule (when the next raid or boss comes, and what) stays with the host until the warning.
 	var cal = state.get("cal", null)
 	var hide_cal: bool = cal is Dictionary and not cal.is_empty()
-	if not hide_objs and not hide_notes and not hide_cal:
+	# Monsters kept off an endless map (MapStream._park) stay with the host.
+	var strm = state.get("stream", null)
+	var hide_parked: bool = strm is Dictionary and strm.has("parked")
+	if not hide_objs and not hide_notes and not hide_cal and not hide_parked:
 		return state
 	var st := state.duplicate(false)
+	if hide_parked:
+		st.stream = strm.duplicate(false)
+		st.stream.erase("parked")
 	if hide_cal:
 		st.cal = GameCalendar.for_players(cal)
 	if hide_objs:
@@ -1229,6 +1235,11 @@ func _stream_update(events: Array, toward: Array = []) -> Vector2i:
 		if not t.is_empty():
 			Quests.creature_gone(state, t)
 			_remove_creature(t)
+	# Monsters that left the map with their ground are back where they were.
+	for id in res.get("back", []):
+		var b: Dictionary = engine.C(str(id))
+		if not b.is_empty() and state.in_combat and not state.get("fight_only", false) and engine.alive(b):
+			_join_initiative(b)
 	var named := {}
 	for f in res.get("foes", []):
 		var probe := CombatantFactory.from_monster("probe", str(f.mid))
@@ -1429,6 +1440,8 @@ func add_monster(mid: String, at: Vector2i) -> String:
 	var taken := {}
 	for o in engine.all_combatants() + state.get("reserve", {}).values():
 		taken[str(o.name)] = true
+	for e in state.get("stream", {}).get("parked", []):
+		taken[str(e.c.get("name", ""))] = true
 	if taken.has(c.name):
 		var base: String = c.name
 		var n := 2
@@ -3558,7 +3571,15 @@ func _restore_creatures(list: Array) -> void:
 func _bump_next_id() -> void:
 	var top := int(state.get("next_id", 1)) - 1
 	var ids: Array = state.combatants.keys() + state.get("reserve", {}).keys()
+	# Monsters an endless map keeps off the map (MapStream._park) come back under their old ids.
+	for e in state.get("stream", {}).get("parked", []):
+		ids.append(str(e.c.get("id", "")))
 	for id in scenes:
+		var mst = scenes[id].get("map", {}).get("stream", {})
+		if mst is Dictionary:
+			for e in mst.get("parked", []):
+				if e is Dictionary and e.get("c", null) is Dictionary:
+					ids.append(str(e.c.get("id", "")))
 		var live: Dictionary = scenes[id].get("live", {})
 		for c in live.get("creatures", []):
 			ids.append(c.id)
@@ -4876,6 +4897,7 @@ func _commit_gear(c: Dictionary) -> void:
 	sh.coins = c.get("coins", {}).duplicate()
 	Inventory.sync_equipment(sh)
 	_apply_sheet(c, sh)
+	engine.check_bladesong(c)
 	_store_for_owner(c, sh, "", {})
 	_broadcast_sheets()
 
@@ -4924,6 +4946,17 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 		if cost == "action" and not engine.can_pay(c, "action"):
 			_tell(peer, "That takes an action, and %s has none left." % c.name)
 			return
+	# Copying a spell takes game time (2 hours per level, 2 minutes with the Wizardly Quill): not if a raid or
+	# the season's boss would arrive before the ink is dry.
+	var copy_time := 0
+	if op == "copy" and not fighting and not e.is_empty():
+		var csid := str(req.get("spell", "")) if e.get("book", null) is Array else str(e.get("spell", ""))
+		copy_time = Inventory.copy_rounds(sheets[c.id], csid)
+		GameCalendar.ensure(state)
+		var due: int = GameCalendar.due_within(state, copy_time)
+		if due >= 0:
+			_tell(peer, "No time to copy that (%s): something is coming in %s." % [GameCalendar.span_text(copy_time), GameCalendar.span_text(due)])
+			return
 	# Attunement waits for a rest unless the DM does it, or has switched on "attune without a rest".
 	var ctx := {"in_combat": fighting, "shop": shop(c.id), "free": dm, "info": Inventory.sheet_info(sheets[c.id]),
 		"attune_now": dm or bool(state.get("attune_free", false)), "sheet": sheets[c.id]}
@@ -4959,6 +4992,10 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 			engine.log_line("%s swaps weapons: now holding %s." % [c.name, Inventory.set_text(Inventory.held(c, false))])
 		"copy":
 			engine.log_line("[color=#c8a0ff]%s copies a spell: %s[/color]" % [c.name, str(ctx.get("result", ""))])
+			if copy_time > 0:
+				var from: String = GameCalendar.time_text(state)
+				engine.pass_time(copy_time)
+				engine.log_line("[color=#a59cb5]🕰 %s of copying (%s → %s, day %d).[/color]" % [GameCalendar.span_text(copy_time), from, GameCalendar.time_text(state), GameCalendar.day(state)])
 		"infuse":
 			var inf := str(req.get("infusion", ""))
 			if inf == "":

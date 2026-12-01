@@ -330,7 +330,7 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 					acts.append([{"op": "infuse", "infusion": str(inf), "uid": uid}, "Infuse: %s" % Data.pretty(str(inf))])
 	# A wizard can copy a scroll's spell into the spellbook (50 gp and 2 hours per level, an Arcana check).
 	if Inventory.def(e).has("scroll") and str(e.get("spell", "")) != "" and _is_wizard(h):
-		acts.append([{"op": "copy", "uid": uid}, "Copy into spellbook (%s, Arcana DC %d)" % [Inventory.fmt_cp(Inventory.copy_cost(e, h)), 10 + int(Data.spell(str(e.spell)).get("level", 0))]])
+		acts.append([{"op": "copy", "uid": uid}, "Copy into spellbook (%s, Arcana DC %d)" % [Inventory.copy_label(h, str(e.spell)),10 + int(Data.spell(str(e.spell)).get("level", 0))]])
 	# A found spellbook: copy any spell in it you don't have (2 hours and 50 gp per level, no check, the book is kept).
 	if e.get("book", null) is Array and _is_wizard(h):
 		var src: Dictionary = h if h.has("classes") else Session.sheets.get(str(h.get("id", "")), {})
@@ -339,7 +339,7 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 			if str(sid) in have:
 				continue
 			var sp := Data.spell(str(sid))
-			acts.append([{"op": "copy", "uid": uid, "spell": str(sid)}, "Copy %s (level %d, %s)" % [str(sp.get("name", sid)), int(sp.get("level", 1)), Inventory.fmt_cp(Inventory.copy_cost({"spell": str(sid)}, h))]])
+			acts.append([{"op": "copy", "uid": uid, "spell": str(sid)}, "Copy %s (level %d, %s)" % [str(sp.get("name", sid)), int(sp.get("level", 1)), Inventory.copy_label(h, str(sid))]])
 	# A Ring of Spell Storing being worn, in play: cast one of your spells into it.
 	if int(Inventory.effects(e).get("store", 0)) > 0 and h.has("slots_used") and e.get("eq", false):
 		for pr in Inventory.storable(h, e):

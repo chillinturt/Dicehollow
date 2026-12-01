@@ -200,6 +200,9 @@ static func spell_counts(ch: Dictionary, c: Dictionary, scores: Dictionary) -> D
 	var cantrips = 0
 	if src.has("cantrips"):
 		cantrips = int(src.cantrips[idx])
+	# Bonus Cantrip (Circle of the Land 2nd): one more druid cantrip.
+	if c.id == "druid" and str(c.get("subclass", "")) == "land" and lv >= 2:
+		cantrips += 1
 	var spells = 0
 	var prep: String = src.get("prepare", "known")
 	if src.has("known"):
@@ -441,6 +444,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 		if not x in weapon_prof: weapon_prof.append(x)
 	if feats_set.has("battle_ready") and not "martial" in weapon_prof:
 		weapon_prof.append("martial")
+	# Training in War and Song (Bladesinging 2nd, TCoE): one one-handed melee weapon of the wizard's choice.
+	if feats_set.has("training_in_war_and_song"):
+		var bw := bladesinger_weapon(ch)
+		if not bw in weapon_prof:
+			weapon_prof.append(bw)
 	# Diamond Soul (monk 14th): proficiency in every saving throw. Slippery Mind (rogue 15th): Wisdom saves.
 	# Iron Mind (Gloom Stalker 7th): Wisdom saves, or Charisma if the character already has Wisdom.
 	if feats_set.has("diamond_soul"):
@@ -584,6 +592,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	st.armor_unproficient = (not armor.is_empty() and not str(armor.get("category", "")) in armor_prof) or (shield and not "shield" in armor_prof)
 	st.heavy_armor = armor.get("category", "") == "heavy"
 	st.armored = not armor.is_empty()
+	st.armor_cat = str(armor.get("category", ""))   # light / medium / heavy, "" with no armor (Bladesong)
 	st.shield = shield
 
 	# --- speed
@@ -699,7 +708,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# --- pact boon (warlock 3rd): blade, chain, tome or talisman (Progression.pact_boon_of)
 	st.pact_boon = Progression.pact_boon_of(ch, feats_set)
 	# Invocations whose prerequisites are met (an older sheet may hold one it no longer qualifies for).
-	var invs: Array = ch.get("invocations", []).filter(func(k): return Progression.invocation_unmet(str(k), int(cl.get("warlock", 0)), st.pact_boon) == "")
+	var invs: Array = ch.get("invocations", []).filter(func(k): return Progression.invocation_unmet(str(k), int(cl.get("warlock", 0)), st.pact_boon, Progression.knows_eldritch_blast(ch)) == "")
 	st.invocations = invs
 
 	# --- spellcasting
@@ -752,6 +761,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 				casting[-1].spells.append("find_familiar")
 				casting[-1].bonus_spells = casting[-1].bonus_spells + ["find_familiar"]
 			casting[-1].rituals = ["find_familiar"]
+		# Thief of Five Fates: Bane with a warlock spell slot, once per long rest (unless the warlock knows it anyway).
+		if c.id == "warlock" and "thief_of_five_fates" in invs and not "bane" in casting[-1].spells:
+			casting[-1].spells.append("bane")
+			casting[-1].bonus_spells = casting[-1].bonus_spells + ["bane"]
+			casting[-1].thief = ["bane"]
 	# Pact of the Tome: the Book of Shadows holds three cantrips from any class (Charisma); with Book of Ancient
 	# Secrets, rituals from any class too, cast only as rituals, up to half the warlock level (rounded up).
 	if st.pact_boon == "tome":
@@ -766,6 +780,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# Invocations that cast a spell at will: Armor of Shadows (Mage Armor), Chains of Carceri (Hold Monster).
 	var at_will: Array = []
 	if "armor_of_shadows" in invs: at_will.append("mage_armor")
+	if "fiendish_vigor" in invs: at_will.append("false_life")
+	if "misty_visions" in invs: at_will.append("silent_image")
+	if "beast_speech" in invs: at_will.append("speak_with_animals")
+	if "mask_of_many_faces" in invs: at_will.append("disguise_self")
+	if "eldritch_sight" in invs: at_will.append("detect_magic")
 	if "chains_of_carceri" in invs: at_will.append("hold_monster")
 	if not at_will.is_empty():
 		casting.append({"class": "invocation", "name": "Eldritch Invocations", "ability": "cha", "mod": mods.cha, "dc": 8 + pb + mods.cha + int(mm.spell_dc_warlock),
@@ -798,6 +817,14 @@ static func derive(ch: Dictionary) -> Dictionary:
 			"dc": 8 + pb + fm, "attack": pb + fm + int(mm.spell_attack), "spells": f.cantrips + f.spells, "innate_slot": inn, "slot_cast": bool(f.slots),
 			"bonus_spells": f.cantrips + f.spells, "rituals": f.rituals, "pact": false,
 			"max_level": maxi(1, ceili(total_level(ch) / 2.0)) if not (f.rituals as Array).is_empty() else 0, "counts": {}})
+	# Star Map (Circle of Stars 2nd): Guiding Bolt without a slot, proficiency bonus times per long rest
+	# (resource "innate_guiding_bolt"). The druid entry has it prepared for slots too.
+	if feats_set.has("star_map"):
+		var sm: int = mods.wis
+		casting.append({"class": "feat_star_map", "feat": "star_map", "name": "Star Map", "ability": "wis", "mod": sm,
+			"dc": 8 + pb + sm, "attack": pb + sm + int(mm.spell_attack), "spells": ["guiding_bolt"], "innate_slot": {"guiding_bolt": 1},
+			"slot_cast": false, "bonus_spells": ["guiding_bolt"], "rituals": [], "pact": false, "max_level": 0, "counts": {},
+			"free_text": "free %d times per long rest" % pb})
 	st.casting = casting
 
 	# --- scaling values used by the combat engine
@@ -852,6 +879,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if cleric >= 2: cd_uses = 1 if cleric < 6 else (2 if cleric < 18 else 3)
 	if cl.get("paladin", 0) >= 3: cd_uses = maxi(cd_uses, 1)
 	add_res.call("channel_divinity", "Channel Divinity", cd_uses, "short")
+	# Harness Divine Power (TCoE): once per long rest; twice from cleric 6th / paladin 7th, three times from cleric 18th / paladin 15th.
+	if feats_set.has("harness_divine_power"):
+		var pal: int = cl.get("paladin", 0)
+		var hdp: int = maxi(0 if cleric < 2 else (1 if cleric < 6 else (2 if cleric < 18 else 3)), 0 if pal < 3 else (1 if pal < 7 else (2 if pal < 15 else 3)))
+		add_res.call("harness_divine_power", "Harness Divine Power", hdp, "long")
 	# Archdruid (druid 20th): unlimited Wild Shape.
 	if feats_set.has("wild_shape"): add_res.call("wild_shape", "Wild Shape", 99 if feats_set.has("archdruid") else 2, "short")
 	if feats_set.has("second_wind"): add_res.call("second_wind", "Second Wind", 1, "short")
@@ -883,6 +915,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("momentary_stasis"): add_res.call("momentary_stasis", "Momentary Stasis", maxi(1, mods.int), "long")
 	if feats_set.has("chronal_shift"): add_res.call("chronal_shift", "Chronal Shift", 2, "long")
 	if feats_set.has("awakened_spellbook"): add_res.call("awakened_ritual", "Quick Ritual (Awakened Spellbook)", 1, "long")
+	if "thief_of_five_fates" in invs: add_res.call("thief_of_five_fates", "Thief of Five Fates (Bane)", 1, "long")
 	if feats_set.has("bladesong"): add_res.call("bladesong", "Bladesong", pb, "long")
 	if feats_set.has("fighting_spirit"): add_res.call("fighting_spirit", "Fighting Spirit", 3, "long")
 	if feats_set.has("hexblades_curse"): add_res.call("hexblades_curse", "Hexblade's Curse", 1, "short")
@@ -944,6 +977,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 				res["innate_" + k].max = int(res["innate_" + k].max) + 1   # the same spell from a race and a feat
 			else:
 				add_res.call("innate_" + k, "%s (%s, 1/day)" % [str(Data.spell(k).get("name", k)), str(f.name)], 1, "long")
+	if feats_set.has("star_map"):
+		if res.has("innate_guiding_bolt"):
+			res.innate_guiding_bolt.max = int(res.innate_guiding_bolt.max) + pb
+		else:
+			add_res.call("innate_guiding_bolt", "Guiding Bolt (Star Map, free)", pb, "long")
 	st.resources = res
 
 	# --- attacks
@@ -962,6 +1000,24 @@ static func derive(ch: Dictionary) -> Dictionary:
 
 static func is_proficient_weapon(w: Dictionary, profs: Array) -> bool:
 	return w.category in profs or w.id in profs
+
+## Weapons a monk may dedicate (TCoE p.49): simple or martial, without the heavy or special property.
+static func dedicatable_weapons() -> Array:
+	var out: Array = []
+	for w in Data.items.values():
+		if str(w.get("kind", "")) == "weapon" and str(w.get("category", "")) in ["simple", "martial"] and not "heavy" in w.get("props", []) \
+				and not "special" in w.get("props", []) and not str(w.id) in ["lance", "net"] and not w.has("base"):
+			out.append(str(w.id))
+	out.sort()
+	return out
+
+## The monk's dedicated weapon (sheet choices.dedicated_weapon), if it may be dedicated and the monk is proficient
+## with it; "" otherwise.
+static func dedicated_weapon(ch: Dictionary, st: Dictionary) -> String:
+	var w := str(ch.get("choices", {}).get("dedicated_weapon", "")) if ch.get("choices", null) is Dictionary else ""
+	if w == "" or not w in dedicatable_weapons():
+		return ""
+	return w if is_proficient_weapon(Data.item(w), st.get("weapon_prof", [])) else ""
 
 static func is_monk_weapon(w: Dictionary) -> bool:
 	if w.id == "shortsword":
@@ -993,7 +1049,30 @@ static func domain_skills(ch: Dictionary) -> Dictionary:
 			"order":
 				var o := str(chs.get("order_skill", "persuasion"))
 				out.prof.append(o if o in ["intimidation", "persuasion"] else "persuasion")
+	# Training in War and Song (Bladesinging 2nd): Performance.
+	for c in ch.get("classes", []):
+		if str(c.get("id", "")) == "wizard" and str(c.get("subclass", "")) == "bladesinging" and int(c.get("level", 0)) >= 2 and not "performance" in out.prof:
+			out.prof.append("performance")
+	# Beguiling Influence (invocation): Deception and Persuasion.
+	if "beguiling_influence" in ch.get("invocations", []) and class_level(ch, "warlock") >= 2:
+		for sk in ["deception", "persuasion"]:
+			if not sk in out.prof:
+				out.prof.append(sk)
 	return out
+
+## One-handed melee weapons a Bladesinger may train with (TCoE p.76): simple or martial, melee, not two-handed.
+static func bladesinger_weapons() -> Array:
+	var out: Array = []
+	for w in Data.items.values():
+		if str(w.get("kind", "")) == "weapon" and w.get("melee", false) and not "two_handed" in w.get("props", []) and str(w.get("category", "")) in ["simple", "martial"] and not w.has("base"):
+			out.append(str(w.id))
+	out.sort()
+	return out
+
+## The Bladesinger's chosen weapon (sheet choices.bladesong_weapon, a rapier unless another is picked).
+static func bladesinger_weapon(ch: Dictionary) -> String:
+	var w := str(ch.get("choices", {}).get("bladesong_weapon", "rapier")) if ch.get("choices", null) is Dictionary else "rapier"
+	return w if w in bladesinger_weapons() else "rapier"
 
 ## Racial spells available at the character's level, from races.json `spells` (race and subrace):
 ## {ability, spells: [ids cast normally or innately], at_will: [ids], per: {id: "long"|"short"} for once-per-rest
@@ -1075,7 +1154,34 @@ static func extra_subclass_spells(ch: Dictionary, c: Dictionary) -> Array:
 	var sub := str(c.get("subclass", ""))
 	if str(c.get("id", "")) == "sorcerer" and sub == "divine_soul":
 		out.append(str(DIVINE_AFFINITY.get(str(chs.get("divine_affinity", "good")), "cure_wounds")))
+	if str(c.get("id", "")) == "druid":
+		var lv := int(c.get("level", 0))
+		# Star Map (Circle of Stars 2nd): Guidance and Guiding Bolt, always prepared.
+		if sub == "stars" and lv >= 2:
+			out.append_array(["guidance", "guiding_bolt"])
+		# Circle Spells (Circle of the Land 3rd+): always prepared, by the land the druid chose.
+		if sub == "land":
+			for row in LAND_SPELLS.get(land_type(ch), []):
+				if lv >= int(row[0]) and Data.spells.has(str(row[1])):
+					out.append(str(row[1]))
 	return out
+
+## Circle of the Land's circle spells (PHB p.68-69): [druid level, spell].
+const LAND_SPELLS := {
+	"arctic": [[3, "hold_person"], [3, "spike_growth"], [5, "sleet_storm"], [5, "slow"], [7, "freedom_of_movement"], [7, "ice_storm"], [9, "commune_with_nature"], [9, "cone_of_cold"]],
+	"coast": [[3, "mirror_image"], [3, "misty_step"], [5, "water_breathing"], [5, "water_walk"], [7, "control_water"], [7, "freedom_of_movement"], [9, "conjure_elemental"], [9, "scrying"]],
+	"desert": [[3, "blur"], [3, "silence"], [5, "create_food_and_water"], [5, "protection_from_energy"], [7, "blight"], [7, "hallucinatory_terrain"], [9, "insect_plague"], [9, "wall_of_stone"]],
+	"forest": [[3, "barkskin"], [3, "spider_climb"], [5, "call_lightning"], [5, "plant_growth"], [7, "divination"], [7, "freedom_of_movement"], [9, "commune_with_nature"], [9, "tree_stride"]],
+	"grassland": [[3, "invisibility"], [3, "pass_without_trace"], [5, "daylight"], [5, "haste"], [7, "divination"], [7, "freedom_of_movement"], [9, "dream"], [9, "insect_plague"]],
+	"mountain": [[3, "spider_climb"], [3, "spike_growth"], [5, "lightning_bolt"], [5, "meld_into_stone"], [7, "stone_shape"], [7, "stoneskin"], [9, "passwall"], [9, "wall_of_stone"]],
+	"swamp": [[3, "darkness"], [3, "melfs_acid_arrow"], [5, "water_walk"], [5, "stinking_cloud"], [7, "freedom_of_movement"], [7, "locate_creature"], [9, "insect_plague"], [9, "scrying"]],
+	"underdark": [[3, "spider_climb"], [3, "web"], [5, "gaseous_form"], [5, "stinking_cloud"], [7, "greater_invisibility"], [7, "stone_shape"], [9, "cloudkill"], [9, "insect_plague"]],
+}
+
+## The land a Circle of the Land druid draws on (sheet choices.land_type, forest unless another is picked).
+static func land_type(ch: Dictionary) -> String:
+	var k := str(ch.get("choices", {}).get("land_type", "forest")) if ch.get("choices", null) is Dictionary else "forest"
+	return k if LAND_SPELLS.has(k) else "forest"
 
 ## Expanded Spell List (2014 warlock patrons, PHB p.108): spells ADDED to the class list for this character, up to
 ## the class level reached. They are not known for free: the warlock learns them like any other warlock spell, and
@@ -1117,6 +1223,9 @@ const SPELL_FEATS := {
 	"gift_of_the_metallic_dragon": {"fixed": ["cure_wounds"], "ability": "pick", "slots": true},
 	"spell_sniper": {"classes": FEAT_SPELL_CLASSES, "cantrips": 1, "attack": true, "ability": "class"},
 	"ritual_caster": {"classes": FEAT_SPELL_CLASSES, "rituals": 2, "ability": "class"},
+	# Fighting styles that grant cantrips (TCoE): picked like a feat's spells, in ch.feat_spells[style].
+	"blessed_warrior": {"list": "cleric", "cantrips": 2, "ability": "cha", "name": "Blessed Warrior", "style": true},
+	"druidic_warrior": {"list": "druid", "cantrips": 2, "ability": "wis", "name": "Druidic Warrior", "style": true},
 }
 
 ## The class list feat `fid` draws from for this sheet ("" when the feat names spells or schools instead).
@@ -1140,7 +1249,21 @@ static func feat_spell_ability(ch: Dictionary, fid: String) -> String:
 		"pick":
 			var p2 := str(ch.get("feat_spells", {}).get(fid, {}).get("ability", "cha"))
 			return p2 if p2 in ["int", "wis", "cha"] else "cha"
+		"int", "wis", "cha":
+			return str(fd.ability)
 	return str(CLASS_SPELL_ABILITY.get(feat_spell_class(ch, fid), "int"))
+
+## A spell feat's (or cantrip fighting style's) name.
+static func feat_spell_name(fid: String) -> String:
+	return str(SPELL_FEATS.get(fid, {}).get("name", Data.feat(fid).get("name", fid)))
+
+## Feats and fighting styles that grant spells (SPELL_FEATS), for this sheet.
+static func spell_feat_ids(ch: Dictionary) -> Array:
+	var out: Array = all_feats(ch).filter(func(f): return SPELL_FEATS.has(f))
+	for st in ch.get("fighting_styles", []):
+		if SPELL_FEATS.has(str(st)) and SPELL_FEATS[str(st)].get("style", false) and not str(st) in out:
+			out.append(str(st))
+	return out
 
 ## The spells the player may pick for feat `fid`: kind "cantrip", "first" (1st-level) or "ritual" (a ritual of a
 ## level the Ritual Caster can copy: up to half the character level, rounded up). Data spell dictionaries, sorted.
@@ -1177,7 +1300,7 @@ static func feat_spells(ch: Dictionary) -> Array:
 	var picks_all = ch.get("feat_spells", {})
 	if not picks_all is Dictionary:
 		picks_all = {}
-	for fid in all_feats(ch):
+	for fid in spell_feat_ids(ch):
 		if not SPELL_FEATS.has(fid):
 			continue
 		var fd: Dictionary = SPELL_FEATS[fid]
@@ -1219,7 +1342,7 @@ static func feat_spells(ch: Dictionary) -> Array:
 			missing.append("a 1st-level spell")
 		if rituals.size() < int(fd.get("rituals", 0)):
 			missing.append("%d ritual%s" % [int(fd.rituals) - rituals.size(), "" if int(fd.rituals) - rituals.size() == 1 else "s"])
-		out.append({"feat": fid, "name": str(Data.feat(fid).get("name", fid)), "class": feat_spell_class(ch, fid), "ability": feat_spell_ability(ch, fid),
+		out.append({"feat": fid, "name": feat_spell_name(fid), "class": feat_spell_class(ch, fid), "ability": feat_spell_ability(ch, fid),
 			"cantrips": cantrips, "spells": leveled, "rituals": rituals, "slots": bool(fd.get("slots", false)), "missing": ", ".join(missing)})
 	return out
 
@@ -1278,6 +1401,8 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 	var light_ids: Array = []
 	# Blessing of the Forge on a weapon: the first nonmagical one carried becomes a +1 weapon.
 	var forge_left: bool = f.has("blessing_of_the_forge") and forge_blessing(ch) == "weapon"
+	# Dedicated Weapon (monk 2nd, TCoE optional): one weapon the monk is proficient with counts as a monk weapon.
+	var ded_w: String = dedicated_weapon(ch, st) if f.has("dedicated_weapon") else ""
 	for wid in weapons:
 		var w = Data.item(wid)
 		if w.is_empty():
@@ -1289,7 +1414,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 		seen[wid] = true
 		var ability = "str" if w.melee else "dex"
 		var finesse: bool = "finesse" in w.props or eq.get("weapon_finesse", {}).has(wid)
-		if finesse or (f.has("martial_arts") and is_monk_weapon(w)):
+		if finesse or (f.has("martial_arts") and (is_monk_weapon(w) or str(w.id) == ded_w)):
 			ability = "dex" if mods.dex > mods.str else "str"
 		# A magic weapon's own bonus, name and extra damage (Inventory.equipment_of: a +1 longsword, a Flame Tongue).
 		var wb: int = maxi(wbonus, int(eq.get("weapon_bonuses", {}).get(wid, 0)))
@@ -1324,7 +1449,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 		# fighter, who does better one-handed (1d8+2 beats 1d10; Dueling needs one hand).
 		if "versatile" in w.props and not eq.get("shield", false) and not dual and not "dueling" in styles:
 			die = w.get("versatile", die)
-		if f.has("martial_arts") and is_monk_weapon(w):
+		if f.has("martial_arts") and (is_monk_weapon(w) or str(w.id) == ded_w):
 			if Dice.average("1d%d" % st.vals.martial_die) > Dice.average(die):
 				die = "1d%d" % st.vals.martial_die
 		var dmg_bonus: int = mods[ability] + wb
@@ -1336,7 +1461,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 			"die": die, "reach": reach, "range": int(w.get("range", 0)), "long_range": int(w.get("long_range", 0)),
 			"props": w.props, "magic": magic, "finesse": finesse,
 			"heavy": "heavy" in w.props, "two_handed": "two_handed" in w.props or (die != w.damage and "versatile" in w.props),
-			"monk": f.has("martial_arts") and is_monk_weapon(w),
+			"monk": f.has("martial_arts") and (is_monk_weapon(w) or str(w.id) == ded_w),
 			# The magic item behind it (on-hit powers, Inventory.hit_extra), its own bonus, and silvering.
 			"item": eq.get("weapon_items", {}).get(wid, {}).get("id", ""), "item_uid": eq.get("weapon_items", {}).get(wid, {}).get("uid", ""),
 			"wb": wb, "silver": eq.get("weapon_silver", {}).has(wid),

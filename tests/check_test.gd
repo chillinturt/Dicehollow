@@ -252,6 +252,24 @@ func _bonus_dice() -> void:
 	if not q.is_empty():
 		req({"type": "fix_choice", "id": q.id, "use": true})
 	check(Session._find_call(str(cl.id)).get("rolled", {}).has(pid), "after the answer the called check is rolled")
+	# Question switched off ("don't remind me"): Guidance waits, and Use Guidance adds it to the last check by hand.
+	sheet_mode(eng().C(pid), "guidance", "never")
+	eng().add_effect(eng().C(pid), guid.duplicate())
+	req({"type": "action", "cid": pid, "aid": "hide"})
+	req({"type": "action", "cid": pid, "aid": "hide"})
+	check(eng().has_tag(eng().C(pid), "guidance") and Session.state.get("pending_fix", {}).is_empty(), "Guidance off: Hide can be rolled again and again without spending it")
+	check(not eng().find_action(eng().C(pid), "use_guidance").is_empty(), "Use Guidance is offered for the last check")
+	var before: int = int(eng().C(pid).last_check.total)
+	req({"type": "action", "cid": pid, "aid": "use_guidance"})
+	check(not eng().has_tag(eng().C(pid), "guidance") and int(eng().C(pid).last_check.total) > before and log_has("adds Guidance to the last Stealth check"),
+		"Use Guidance: +1d4 on the last roll, the cantrip ends")
+	check(eng().find_action(eng().C(pid), "use_guidance").is_empty(), "and it isn't offered again")
+	eng().add_effect(eng().C(pid), guid.duplicate())
+	req({"type": "action", "cid": pid, "aid": "hide"})
+	req({"type": "action", "cid": pid, "aid": "dash"})
+	check(eng().find_action(eng().C(pid), "use_guidance").is_empty(), "another action in between: the old roll can't be guided")
+	eng().remove_effects_where(eng().C(pid), func(e): return e.get("tag", "") == "guidance")
+	sheet_mode(eng().C(pid), "guidance", "ask")
 	# Initiative is a Dexterity check: the player is asked there too.
 	eng().add_effect(eng().C(pid), guid.duplicate())
 	monster(Vector2i(18, 10))

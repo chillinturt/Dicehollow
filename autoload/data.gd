@@ -36,6 +36,8 @@ const FIGHTING_STYLES := {
 	"interception": "Interception: reaction to reduce damage to an adjacent ally by 1d10 + PB.",
 	"thrown_weapon_fighting": "Thrown Weapon Fighting: +2 damage with thrown weapons.",
 	"blind_fighting": "Blind Fighting: blindsight 10 ft.",
+	"blessed_warrior": "Blessed Warrior (paladin): learn two cleric cantrips, cast with Charisma (pick them in the Spells tab).",
+	"druidic_warrior": "Druidic Warrior (ranger): learn two druid cantrips, cast with Wisdom (pick them in the Spells tab).",
 }
 const MANEUVERS := {
 	"precision": "Precision Attack: add a superiority die to a missed attack roll (automatic).",
@@ -63,7 +65,17 @@ const INVOCATIONS := {
 	"lifedrinker": "Lifedrinker: pact weapon deals +CHA necrotic (12th level).",
 	"eldritch_mind": "Eldritch Mind: advantage on concentration saves.",
 	"armor_of_shadows": "Armor of Shadows: Mage Armor at will.",
-	"grasp_of_hadar": "Grasp of Hadar: Eldritch Blast pulls 10 ft.",
+	"grasp_of_hadar": "Grasp of Hadar: once a turn, an Eldritch Blast hit pulls the target 10 ft toward you.",
+	"lance_of_lethargy": "Lance of Lethargy: once a turn, an Eldritch Blast hit cuts the target's speed by 10 ft until the end of your next turn.",
+	"fiendish_vigor": "Fiendish Vigor: cast False Life on yourself at will, as a 1st-level spell, without a slot.",
+	"thief_of_five_fates": "Thief of Five Fates: cast Bane once with a warlock spell slot; again after a long rest.",
+	"beguiling_influence": "Beguiling Influence: proficiency in Deception and Persuasion.",
+	"misty_visions": "Misty Visions: cast Silent Image at will, without a slot.",
+	"mask_of_many_faces": "Mask of Many Faces: cast Disguise Self at will, without a slot.",
+	"eldritch_sight": "Eldritch Sight: cast Detect Magic at will, without a slot.",
+	"beast_speech": "Beast Speech: cast Speak with Animals at will, without a slot.",
+	"eyes_of_the_rune_keeper": "Eyes of the Rune Keeper: you can read all writing.",
+	"gaze_of_two_minds": "Gaze of Two Minds: touch a willing humanoid to see and hear through its senses (the DM runs it).",
 	# Pact of the Blade.
 	"improved_pact_weapon": "Improved Pact Weapon: your pact weapon is +1 (if not already magic) and can be a bow or crossbow (Pact of the Blade).",
 	"eldritch_smite": "Eldritch Smite: on a pact weapon hit, spend a pact slot for +1d8 force per slot level +1d8 and knock a Huge or smaller target prone, once a turn (5th, Pact of the Blade).",
@@ -94,7 +106,9 @@ const INFUSIONS := {
 	"enhanced_weapon": "Enhanced Weapon: +1 to attack and damage (+2 at 10th).",
 	"enhanced_arcane_focus": "Enhanced Arcane Focus: +1 to spell attacks (+2 at 10th).",
 	"repeating_shot": "Repeating Shot: +1 ranged weapon, no loading.",
-	"radiant_weapon": "Radiant Weapon: +1 weapon that sheds light.",
+	"radiant_weapon": "Radiant Weapon: +1 weapon that sheds light (6th level).",
+	"returning_weapon": "Returning Weapon: a thrown weapon becomes +1 and flies back to your hand.",
+	"mind_sharpener": "Mind Sharpener: armor or robes with 4 charges (1d4 back at dawn): when the wearer fails a concentration save, their reaction and a charge make it a success.",
 	"replicate_magic_item": "Replicate Magic Item: copy a common item (e.g. Bag of Holding).",
 }
 

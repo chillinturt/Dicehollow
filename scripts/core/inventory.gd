@@ -60,7 +60,11 @@ const BACKGROUND_KIT := {"acolyte": ["holy_symbol_amulet", "book", "robes", "clo
 	"cloistered_scholar": ["robes", "ink", "ink_pen", "parchment", "pouch"]}
 ## Tool proficiencies (which class, background and race grant what, and the player's picks): see Crafting.
 ## Artificer infusions (Tasha's Cauldron) put on one chosen item each. WEAPON_INFUSIONS go on a weapon.
-const WEAPON_INFUSIONS := ["enhanced_weapon", "repeating_shot", "radiant_weapon"]
+const WEAPON_INFUSIONS := ["enhanced_weapon", "repeating_shot", "radiant_weapon", "returning_weapon"]
+## Infusions that need a higher artificer level than 2nd (TCoE p.20-23).
+const INFUSION_LEVEL := {"radiant_weapon": 6}
+## Mind Sharpener: charges (entry "charges"), regaining 1d4 at dawn.
+const SHARPENER_CHARGES := 4
 ## Replicate Magic Item: what an artificer of at least this level can make (the ones the game has).
 const REPLICABLE := {"bag_of_holding": 2, "goggles_of_night": 2, "boots_of_elvenkind": 6, "cloak_of_elvenkind": 6,
 	"boots_of_striding_and_springing": 10, "brooch_of_shielding": 10, "cloak_of_protection": 10, "gauntlets_of_ogre_power": 10,
@@ -1458,7 +1462,7 @@ static func describe(entry: Dictionary) -> String:
 		lvs.sort()
 		for lv in lvs:
 			txt += "\n[color=#c8a0ff]Level %d: %s[/color]" % [int(lv), ", ".join(by_lv[lv])]
-		txt += "\nA wizard can copy these into their own spellbook: 2 hours and 50 gp per spell level (PHB p.114). The book is kept."
+		txt += "\nA wizard can copy these into their own spellbook: 2 hours and 50 gp per spell level (PHB p.114; 2 minutes per level with an Order of Scribes wizard's Wizardly Quill). The book is kept."
 	if str(d.get("desc", "")) != "":
 		txt += "\n" + str(d.desc).replace("[", "[lb]")
 	return txt
@@ -1567,8 +1571,12 @@ static func infusion_fits(inf: String, e: Dictionary) -> bool:
 			return not weapon_def(e).is_empty()
 		"repeating_shot":
 			return "ammunition" in weapon_def(e).get("props", [])
+		"returning_weapon":
+			return "thrown" in weapon_def(e).get("props", [])
 		"enhanced_defense":
 			return not armor_def(e).is_empty() or is_shield(e)
+		"mind_sharpener":
+			return not armor_def(e).is_empty() or str(e.get("id", "")) == "robes"
 		"enhanced_arcane_focus":
 			var id := str(e.get("id", ""))
 			return str(def(e).get("cat", "")) == "focus" and (id.ends_with("_rod") or id.ends_with("_staff") or id.ends_with("_wand"))
@@ -1591,10 +1599,14 @@ static func infuse(h: Dictionary, sheet: Dictionary, op: Dictionary, in_combat: 
 		if str(e.infused) == "replicate_magic_item":
 			take(h, str(e.uid))
 		else:
+			if str(e.infused) == "mind_sharpener":
+				e.erase("charges")
 			e.erase("infused")
 		return ""
 	if not inf in sheet.get("infusions", []):
 		return "You don't know the %s infusion." % Data.pretty(inf)
+	if lv < int(INFUSION_LEVEL.get(inf, 2)):
+		return "%s needs artificer level %d." % [Data.pretty(inf), int(INFUSION_LEVEL[inf])]
 	if infused(h).size() >= infusion_limit(lv):
 		return "You can keep only %d items infused at a time. End an infusion first." % infusion_limit(lv)
 	if inf == "replicate_magic_item":
@@ -1621,6 +1633,8 @@ static func infuse(h: Dictionary, sheet: Dictionary, op: Dictionary, in_combat: 
 		list(h).append(one)
 		t = one
 	t.infused = inf
+	if inf == "mind_sharpener":
+		t.charges = SHARPENER_CHARGES
 	return ""
 
 ## Why `sheet`'s wizard can't copy scroll `e` (or spell `sid` out of found spellbook `e`) into the spellbook ("" if
@@ -1706,6 +1720,26 @@ static func copy_cost(e: Dictionary, sheet: Dictionary = {}) -> int:
 	var cp := 5000 * int(Data.spell(str(e.get("spell", ""))).get("level", 1))
 	return cp / 2 if savant_halves(sheet, str(e.get("spell", ""))) else cp
 
+## How long copying spell `spell_id` into `sheet`'s spellbook takes, in rounds of game time: 2 hours per spell
+## level (PHB p.114), halved by School Savant, or 2 minutes per level with the Wizardly Quill (Order of Scribes).
+static func copy_rounds(sheet: Dictionary, spell_id: String) -> int:
+	var lv := maxi(1, int(Data.spell(spell_id).get("level", 1)))
+	if Crafting.has_wizardly_quill(sheet):
+		return 2 * lv * GameCalendar.MINUTE
+	return (1 if savant_halves(sheet, spell_id) else 2) * lv * GameCalendar.HOUR
+
+## "6 hours", "1 hour", "4 minutes".
+static func copy_time_text(rounds: int) -> String:
+	if rounds < GameCalendar.HOUR:
+		var m := maxi(1, rounds / GameCalendar.MINUTE)
+		return "%d minute%s" % [m, "" if m == 1 else "s"]
+	var h := rounds / GameCalendar.HOUR
+	return "%d hour%s" % [h, "" if h == 1 else "s"]
+
+## The time and gold of copying `spell_id`, for a button: "2 hours, 50 gp".
+static func copy_label(sheet: Dictionary, spell_id: String) -> String:
+	return "%s, %s" % [copy_time_text(copy_rounds(sheet, spell_id)), fmt_cp(copy_cost({"spell": spell_id}, sheet))]
+
 ## School Savant (2nd level wizard): the gold and time to copy a spell of the wizard's school are halved.
 static func savant_halves(sheet: Dictionary, spell_id: String) -> bool:
 	var school := str(Data.spell(spell_id).get("school", ""))
@@ -1735,7 +1769,8 @@ static func copy_spell(sheet: Dictionary, h: Dictionary, e: Dictionary, arcana: 
 	var cost := copy_cost({"spell": sid}, sheet)
 	pay(h, cost)
 	# The Wizardly Quill (Order of Scribes) copies in 2 minutes per spell level instead of 2 hours.
-	var head := ("%d minutes with the Wizardly Quill and %s of inks later" if Crafting.has_wizardly_quill(sheet) else "%d hours and %s of inks later") % [(1 if savant_halves(sheet, sid) else 2) * lv, fmt_cp(cost)]
+	var head := "%s%s and %s of inks later" % [copy_time_text(copy_rounds(sheet, sid)),
+		" with the Wizardly Quill" if Crafting.has_wizardly_quill(sheet) else "", fmt_cp(cost)]
 	if from_book:
 		# Copying from another wizard's book needs no check, and the book is kept (PHB p.114).
 		_book_append(sheet, sid)
@@ -2746,6 +2781,9 @@ static func dawn(c: Dictionary) -> void:
 		return
 	for e in c.inventory:
 		var d := def(e)
+		if str(e.get("infused", "")) == "mind_sharpener":
+			e.charges = mini(SHARPENER_CHARGES, int(e.get("charges", 0)) + int(Dice.roll("1d4").total))
+			continue
 		if not d.has("charges") or not d.has("recharge"):
 			continue
 		var mx := int(d.charges)

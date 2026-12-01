@@ -8,7 +8,7 @@ static func build(parent: Control, sheet: Dictionary, fid: String, store: Dictio
 	var fd: Dictionary = Rules.SPELL_FEATS.get(fid, {})
 	if fd.is_empty():
 		return
-	var fname: String = str(Data.feat(fid).get("name", fid))
+	var fname: String = Rules.feat_spell_name(fid)
 	var head := UIKit.lbl("%s spells" % fname, 15, UIKit.GOLD)
 	parent.add_child(head)
 	if not store.get("spells", null) is Array:

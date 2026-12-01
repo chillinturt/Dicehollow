@@ -91,7 +91,6 @@ func _treasure() -> void:
 			"obstacles": 0.05, "interactables": 0.5, "loot": "rich", "endless_foes": 1.0, "endless_loot": loot, "party": party})
 		Session.request({"type": "dm_load_map", "map": m})
 		var st: Dictionary = Session.state
-		var before := _chests(st.objects)
 		var old_ids := {}
 		for o in st.objects:
 			old_ids[str(o.get("id", ""))] = true
@@ -102,7 +101,8 @@ func _treasure() -> void:
 		for c in Session.engine.all_combatants():
 			if str(c.get("group", "")) != "":
 				groups[str(c.group)] = true
-		var after := _chests(st.objects) - before
+		# Only chests in new ground count: the first map's own may have been dropped with the ground behind.
+		var after := _chests(st.objects.filter(func(o): return not old_ids.has(str(o.get("id", "")))))
 		if not loot:
 			check(after == 0 and not groups.is_empty(), "treasure off: wandering groups (%d) but no new chests (%d)" % [groups.size(), after])
 		else:

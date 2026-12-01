@@ -66,6 +66,7 @@ func start_combat(surprised: Array = [], only: Array = []) -> void:
 	# The same goes for spending hit dice.
 	for c in all_combatants():
 		c.erase("arcane_budget")
+		c.erase("nature_budget")
 		c.erase("hd_window")
 		# Arrows from the last fight that nobody went back for are left behind.
 		c.erase("ammo_recover")
@@ -221,6 +222,7 @@ func end_combat() -> void:
 
 func begin_turn(c: Dictionary) -> void:
 	c.turn = new_turn(c)
+	c.erase("last_check")   # Use Guidance can't reach back past the end of a turn
 	# Legendary actions come back at the start of its turn.
 	if c.get("legendary", null) is Dictionary:
 		c.legendary.left = int(c.legendary.get("max", 3))
@@ -2254,6 +2256,11 @@ func get_actions(c: Dictionary) -> Array:
 	out.append(_act("help_check", "Help (check)", "basic", "action", "ally_other", 5,
 		"Help an ally within 5 ft with a task: its next ability check has advantage%s." % (" (made before your next turn)" if s.in_combat else ""), {"cat": "basic"}))
 	out.append(_act("hide", "Hide", "basic", lim, "self", 0, "Make a Stealth check against enemies' passive Perception to become hidden.", {"cat": "basic"}))
+	# Guidance added by hand to the check just made (with the question switched off, roll until a good one).
+	if can_guide_last(c):
+		out.append(_act("use_guidance", "Use Guidance", "basic", "free", "self", 0,
+			"Add Guidance (+1d4) to your last check (%s %d). The cantrip ends. A Hide is settled again with the new total." % [str(c.last_check.label), int(c.last_check.total)],
+			{"cat": "basic"}))
 	# Stabilize (PHB p.197): an action and a DC 10 Wisdom (Medicine) check on a dying creature within reach.
 	# Listed only while someone is dying, so the bar isn't cluttered the rest of the time.
 	if all_combatants().any(func(o): return dying(o) and o.id != c.id):
@@ -2491,6 +2498,15 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 		why.append("%s: adv" % ("Blessing of the Trickster" if skill == "stealth" and has_tag(c, "trickster_blessing") else "feature"))
 	elif skill == "" and tool == "" and check_adv(c, ab):
 		has_adv = true
+	# Effects on every check of one ability (Adjust Density: Strength).
+	for v in mod_list(c, "check_adv"):
+		if v is Array and ab in v:
+			has_adv = true
+			why.append("%s: adv" % ab.to_upper())
+	for v in mod_list(c, "check_dis"):
+		if v is Array and ab in v:
+			has_dis = true
+			why.append("%s: dis" % ab.to_upper())
 	if skill == "stealth":
 		if c.get("tags", {}).has("stealth_adv"):
 			has_adv = true
@@ -2542,6 +2558,10 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 		tot += _check_bonus_dice(c, tot, known, target, label, dc if show_dc else 0, notes)
 	var ok: bool = dc <= 0 or tot >= dc
 	var shown_bonus: int = tot - int(r.roll)
+	# The last check `c` made, for the Use Guidance action (Guidance added afterwards, by hand). A secret roll
+	# isn't the player's to change.
+	if not hidden:
+		c.last_check = {"label": label, "total": tot, "dc": dc if show_dc else 0, "guided": "Guidance" in ", ".join(notes)}
 	if o.get("dice", true):
 		dice_event(c.id, label + ((" · DC %d" % dc) if dc > 0 and show_dc else ""), d20_faces(r), shown_bonus, tot,
 			("SUCCESS" if ok else "FAIL") if dc > 0 and show_dc else "")
@@ -2650,6 +2670,8 @@ func _monster_action(c: Dictionary, m: Dictionary, cost: String) -> Dictionary:
 			return a
 		"protector":
 			return _act("mp:" + m.id, m.name, "mprotector", cost, "self", 0, "Allies within 10 ft gain %s temporary HP." % m.temp_hp, {"m": m, "cat": "feature"})
+		"fiery_teleport":
+			return _act("mt:" + m.id, m.name, "mteleport", cost, "point", int(m.get("range", 15)), desc, {"m": m, "cat": "feature"})
 	var sp = _act("mx:" + m.id, m.name, "mspecial", cost, "self", 0, desc + " (resolve manually)", {"m": m, "cat": "feature"})
 	return sp
 
@@ -2865,6 +2887,9 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String, ritual := 0) -> Di
 	if ritual == 2 and res_left(c, "awakened_ritual") <= 0:
 		a.enabled = false
 		a.reason = "Quick ritual already used (comes back after a long rest)"
+	elif sid in e.get("thief", []) and res_left(c, "thief_of_five_fates") <= 0:
+		a.enabled = false
+		a.reason = "Thief of Five Fates already used (comes back after a long rest)"
 	elif slots.is_empty():
 		a.enabled = false
 		a.reason = "Already used (comes back after a %s rest)" % str(c.resources.get("innate_" + sid, {}).get("reset", "long")) if c.resources.has("innate_" + sid) and (str(e.get("class", "")) in ["race", "monster"] or e.has("feat")) else "No spell slots"
@@ -3087,10 +3112,51 @@ func _feature_actions(c: Dictionary) -> Array:
 				add.call("starry_dragon", "Starry Form: Dragon", "bonus", "self", 0, "Spend Wild Shape: a roll of 9 or lower counts as 10 on INT and WIS checks and on saves to keep concentration.", "wild_shape")
 		else:
 			add.call("revert_form", "Revert Form", "bonus", "self", 0, "Return to your normal form.")
+			# Combat Wild Shape (Circle of the Moon 2nd): in beast form, a bonus action and a spell slot heal 1d8 per slot level.
+			if f.has("combat_wild_shape"):
+				var mch: Array = []
+				for L in range(1, c.slots_max.size() + 1):
+					if slots_free(c, L) > 0:
+						mch.append([str(L), "Level %d slot: %dd8 hit points" % [L, L]])
+				add.call("moon_heal", "Combat Wild Shape: Heal", "bonus", "self", 0, "Expend a spell slot to regain 1d8 hit points per level of the slot.", "", 1,
+					{"choices": mch, "choice_key": "slot_level", "choice_title": "Combat Wild Shape: which slot?"})
+				if mch.is_empty():
+					out[-1].enabled = false
+					out[-1].reason = "No spell slots"
 	if has_tag(c, "starry_archer"):
 		var e = caster_entry(c, "druid")
 		var arrow = {"id": "arrow", "name": "Luminous Arrow", "melee": false, "to_hit": int(e.get("attack", 4)), "damage": [{"dice": "%s+%d" % [_star_die(c), int(c.mods.wis)], "type": "radiant"}], "range": 60, "long_range": 60, "reach": 5, "magic": true, "spell_attack": true}
 		add.call("luminous_arrow", "Luminous Arrow", "bonus", "enemy", 60, "Ranged spell attack, 1d8+WIS radiant.", "", 1, {"atk": arrow})
+	# Harness Divine Power (TCoE optional): Channel Divinity for an expended slot of up to half the proficiency bonus.
+	if f.has("harness_divine_power"):
+		var cap: int = ceili(int(c.prof) / 2.0)
+		var hch: Array = []
+		for L in range(1, mini(cap, c.slots_max.size()) + 1):
+			if int(c.slots_used[L - 1]) > 0:
+				hch.append([str(L), "Regain a level %d slot" % L])
+		add.call("harness_divine_power", "Harness Divine Power", "bonus", "self", 0, "Spend a use of Channel Divinity to regain an expended spell slot of level %d or lower." % cap, "harness_divine_power", 1,
+			{"choices": hch, "choice_key": "slot_level", "choice_title": "Harness Divine Power: which slot?"})
+		if res_left(c, "channel_divinity") <= 0:
+			out[-1].enabled = false
+			out[-1].reason = "No Channel Divinity left"
+		elif hch.is_empty() and out[-1].enabled:
+			out[-1].enabled = false
+			out[-1].reason = "No expended slot of level %d or lower" % cap
+	# Wild Companion (TCoE optional): a use of Wild Shape casts Find Familiar (a fey) for half the druid level in hours.
+	if f.has("wild_companion"):
+		var ff := Data.spell("find_familiar")
+		var wforms: Array = summon_forms(ff, c).map(func(mid): return [mid, summon_form_label(str(mid), ff.get("combat", {}).get("summon", {}))])
+		add.call("wild_companion", "Wild Companion", "action", "point", 10, "Spend a use of Wild Shape: a fey spirit takes an animal form and serves you as a familiar for %d hour%s." % [maxi(1, int(c.class_levels.get("druid", 2)) / 2), "" if int(c.class_levels.get("druid", 2)) / 2 <= 1 else "s"], "wild_shape", 1,
+			{"choices": wforms, "choice_key": "form", "choice_title": "Wild Companion: which form?"})
+	# Summon Wildfire Spirit (Circle of Wildfire 2nd): a use of Wild Shape calls the spirit to a space within 30 ft.
+	if f.has("summon_wildfire_spirit"):
+		add.call("summon_wildfire_spirit", "Summon Wildfire Spirit", "action", "point", 30, "Spend a Wild Shape use: a wildfire spirit appears (HP %d); creatures within 10 ft of it make a DEX save (DC %d) or take 2d6 fire. It lasts 1 hour and fights on your side. A new one replaces the old." % [5 + 5 * int(c.class_levels.get("druid", 2)), int(caster_entry(c, "druid").get("dc", 10))], "wild_shape")
+	# Natural Recovery (Circle of the Land 2nd), after a short rest: the same, for half the druid level.
+	if f.has("natural_recovery") and not s.in_combat and int(c.get("nature_budget", 0)) > 0:
+		var nb: int = int(c.nature_budget)
+		for L in range(1, mini(6, c.slots_max.size() + 1)):
+			if L <= nb and int(c.slots_used[L - 1]) > 0:
+				add.call("nature_rec_%d" % L, "Recover Lv%d Slot (Natural Recovery)" % L, "free", "self", 0, "Natural Recovery: regain an expended level %d slot (%d of %d levels left to recover after this short rest)." % [L, nb, ceili(c.class_levels.get("druid", 2) / 2.0)], "", 1, {"slot_level": L})
 	# Arcane Recovery, after a short rest: regain expended slots one at a time, up to the level budget.
 	if f.has("arcane_recovery") and not s.in_combat and int(c.get("arcane_budget", 0)) > 0:
 		var budget: int = int(c.arcane_budget)
@@ -3102,6 +3168,15 @@ func _feature_actions(c: Dictionary) -> Array:
 		for L in range(1, 6):
 			if L <= int(c.class_levels.get("sorcerer", 0) / 2.0 + 0.5) or L == 1:
 				add.call("fom_%d" % L, "Create Lv%d Slot" % L, "bonus", "self", 0, "Spend %d sorcery points for a level %d spell slot." % [costs[L], L], "sorcery_points", costs[L], {"slot_level": L, "sp_cost": costs[L]})
+		# ...and the other way: a spell slot becomes sorcery points equal to its level (never above the maximum).
+		if c.resources.has("sorcery_points"):
+			var spr: Dictionary = c.resources.sorcery_points
+			for L in range(1, c.slots_max.size() + 1):
+				if slots_free(c, L) > 0:
+					add.call("fos_%d" % L, "Lv%d Slot → %d Point%s" % [L, L, "" if L == 1 else "s"], "bonus", "self", 0, "Expend a level %d spell slot to gain %d sorcery point%s (up to your maximum of %d)." % [L, L, "" if L == 1 else "s", int(spr.max)], "", 1, {"slot_level": L})
+					if int(spr.cur) >= int(spr.max):
+						out[-1].enabled = false
+						out[-1].reason = "Sorcery points are full"
 	if f.has("hexblades_curse"):
 		add.call("hexblades_curse", "Hexblade's Curse", "bonus", "enemy", 30, "Curse a creature: +%d damage, crit on 19-20." % int(c.prof), "hexblades_curse")
 	if f.has("healing_light"):
@@ -3109,7 +3184,15 @@ func _feature_actions(c: Dictionary) -> Array:
 	if f.has("fey_presence"):
 		add.call("fey_presence", "Fey Presence", "action", "self", 10, "Creatures within 10 ft: WIS save or frightened.", "fey_presence")
 	if f.has("bladesong") and not has_tag(c, "bladesong"):
-		add.call("bladesong", "Bladesong", "bonus", "self", 0, "+%d AC, +10 ft speed, + concentration for 1 minute." % maxi(1, int(c.mods.int)), "bladesong")
+		add.call("bladesong", "Bladesong", "bonus", "self", 0, "+%d AC, +10 ft speed, advantage on Acrobatics, +%d on concentration saves for 1 minute. Not in medium or heavy armor, with a shield or a two-handed weapon." % [maxi(1, int(c.mods.int)), maxi(1, int(c.mods.int))], "bladesong")
+		var bwhy := bladesong_problem(c)
+		if bwhy != "":
+			out[-1].enabled = false
+			out[-1].reason = bwhy
+	# Adjust Density (Graviturgy 2nd, EGtW): halve or double a Large or smaller creature's weight, concentration.
+	if f.has("adjust_density"):
+		add.call("adjust_density", "Adjust Density", "action", "creature", 30, "Concentration, 1 minute. Halve a Large or smaller creature's weight (+10 ft speed, disadvantage on STR checks and saves) or double it (-10 ft speed, advantage on STR checks and saves).", "", 1,
+			{"choices": [["halve", "Halve its weight (lighter, faster)"], ["double", "Double its weight (heavier, slower)"]], "choice_key": "density", "choice_title": "Adjust Density: lighter or heavier?"})
 	if f.has("momentary_stasis"):
 		add.call("momentary_stasis", "Momentary Stasis", "action", "enemy", 60, "CON save or incapacitated with 0 speed until the end of your next turn.", "momentary_stasis")
 	if f.has("eldritch_cannon") and not _has_cannon(c):
@@ -3498,6 +3581,9 @@ func _execute(c: Dictionary, aid: String, params: Dictionary) -> bool:
 	if not a.enabled:
 		log_line("[color=#888]%s can't use %s: %s[/color]" % [c.name, a.name, a.reason])
 		return false
+	# Use Guidance only reaches back to the check just made, not past another action.
+	if aid != "use_guidance":
+		c.erase("last_check")
 	var targets: Array = []
 	for tid in params.get("targets", []):
 		var t = C(tid)
@@ -3604,6 +3690,8 @@ func _execute(c: Dictionary, aid: String, params: Dictionary) -> bool:
 			for o in allies_of(c):
 				if dist(c, o) <= 10:
 					grant_temp_hp(o, Dice.roll(a.m.temp_hp).total, "Protector")
+		"mteleport":
+			return _fiery_teleport(c, a, cellp)
 		"mspecial":
 			pay(c, a.cost)
 			log_line("%s uses [b]%s[/b]. %s" % [nm(c), a.name, a.m.get("desc", "")])
@@ -3780,29 +3868,106 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array, cell_v = null) -> void
 				give_help(c, targets[0])
 		"hide":
 			var hs: Dictionary = stealth_roll(c)
-			var roll: int = int(hs.total)
-			# Only enemies that can see `c` by the light matter: darkness hides it from the rest outright,
-			# and dim light (lightly obscured) is -5 to their passive Perception.
-			var best = 0
-			var blind_to: int = 0
-			for o in enemies_of(c):
-				if conscious(o):
-					if Lighting.hidden_by_dark(self, o, c):
-						blind_to += 1
-						continue
-					best = maxi(best, Lighting.passive_vs(self, o, c))
-			if blind_to > 0:
-				hs.note = str(hs.note) + (", unseen in the dark by %d" % blind_to)
-			if roll >= best:
-				c.hidden = true
-				log_line("%s hides (Stealth %d%s vs passive Perception %d)." % [nm(c), roll, hs.note, best])
-			else:
-				log_line("%s fails to hide (Stealth %d%s vs %d)." % [nm(c), roll, hs.note, best])
+			if c.has("last_check"):
+				c.last_check.hide = true
+			_resolve_hide(c, int(hs.total), str(hs.note))
+		"use_guidance":
+			use_guidance_on_last(c)
+
+## Hiding with a Stealth total of `roll`: only enemies that can see `c` by the light matter (darkness hides it
+## from the rest outright, and dim light, lightly obscured, is -5 to their passive Perception).
+func _resolve_hide(c: Dictionary, roll: int, note: String) -> void:
+	var best = 0
+	var blind_to: int = 0
+	for o in enemies_of(c):
+		if conscious(o):
+			if Lighting.hidden_by_dark(self, o, c):
+				blind_to += 1
+				continue
+			best = maxi(best, Lighting.passive_vs(self, o, c))
+	if blind_to > 0:
+		note += ", unseen in the dark by %d" % blind_to
+	if roll >= best:
+		c.hidden = true
+		log_line("%s hides (Stealth %d%s vs passive Perception %d)." % [nm(c), roll, note, best])
+	else:
+		log_line("%s fails to hide (Stealth %d%s vs %d)." % [nm(c), roll, note, best])
+
+## Can `c` add Guidance by hand to the last check it made (the Use Guidance action)?
+func can_guide_last(c: Dictionary) -> bool:
+	var lc = c.get("last_check", {})
+	return has_tag(c, "guidance") and lc is Dictionary and not lc.is_empty() and not lc.get("guided", false)
+
+## The Use Guidance action: +1d4 on the last ability check `c` made (for a player who switched the question off,
+## or said no and changed their mind). A Hide is settled again with the new total; any other check just logs it,
+## and the DM rules on what it changes.
+func use_guidance_on_last(c: Dictionary) -> void:
+	if not can_guide_last(c):
+		return
+	var lc: Dictionary = c.last_check
+	var g: int = _spend_guidance(c)
+	lc.total = int(lc.total) + g
+	lc.guided = true
+	var dc: int = int(lc.get("dc", 0))
+	log_line("%s adds Guidance to the last %s check: now [b]%d[/b]%s" % [nm(c), str(lc.label), int(lc.total),
+		("  [color=%s]%s[/color]" % ["#7fdc7f" if int(lc.total) >= dc else "#ff7f7f", "SUCCESS" if int(lc.total) >= dc else "FAIL"]) if dc > 0 else "."])
+	if lc.get("hide", false) and not c.get("hidden", false):
+		_resolve_hide(c, int(lc.total), " (Guidance +%d)" % g)
 
 # ================================================================ weapon attacks
 
+## Why Bladesong can't start, or must end (TCoE p.76): medium or heavy armor, a shield, or a two-handed
+## weapon in hand. "" when it's fine.
+func bladesong_problem(c: Dictionary) -> String:
+	if str(c.get("armor_cat", "")) in ["medium", "heavy"] or c.get("heavy_armor", false):
+		return "Not in medium or heavy armor"
+	if c.get("has_shield", false):
+		return "Not with a shield"
+	for o in Inventory.held(c):
+		if Inventory.hands_of(o) >= 2 and "two_handed" in Data.item(str(o.get("base", o.get("id", "")))).get("props", []):
+			return "Not with a two-handed weapon"
+	return ""
+
+## Fiery Teleportation (wildfire spirit): the spirit and every ally within 5 ft of it teleport (allies land beside
+## it), then each creature within 5 ft of the space it left makes a DEX save or takes 1d6 + PB fire.
+func _fiery_teleport(c: Dictionary, a: Dictionary, dest: Vector2i) -> bool:
+	var m: Dictionary = a.m
+	if not in_bounds(dest) or dest == c.pos or cheb(c.pos, dest) * 5 > int(m.get("range", 15)) or not los_cells(c.pos, dest):
+		log_line("[color=#888]The spirit can only teleport to a space it can see within %d ft.[/color]" % int(m.get("range", 15)))
+		return false
+	if blocks_move(dest) or not creature_at(dest, c.id).is_empty():
+		log_line("[color=#888]That space isn't free.[/color]")
+		return false
+	var from: Vector2i = c.pos
+	var riders: Array = allies_of(c).filter(func(o): return o.id != c.id and alive(o) and cheb(o.pos, from) <= 1)
+	pay(c, a.cost)
+	teleport(c, dest)
+	log_line("%s vanishes in a burst of flame and reappears %d ft away." % [nm(c), cheb(from, dest) * 5])
+	for o in riders:
+		var land := _free_cell_near(dest)
+		if land != o.pos and teleport(o, land):
+			log_line("  %s is carried along." % nm(o))
+	fx("area", from, from, "#ff7a2f", [], "fire")
+	for o in all_combatants():
+		if o.id == c.id or not alive(o) or cheb(o.pos, from) > 1:
+			continue
+		var ok := saving_throw(o, "dex", int(m.get("dc", 10)), c, {"dmg_type": "fire", "magic": true})
+		if not ok:
+			apply_damage(o, [{"amount": Dice.roll(str(m.get("dice", "1d6"))).total, "type": "fire"}], c, {"magic": true})
+	return true
+
+## Bladesong ends when its wizard dons medium or heavy armor or a shield (Session calls this after a gear change).
+func check_bladesong(c: Dictionary) -> void:
+	if has_tag(c, "bladesong") and bladesong_problem(c) != "":
+		remove_effects_where(c, func(e): return e.get("tag", "") == "bladesong")
+		log_line("%s's Bladesong ends (%s)." % [nm(c), bladesong_problem(c).to_lower().replace("not ", "")])
+
 func _attack_with(c: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> Dictionary:
 	var melee: bool = atk.get("melee", true)
+	# Bladesong ends if its wizard makes a melee attack using two hands (TCoE p.76).
+	if melee and atk.get("two_handed", false) and has_tag(c, "bladesong") and not atk.get("spell_attack", false):
+		remove_effects_where(c, func(e): return e.get("tag", "") == "bladesong")
+		log_line("%s's Bladesong ends: a two-handed attack." % nm(c))
 	var to_hit = int(atk.get("to_hit", 0))
 	var power = false
 	var tg: Dictionary = c.get("toggles", {})
@@ -4855,6 +5020,9 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		pass   # cast by a Wild Magic Surge: no slot
 	elif slot > 0:
 		spend_slot(c, slot)
+		# Thief of Five Fates: Bane with a warlock slot, once per long rest.
+		if a.spell in caster_entry(c, str(a.get("class", ""))).get("thief", []):
+			spend_res(c, "thief_of_five_fates")
 	if s.in_combat:
 		if cost == "bonus": c.turn.cast_bonus = true
 		elif cost == "action" and int(a.level) > 0: c.turn.cast_leveled_action = true
@@ -4925,7 +5093,9 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		_surge_check(c, a, sp)
 		return true
 	var ctx = {"slot": slot, "upl": maxi(0, slot - int(sp.level)), "meta": meta, "opts": opts, "entry": caster_entry(c, a["class"]),
-		"dc": int(a.dc), "attack": int(a.spell_attack), "cell": cellp}
+		"dc": int(a.dc), "attack": int(a.spell_attack), "cell": cellp,
+		# Magical Inspiration: a Bardic Inspiration die may go on one target's damage or healing; an area roll is shared, so not then.
+		"mi_ok": cbd.get("area", {}).is_empty() and targets.size() <= 1}
 	# Wild Magic Surge: the next damaging spell deals maximum damage.
 	if has_tag(c, "surge_maximize") and (cbd.has("damage") or int(cbd.get("darts", 0)) > 0):
 		ctx.surge_max = true
@@ -5305,8 +5475,29 @@ func _roll_parts(c: Dictionary, parts: Array, crit: bool, ctx: Dictionary) -> Ar
 				if sides > 0 and rolls[i] < (sides + 1) / 2.0:
 					amt += Dice.d(sides) - int(rolls[i])
 		out.append({"amount": amt, "type": p.type})
+	if not out.is_empty() and not ctx.get("objects_only", false):
+		out[0].amount = int(out[0].amount) + _magical_inspiration(c, ctx, false)
 	_damage_dice_event(c, {}, faces, out, crit)
 	return out
+
+## Magical Inspiration (bard 2nd, TCoE): a creature holding a Bardic Inspiration die from a bard who has the feature
+## may add the die to one target's damage or healing from a spell it casts. A player is asked; an automatic user keeps
+## the die for a roll unless it gets a downed ally back up. Returns what to add (0 if unused).
+func _magical_inspiration(c: Dictionary, ctx: Dictionary, healing: bool, t: Dictionary = {}) -> int:
+	if not ctx.get("mi_ok", false) or ctx.get("mi_done", false):
+		return 0
+	for e in c.get("effects", []):
+		if e.get("tag", "") != "bardic_inspiration" or not C(str(e.get("src", ""))).get("features", {}).has("magical_inspiration"):
+			continue
+		var auto: bool = healing and not t.is_empty() and int(t.get("hp", 1)) <= 0
+		if fix_use(c, "magical_inspiration", auto, "Add your Bardic Inspiration die to this spell's %s (Magical Inspiration)?" % ("healing" if healing else "damage")):
+			ctx.mi_done = true
+			var b: int = int(Dice.roll(str(e.get("die", "1d6"))).total)
+			remove_effect(c, e.eid)
+			log_line("  %s adds Bardic Inspiration: +%d %s." % [nm(c), b, "healing" if healing else "damage"])
+			return b
+		return 0
+	return 0
 
 func _spell_targets_area(c: Dictionary, sp: Dictionary, cbd: Dictionary, ctx: Dictionary) -> Array:
 	var area: Dictionary = cbd.get("area", {})
@@ -5399,6 +5590,16 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 					ctx.hit_target = t.id
 				if cbd.get("special", "") == "eldritch_blast" and "repelling_blast" in c.get("invocations", []) and alive(t):
 					push_creature(t, center_of(c), 10)
+				# Grasp of Hadar (XGtE): once a turn, a beam drags its target 10 ft toward the warlock.
+				if cbd.get("special", "") == "eldritch_blast" and "grasp_of_hadar" in c.get("invocations", []) and alive(t) and _once_per_turn_free(c, "grasp_of_hadar"):
+					_use_once_per_turn(c, "grasp_of_hadar")
+					pull_creature(t, center_of(c), 10)
+				# Lance of Lethargy (XGtE): once a turn, a beam slows its target by 10 ft until the end of the warlock's next turn.
+				if cbd.get("special", "") == "eldritch_blast" and "lance_of_lethargy" in c.get("invocations", []) and alive(t) and _once_per_turn_free(c, "lance_of_lethargy"):
+					_use_once_per_turn(c, "lance_of_lethargy")
+					remove_effects_where(t, func(e): return e.get("tag", "") == "lethargy" and e.get("src", "") == c.id)
+					add_effect(t, {"name": "Lance of Lethargy", "tag": "lethargy", "src": c.id, "mods": {"speed": -10}, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+					log_line("  %s is slowed by 10 ft." % nm(t))
 			elif cbd.get("half_on_miss", false) and not dmg_parts.is_empty():
 				# Melf's Acid Arrow: a miss still splashes half the initial damage (and nothing later).
 				var halfp = _roll_parts(c, dmg_parts, false, ctx)
@@ -5520,6 +5721,7 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 				amt = spell_heal_amount(c, t, heal_dice, int(ctx.slot) if spell_lv > 0 else 0)
 				if c.features.has("alchemical_savant") and ctx.entry.get("class", "") == "artificer":
 					amt += maxi(1, int(c.mods.int))
+				amt += _magical_inspiration(c, ctx, true, t)
 			if heal_creature(t, amt, c, sp.name) > 0 and t.id != c.id and sp.id != "aid":
 				healed_other = true
 			fx("burst", t.pos, t.pos, "#7fdc7f")
@@ -5736,6 +5938,15 @@ func spell_shots(c: Dictionary, a: Dictionary, slot: int) -> int:
 		return int(cb.rays) + int(cb.get("rays_per_slot", 0)) * upl
 	return 0
 
+## Awakened Spellbook (Order of Scribes 2nd) for spells with their own damage code: a wizard spell cast with a
+## slot takes the damage type the caster picked (opts.dtype) instead of `typ`.
+func _book_type(c: Dictionary, ctx: Dictionary, typ: String) -> String:
+	var dt := str(ctx.get("opts", {}).get("dtype", ""))
+	if dt != "" and dt in Data.DAMAGE_TYPES and c.get("features", {}).has("awakened_spellbook") and int(ctx.get("slot", 0)) > 0 \
+			and str(ctx.get("entry", {}).get("class", "wizard")) == "wizard":
+		return dt
+	return typ
+
 ## Darts go to the chosen targets in order (one entry per dart, so picking a creature twice sends it two).
 ## If fewer targets were picked than there are darts, the list repeats.
 func _sp_magic_missile(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
@@ -5763,7 +5974,7 @@ func _sp_magic_missile(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: 
 			log_line("  %s casts Shield, absorbing the darts!" % nm(t))
 			continue
 		fx("bolt", c.pos, t.pos, "#c8a0ff")
-		apply_damage(t, [{"amount": Dice.roll("1d4+1").total, "type": "force"}], c, {"spell": true, "spell_level": ctx.slot})
+		apply_damage(t, [{"amount": Dice.roll("1d4+1").total, "type": _book_type(c, ctx, "force")}], c, {"spell": true, "spell_level": ctx.slot})
 	return true
 
 func _sp_toll_the_dead(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
@@ -5839,7 +6050,7 @@ func _sp_thunder_step(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: A
 	for t in victims:
 		var ok = saving_throw(t, "con", ctx.dc, c, {"spell": true})
 		var amt: int = roll3
-		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": "thunder"}], c, {"spell": true})
+		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": _book_type(c, ctx, "thunder")}], c, {"spell": true})
 	return true
 
 func _sp_thunderwave(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
@@ -5850,7 +6061,7 @@ func _sp_thunderwave(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Ar
 	for t in victims:
 		var ok = saving_throw(t, "con", ctx.dc, c, {"spell": true})
 		var amt: int = roll2
-		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": "thunder"}], c, {"spell": true})
+		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": _book_type(c, ctx, "thunder")}], c, {"spell": true})
 		if not ok and alive(t):  # 2014 Thunderwave pushes creatures of any size
 			push_creature(t, center_of(c), 10)
 	return true
@@ -5920,7 +6131,7 @@ func _sp_vampiric_touch(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets:
 	var dice = Dice.add("3d6", Dice.times("1d6", ctx.upl))
 	add_effect(c, {"name": "Vampiric Touch", "tag": "vampiric_touch", "src": c.id, "spell": sp.id, "conc": true, "attack": ctx.attack, "dice": dice, "rounds": 10, "tick_cid": c.id, "tick_on": "start"})
 	if not targets.is_empty():
-		_attack_with(c, targets[0], {"to_hit": ctx.attack, "melee": true, "reach": 5, "damage": [{"dice": dice, "type": "necrotic"}], "magic": true, "spell_attack": true, "drain": true})
+		_attack_with(c, targets[0], {"to_hit": ctx.attack, "melee": true, "reach": 5, "damage": [{"dice": dice, "type": _book_type(c, ctx, "necrotic")}], "magic": true, "spell_attack": true, "drain": true})
 	return true
 
 ## The caster holds three stones (a "magic_stone" effect with "uses"). Anyone holding one can throw it;
@@ -6651,7 +6862,7 @@ func _sp_negative_energy_flood(c: Dictionary, sp: Dictionary, cbd: Dictionary, t
 			continue
 		var ok = saving_throw(t, "con", ctx.dc, c, {"spell": true})
 		var amt: int = Dice.roll("5d12").total
-		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": "necrotic"}], c, {"spell": true, "spell_level": ctx.slot})
+		apply_damage(t, [{"amount": amt / 2 if ok else amt, "type": _book_type(c, ctx, "necrotic")}], c, {"spell": true, "spell_level": ctx.slot})
 	return true
 
 ## Enlarge/Reduce: allies are enlarged (+1d4 weapon damage, advantage on STR saves) unless the caster
@@ -7220,6 +7431,24 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 			elif t.hp >= t.max_hp:
 				log_line("[color=#888]%s is already at full health.[/color]" % nm(t))
 				return false
+		"summon_wildfire_spirit":
+			if not in_bounds(cellp) or dist_to_cell(c, cellp) > 30 or blocks_move(cellp) or not creature_at(cellp).is_empty():
+				log_line("[color=#888]The spirit needs an open space within 30 ft.[/color]")
+				return false
+		"harness_divine_power":
+			var hl := int(str(opts.get("slot_level", "0")))
+			if res_left(c, "channel_divinity") <= 0 or hl <= 0 or hl > ceili(int(c.prof) / 2.0) or hl > c.slots_max.size() or int(c.slots_used[hl - 1]) <= 0:
+				log_line("[color=#888]Harness Divine Power can't regain that slot.[/color]")
+				return false
+		"moon_heal":
+			var ml0 := int(str(opts.get("slot_level", "0")))
+			if c.form.is_empty() or (ml0 > 0 and slots_free(c, ml0) <= 0) or (ml0 <= 0 and lowest_slot(c, 1) <= 0):
+				log_line("[color=#888]No spell slot of that level to spend.[/color]")
+				return false
+		"adjust_density":
+			if t.is_empty() or int(t.get("sz", 1)) > 2:
+				log_line("[color=#888]%s is too large to change (Large or smaller only).[/color]" % (nm(t) if not t.is_empty() else "That"))
+				return false
 	if not _subclass_feature_ok(c, a, t, cellp, opts):
 		return false
 	if a.get("res", "") != "" and not a.id.begins_with("fom_"):
@@ -7682,6 +7911,55 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 			add_effect(c, {"name": "Bladesong", "tag": "bladesong", "src": c.id, "mods": {"ac": maxi(1, int(c.mods.int)), "speed": 10}, "rounds": 10, "tick_cid": c.id})
 			sync_move(c)  # the +10 ft speed applies immediately through eff_speed()
 			log_line("%s begins the Bladesong." % nm(c))
+		"summon_wildfire_spirit":
+			# Only one spirit at a time: a new summoning dismisses the old one.
+			for o in all_combatants():
+				if str(o.get("summoner", "")) == c.id and o.get("wildfire", false) and alive(o):
+					_vanish(o, "  The old wildfire spirit gutters out.")
+			var sp2: Dictionary = CombatantFactory.wildfire_spirit(new_id("s"), c)
+			sp2.pos = cellp
+			s.combatants[sp2.id] = sp2
+			if s.in_combat:
+				sp2.turn = new_turn(sp2)
+				s.order.insert(mini(s.turn + 1, s.order.size()), sp2.id)
+			log_line("%s calls up a [b]wildfire spirit[/b]!" % nm(c))
+			fx("area", cellp, cellp, "#ff7a2f", [], "fire")
+			var wdc := int(caster_entry(c, "druid").get("dc", 10))
+			var burst: int = int(Dice.roll("2d6").total)
+			for o in all_combatants():
+				if o.id == sp2.id or not alive(o) or cheb(o.pos, cellp) > 2:
+					continue
+				if not saving_throw(o, "dex", wdc, c, {"dmg_type": "fire", "magic": true}):
+					apply_damage(o, [{"amount": burst, "type": "fire"}], c, {"magic": true})
+		"harness_divine_power":
+			var hl2 := int(str(opts.get("slot_level", "1")))
+			spend_res(c, "channel_divinity")
+			c.slots_used[hl2 - 1] = int(c.slots_used[hl2 - 1]) - 1
+			log_line("%s channels divine power into a level %d spell slot." % [nm(c), hl2])
+		"wild_companion":
+			var ffs := Data.spell("find_familiar")
+			var fcb: Dictionary = ffs.get("combat", {})
+			_sp_summon(c, ffs, fcb, [], {"opts": {"form": str(opts.get("form", "")), "spirit": "fey"}, "cell": cellp, "slot": 1, "upl": 0, "entry": {}})
+			var hrs: int = maxi(1, int(c.class_levels.get("druid", 2)) / 2)
+			for fam in companions_of(c, "familiar"):
+				if str(fam.get("summon_group", "")) == "":
+					fam.summon_group = new_id("g")
+					add_effect(c, {"name": "Wild Companion (%s)" % fam.name, "tag": "summon_timer", "src": c.id, "spell": "find_familiar", "summon_group": fam.summon_group,
+						"rounds": hrs * GameCalendar.HOUR, "tick_cid": c.id, "tick_on": "start"})
+		"moon_heal":
+			var ml := int(str(opts.get("slot_level", "0")))
+			if ml <= 0:
+				ml = lowest_slot(c, 1)
+			spend_slot(c, ml)
+			heal_creature(c, Dice.roll("%dd8" % ml).total, c, "Combat Wild Shape")
+		"adjust_density":
+			if not t.is_empty():
+				var heavy: bool = str(opts.get("density", "halve")) == "double"
+				end_concentration(c)
+				start_concentration(c, "adjust_density", "Adjust Density")
+				var mods: Dictionary = {"speed": -10, "save_adv": ["str"], "check_adv": ["str"]} if heavy else {"speed": 10, "save_dis": ["str"], "check_dis": ["str"]}
+				add_effect(t, {"name": "Density: %s" % ("heavier" if heavy else "lighter"), "tag": "adjust_density", "src": c.id, "spell": "adjust_density", "conc": true, "rounds": 10, "tick_cid": c.id, "mods": mods})
+				log_line("  %s's weight is %s." % [nm(t), "doubled: slower, and harder to move" if heavy else "halved: faster, but easier to shove"])
 		"momentary_stasis":
 			if t.sz > 2:
 				log_line("  %s is too large." % nm(t))
@@ -7760,6 +8038,22 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 				c.slots_used[L2 - 1] = int(c.slots_used[L2 - 1]) - 1
 				c.arcane_budget = int(c.get("arcane_budget", 0)) - L2
 				log_line("%s uses Arcane Recovery to regain a level %d spell slot." % [nm(c), L2])
+				return true
+			if a.id.begins_with("fos_"):
+				var L4: int = a.slot_level
+				spend_slot(c, L4)
+				var spr2: Dictionary = c.resources.sorcery_points
+				var got: int = mini(L4, int(spr2.max) - int(spr2.cur))
+				spr2.cur = int(spr2.cur) + got
+				log_line("%s turns a level %d spell slot into %d sorcery point%s." % [nm(c), L4, got, "" if got == 1 else "s"])
+				return true
+			if a.id.begins_with("nature_rec_"):
+				var L3: int = a.slot_level
+				if res_left(c, "natural_recovery") > 0:
+					spend_res(c, "natural_recovery")
+				c.slots_used[L3 - 1] = int(c.slots_used[L3 - 1]) - 1
+				c.nature_budget = int(c.get("nature_budget", 0)) - L3
+				log_line("%s uses Natural Recovery to regain a level %d spell slot." % [nm(c), L3])
 				return true
 			if a.id.begins_with("fom_"):
 				var L: int = a.slot_level
@@ -8552,6 +8846,9 @@ func _finish_short_rest(who: Array) -> void:
 		if c.features.has("arcane_recovery") and res_left(c, "arcane_recovery") > 0:
 			c.arcane_budget = ceili(c.class_levels.get("wizard", 1) / 2.0)
 			log_line("%s can use Arcane Recovery to regain up to %d levels of spell slots." % [nm(c), c.arcane_budget])
+		if c.features.has("natural_recovery") and res_left(c, "natural_recovery") > 0:
+			c.nature_budget = ceili(c.class_levels.get("druid", 2) / 2.0)
+			log_line("%s can use Natural Recovery to regain up to %d levels of spell slots." % [nm(c), c.nature_budget])
 	log_line("[color=#8fd0ff]The party takes a short rest.[/color]")
 	# Attunement changes queued for a rest (Inventory).
 	Inventory.rest_attunements(self)
@@ -8815,6 +9112,7 @@ func _finish_long_rest(who: Array) -> void:
 		c.ward_made = false
 		c.legendary_res = 3 if c.tags.has("legendary_resistance") else 0
 		c.erase("arcane_budget")
+		c.erase("nature_budget")
 		c.erase("hd_window")
 		c.erase("prep_new")
 		# A new day: Portent dice, the Cosmic Omen, Celestial Resilience.

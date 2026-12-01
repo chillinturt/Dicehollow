@@ -74,6 +74,7 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.summary = "%s %s" % [_race_name(ch), Rules.class_summary(ch)]
 	c.heavy_armor = st.heavy_armor
 	c.armored = st.armored
+	c.armor_cat = str(st.get("armor_cat", ""))
 	c.has_shield = st.shield
 	c.armor_unproficient = st.armor_unproficient
 	c.stealth_dis = st.stealth_dis   # armor with a Stealth penalty (not mithral): disadvantage when hiding
@@ -363,6 +364,39 @@ static func eldritch_cannon(id: String, owner_c: Dictionary, kind: String) -> Di
 		_:
 			c.mactions = [{"id": "protect", "name": "Protector", "kind": "protector", "temp_hp": "1d8+%d" % maxi(1, intm), "radius": 10}]
 	c.summary = "Eldritch cannon of %s" % owner_c.name
+	return c
+
+## Summon Wildfire Spirit (Circle of Wildfire 2nd, TCoE p.40): a Small elemental, HP 5 + 5 x druid level, AC 13,
+## 30 ft walk and fly (hover). Flame Seed: a ranged spell attack, 1d6 + PB fire. Fiery Teleportation: it and
+## willing allies beside it teleport up to 15 ft, and creatures beside the space it left make a DEX save or take
+## 1d6 + PB fire. Its attack and save DC are the druid's.
+static func wildfire_spirit(id: String, owner_c: Dictionary) -> Dictionary:
+	var c = _base(id, "Wildfire Spirit")
+	_summon_common(c, owner_c)
+	var lv: int = owner_c.get("class_levels", {}).get("druid", 2)
+	var pb: int = int(owner_c.prof)
+	var wis: int = int(owner_c.mods.get("wis", 0))
+	c.max_hp = 5 + 5 * lv
+	c.hp = c.max_hp
+	c.ac = 13
+	c.speed = 30
+	c.fly = 30
+	c.hover = true
+	c.size = "small"
+	c.scores = {"str": 10, "dex": 14, "con": 14, "int": 13, "wis": 15, "cha": 11}
+	c.mods = {"str": 0, "dex": 2, "con": 2, "int": 1, "wis": 2, "cha": 0}
+	c.save_bonus = c.mods.duplicate()
+	c.immune = ["fire"]
+	c.cond_immune = ["charmed", "frightened", "grappled", "prone", "restrained"]
+	c.senses = "darkvision 60 ft"
+	c.color = "#ff7a2f"
+	c.type = "elemental"
+	c.wildfire = true
+	c.attacks = [{"id": "flame_seed", "name": "Flame Seed", "melee": false, "to_hit": pb + wis, "spell_attack": true,
+		"damage": [{"dice": "1d6+%d" % pb, "type": "fire"}], "reach": 5, "range": 60, "long_range": 0, "magic": true, "props": [], "monster": true}]
+	c.mactions = [{"id": "fiery_teleport", "name": "Fiery Teleportation", "kind": "fiery_teleport", "dc": 8 + pb + wis, "dice": "1d6+%d" % pb, "range": 15,
+		"desc": "The spirit and each ally within 5 ft of it teleport up to 15 ft; creatures within 5 ft of the space it left make a DEX save or take 1d6+%d fire." % pb}]
+	c.summary = "Wildfire spirit of %s" % owner_c.name
 	return c
 
 ## Animate Objects (PHB) statistics by size. "units" is how many of the spell's ten objects one counts as.
