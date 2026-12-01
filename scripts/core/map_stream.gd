@@ -12,6 +12,7 @@ extends RefCounted
 ## New ground that can't be walked to from where the party is gets a tunnel dug to it (or is filled in, if tiny).
 ## Past `max` cells on a side, the strip on the far side is dropped, if no living creature is in or near it;
 ## ground dropped this way comes back freshly generated if the party returns (fights and loot there are lost).
+## What the party saw of it stays on the world map (see "the atlas").
 
 const CHUNK := 20
 const LOOK := 12
@@ -80,6 +81,9 @@ static func clean(st) -> Dictionary:
 			parked.append({"c": e.c.duplicate(true), "o": [int(e.o[0]), int(e.o[1])]})
 	if not parked.is_empty():
 		out.parked = parked.slice(-PARK_MAX)
+	var atlas := atlas_clean(st.get("atlas", null))
+	if not atlas.is_empty():
+		out.atlas = atlas
 	out.treasure = bool(st.get("treasure", false)) or bool(st.get("adv", false))
 	if bool(st.get("adv", false)):
 		out.adv = true
@@ -285,6 +289,8 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 			if not out.has("remove"):
 				out.remove = []
 			out.remove.append(str(c.id))
+	# The world map keeps what the party saw of the dropped ground.
+	atlas_record(eng, strip)
 	var d := Vector2i.ZERO
 	var nw := w
 	var nh := h
@@ -1394,3 +1400,154 @@ static func _yard(g, r: Rect2i) -> void:
 				g.prop("crate" if g.rng.randf() < 0.6 else "barrel", c.x + d.x, c.y + d.y)
 		_:
 			pass
+
+# ================================================================ the atlas (world map)
+
+## The map only keeps `max` cells a side, so ground the party walked away from is dropped (see _trim). The atlas
+## remembers what the party has seen of it, for the world map (WorldMapPanel): st.atlas = {"cx,cy": bytes},
+## one byte per cell of a CHUNK × CHUNK world chunk, 0 = never seen, otherwise atlas_code(terrain, ground).
+## The host keeps it; players get a copy when they open the world map (Session.request_world_map).
+const ATLAS_MAX := 4000
+
+static func atlas_code(kind: int, ground: int) -> int:
+	return 1 + clampi(kind, 0, 4) * 40 + clampi(ground, 0, 39)
+
+## [terrain kind, ground code] of an atlas byte (code > 0).
+static func atlas_decode(code: int) -> Array:
+	return [(code - 1) / 40, (code - 1) % 40]
+
+static func atlas_key(cx: int, cy: int) -> String:
+	return "%d,%d" % [cx, cy]
+
+## What the party has seen of the map now: a w × h mask, or an empty array when fog is off (everything).
+static func party_known(eng: EngineBase) -> PackedByteArray:
+	var s: Dictionary = eng.s
+	if not Fog.enabled(s):
+		return PackedByteArray()
+	var n: int = int(s.w) * int(s.h)
+	var known := PackedByteArray()
+	known.resize(n)
+	var seen: Dictionary = s.get("fog_seen", {})
+	for k in Fog.memory_keys(eng, 0):
+		var m = seen.get(k, null)
+		if m is PackedByteArray and m.size() == n:
+			known = Fog._or_into(known, m)
+	return known
+
+## Write the known cells of local rect r (the whole map when r is empty) into `chunks` ({"cx,cy": bytes}), with
+## the map's origin at world (ox, oy). Cells not known keep what the chunk had. Used by the host (st.atlas) and
+## by the world map window (the map on screen now, drawn over the atlas).
+static func paint_chunks(chunks: Dictionary, s: Dictionary, known: PackedByteArray, ox: int, oy: int, r := Rect2i()) -> void:
+	var w: int = int(s.get("w", 0))
+	var h: int = int(s.get("h", 0))
+	var cells: PackedByteArray = s.get("cells", PackedByteArray())
+	if w <= 0 or h <= 0 or cells.size() != w * h:
+		return
+	var ground: PackedByteArray = s.get("ground", PackedByteArray())
+	var has_ground := ground.size() == w * h
+	var all := known.size() != w * h
+	var area := Rect2i(0, 0, w, h) if r.size == Vector2i.ZERO else r.intersection(Rect2i(0, 0, w, h))
+	if area.size.x <= 0 or area.size.y <= 0:
+		return
+	var c0 := Vector2i(floori(float(area.position.x + ox) / CHUNK), floori(float(area.position.y + oy) / CHUNK))
+	var c1 := Vector2i(floori(float(area.end.x - 1 + ox) / CHUNK), floori(float(area.end.y - 1 + oy) / CHUNK))
+	for cy in range(c0.y, c1.y + 1):
+		for cx in range(c0.x, c1.x + 1):
+			# This chunk's cells, in local coordinates, clipped to the area.
+			var cr := Rect2i(cx * CHUNK - ox, cy * CHUNK - oy, CHUNK, CHUNK).intersection(area)
+			if cr.size.x <= 0 or cr.size.y <= 0:
+				continue
+			var key := atlas_key(cx, cy)
+			var bytes: PackedByteArray = chunks.get(key, PackedByteArray())
+			var fresh := bytes.size() != CHUNK * CHUNK
+			if fresh:
+				bytes = PackedByteArray()
+				bytes.resize(CHUNK * CHUNK)
+			var any := false
+			for y in range(cr.position.y, cr.end.y):
+				var row: int = y * w
+				var brow: int = (y + oy - cy * CHUNK) * CHUNK - cx * CHUNK + ox
+				for x in range(cr.position.x, cr.end.x):
+					var i: int = row + x
+					if all or known[i]:
+						bytes[brow + x] = atlas_code(cells[i], ground[i] if has_ground else 0)
+						any = true
+			if any or not fresh:
+				chunks[key] = bytes
+
+## Host: remember what the party knows of local rect r (the whole map when empty) in the atlas.
+static func atlas_record(eng: EngineBase, r := Rect2i()) -> void:
+	if not enabled(eng.s):
+		return
+	var st: Dictionary = eng.s.stream
+	if not st.get("atlas", null) is Dictionary:
+		st.atlas = {}
+	paint_chunks(st.atlas, eng.s, party_known(eng), int(st.ox), int(st.oy), r)
+	if st.atlas.size() > ATLAS_MAX:
+		# Forget the chunks farthest from where the party is now.
+		var mid := Vector2(int(st.ox) + int(eng.s.w) / 2.0, int(st.oy) + int(eng.s.h) / 2.0) / CHUNK
+		var keys: Array = st.atlas.keys()
+		var dist := func(k: String) -> float:
+			var p := k.split(",")
+			return Vector2(int(p[0]), int(p[1])).distance_squared_to(mid)
+		keys.sort_custom(func(a, b): return dist.call(a) < dist.call(b))
+		for k in keys.slice(ATLAS_MAX):
+			st.atlas.erase(k)
+
+## An atlas from a saved map, checked (bytes may come back from a JSON map file as arrays of numbers).
+static func atlas_clean(a) -> Dictionary:
+	var out := {}
+	if not a is Dictionary:
+		return out
+	for k in a:
+		var p := str(k).split(",")
+		if p.size() != 2 or not p[0].is_valid_int() or not p[1].is_valid_int():
+			continue
+		var v = a[k]
+		var bytes := PackedByteArray()
+		if v is PackedByteArray:
+			bytes = v.duplicate()
+		elif v is Array:
+			bytes = PackedByteArray(v)
+		elif v is String:
+			# JSON.stringify writes a PackedByteArray as the text "[0, 1, ...]".
+			var arr = JSON.parse_string(v)
+			if arr is Array:
+				bytes = PackedByteArray(arr)
+		if bytes.size() == CHUNK * CHUNK:
+			out[atlas_key(int(p[0]), int(p[1]))] = bytes
+	return out
+
+## Towns the party has seen on an Adventure map: [{"name", "x", "y"}] (world cell at the middle of the town's
+## shops and inns), for the world map.
+static func atlas_towns(st: Dictionary) -> Array:
+	var rects := {}
+	for site in st.get("sites", []):
+		var t := str(site.get("town", ""))
+		var r = site.get("rect", [])
+		if t == "" or not r is Array or r.size() != 4:
+			continue
+		var rr := Rect2i(int(r[0]), int(r[1]), int(r[2]), int(r[3]))
+		rects[t] = rects[t].merge(rr) if rects.has(t) else rr
+	var atlas: Dictionary = st.get("atlas", {}) if st.get("atlas", null) is Dictionary else {}
+	var out: Array = []
+	for t in rects:
+		var rr: Rect2i = rects[t]
+		if _atlas_knows(atlas, rr):
+			var c := rr.get_center()
+			out.append({"name": t, "x": c.x, "y": c.y})
+	return out
+
+## Whether the atlas has any seen cell in world rect r.
+static func _atlas_knows(atlas: Dictionary, r: Rect2i) -> bool:
+	for cy in range(floori(float(r.position.y) / CHUNK), floori(float(r.end.y - 1) / CHUNK) + 1):
+		for cx in range(floori(float(r.position.x) / CHUNK), floori(float(r.end.x - 1) / CHUNK) + 1):
+			var b = atlas.get(atlas_key(cx, cy), null)
+			if not b is PackedByteArray:
+				continue
+			var cr := Rect2i(cx * CHUNK, cy * CHUNK, CHUNK, CHUNK).intersection(r)
+			for y in range(cr.position.y, cr.end.y):
+				for x in range(cr.position.x, cr.end.x):
+					if b[(y - cy * CHUNK) * CHUNK + x - cx * CHUNK]:
+						return true
+	return false

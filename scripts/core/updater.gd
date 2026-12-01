@@ -5,7 +5,9 @@ extends Node
 ## build. install() downloads this platform's zip, puts the new executable where the running one
 ## lives (the running file is renamed to *.old, which the next start deletes) and emits installed;
 ## restart() then launches the new build. macOS ships an .app bundle, so there (and wherever the
-## game folder can't be written) the menu opens the release page instead.
+## game folder can't be written) the menu opens the release page instead. Android can't replace
+## itself: the menu opens the release's APK link, the browser downloads it and Android offers to
+## install it over this copy (every release is signed with the same key).
 ## Settings live in user://settings.cfg [updates]: check (bool) and skip (a version to stay quiet about).
 
 signal update_available(info: Dictionary)   # {version, tag, notes, page, asset_url, asset_size}
@@ -88,6 +90,8 @@ static func compare_versions(a: String, b: String) -> int:
 
 ## The release asset for this platform.
 static func asset_name() -> String:
+	if OS.has_feature("android"):
+		return "Dicehollow-android.apk"
 	if OS.has_feature("windows"):
 		return "Dicehollow-windows.zip"
 	if OS.has_feature("macos"):
@@ -100,8 +104,8 @@ static func asset_name() -> String:
 static func should_check() -> bool:
 	if OS.has_feature("editor") or DisplayServer.get_name() == "headless":
 		return false
-	if OS.has_feature("mobile"):
-		return false   # phones update by installing a new APK; there's no zip for them
+	if OS.has_feature("mobile") and not OS.has_feature("android"):
+		return false   # no iOS build to offer
 	if str(ProjectSettings.get_setting("application/config/version", "")) == "":
 		return false
 	return check_enabled()

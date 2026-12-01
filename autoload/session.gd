@@ -25,6 +25,7 @@ signal handout_shown(h: Dictionary)                         # a handout to pop u
 signal notes_changed                                        # server: handouts, the journal or scene notes changed
 signal pinged(cell: Vector2i, who: String, color: String)   # someone pinged a square on the map
 signal ruler_shared(peer: int, from: Vector2i, to: Vector2i, who: String, color: String)   # someone else is measuring (from = (-1, -1): done)
+signal world_map_arrived(view: Dictionary)                  # the world map's data came (see request_world_map)
 
 const DEFAULT_PORT := 7777
 const AI_DELAY := 0.7
@@ -736,13 +737,15 @@ func _player_state() -> Dictionary:
 	var hide_cal: bool = cal is Dictionary and not cal.is_empty()
 	# Monsters kept off an endless map (MapStream._park) stay with the host.
 	var strm = state.get("stream", null)
-	var hide_parked: bool = strm is Dictionary and strm.has("parked")
+	# ...and so does the world map's memory (MapStream atlas): players ask for it when they open the map.
+	var hide_parked: bool = strm is Dictionary and (strm.has("parked") or strm.has("atlas"))
 	if not hide_objs and not hide_notes and not hide_cal and not hide_parked:
 		return state
 	var st := state.duplicate(false)
 	if hide_parked:
 		st.stream = strm.duplicate(false)
 		st.stream.erase("parked")
+		st.stream.erase("atlas")
 	if hide_cal:
 		st.cal = GameCalendar.for_players(cal)
 	if hide_objs:
@@ -3730,6 +3733,46 @@ func _rpc_scene_view_req(id: String) -> void:
 @rpc("authority", "reliable")
 func _rpc_scene_view(view: Dictionary, shown: bool) -> void:
 	scene_view_arrived.emit(view, shown)
+
+# ================================================================ the world map (MapStream "the atlas")
+
+## Ask for the world map: what the party has seen of an endless map, including ground the map has since dropped.
+## The answer comes back as world_map_arrived (the host answers itself at once).
+func request_world_map() -> void:
+	if is_server():
+		world_map_arrived.emit(world_map_view())
+	elif multiplayer.multiplayer_peer:
+		_rpc_world_map_req.rpc_id(1)
+
+## Host: the world map's data: {"chunks": {"cx,cy": bytes} (MapStream.atlas_code per cell, 0 = unseen),
+## "towns": [{"name", "x", "y"}], "home": [x, y] (where an adventure set out), "theme"}. Every viewer gets the
+## party's shared memory; the map on screen now is drawn over it by the window itself, from the viewer's own fog.
+func world_map_view() -> Dictionary:
+	var out := {"chunks": {}, "towns": [], "theme": str(state.get("theme", "stone"))}
+	if not MapStream.enabled(state):
+		return out
+	MapStream.atlas_record(engine)
+	var st: Dictionary = state.stream
+	out.chunks = st.get("atlas", {})
+	out.towns = MapStream.atlas_towns(st)
+	if st.get("home", null) is Array and st.home.size() >= 2:
+		out.home = [int(st.home[0]), int(st.home[1])]
+	return out
+
+@rpc("any_peer", "reliable")
+func _rpc_world_map_req() -> void:
+	if not is_server():
+		return
+	var raw := var_to_bytes(world_map_view())
+	_rpc_world_map.rpc_id(multiplayer.get_remote_sender_id(), raw.compress(FileAccess.COMPRESSION_ZSTD), raw.size())
+
+@rpc("authority", "reliable")
+func _rpc_world_map(packed: PackedByteArray, size: int) -> void:
+	if size <= 0 or size > 64 * 1024 * 1024:
+		return
+	var v = bytes_to_var(packed.decompress(size, FileAccess.COMPRESSION_ZSTD))
+	if v is Dictionary:
+		world_map_arrived.emit(v)
 
 ## DM scene requests (all "dm_scene_*"). Messages about hidden scenes go to the DM only.
 func _scene_op(req: Dictionary) -> void:

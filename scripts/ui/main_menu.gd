@@ -154,6 +154,15 @@ func _offer_update(info: Dictionary, forced := false) -> void:
 					go.pressed.disconnect(c.callable)
 				go.pressed.connect(up.restart))
 			up.install(info))
+	elif OS.has_feature("android") and str(info.asset_url) != "":
+		go.text = "Download update"
+		go.tooltip_text = "Downloads the new APK; Android then asks to install it over this copy"
+		var how := DialogPanel.wrap_lbl("Your browser downloads the update. Open it when it finishes and tap Update: your characters and saved games stay. If Android blocks it, allow installs from your browser once.", 13)
+		b.add_child(how)
+		b.move_child(how, row.get_index())
+		go.pressed.connect(func():
+			OS.shell_open(str(info.asset_url))
+			update_win.close())
 	else:
 		go.text = "Open download page"
 		go.tooltip_text = "Opens the release page in your browser"

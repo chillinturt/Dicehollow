@@ -193,6 +193,9 @@ var quest_win: DialogPanel     # the quest log (QuestPanel)
 var quest_panel: QuestPanel
 var cal_win: DialogPanel       # the calendar (CalendarPanel)
 var cal_panel: CalendarPanel
+var world_win: DialogPanel     # the world map (WorldMapPanel)
+var world_panel: WorldMapPanel
+var world_btn: Button
 var clock_btn: Button
 var quests_btn: Button
 var place_npc_params := {}     # DM: an NPC from the library to put down next ("place_object" with "npc")
@@ -389,6 +392,8 @@ func _build_hud() -> void:
 	tbr.add_child(UIKit.expand(notes_btn))
 	quests_btn = UIKit.btn("🧭 Quests", func(): _open_quests(), "The party's quests: who gave them, how they stand, where to go and the reward" + (". Write and run your own quests here." if Session.is_dm() else ""))
 	tbr.add_child(UIKit.expand(quests_btn))
+	world_btn = UIKit.btn("🌍 Map", func(): _open_world_map(), "The world map: where the party is, the world origin, and the coordinates of any square (M)")
+	tbr.add_child(UIKit.expand(world_btn))
 	# Adventure mode: save slots (the game also saves itself as it goes).
 	saves_btn = UIKit.btn("💾 Saves", func(): _open_saves(), "Save the adventure into a slot, or load an earlier save")
 	saves_btn.visible = _can_use_slots()
@@ -2678,6 +2683,8 @@ func _refresh_ui() -> void:
 	if Adventure.on(st):
 		round_lbl.text += _adventure_status(st)
 	_refresh_clock(st)
+	if is_instance_valid(world_win) and world_panel != null:
+		world_panel.refresh()
 	_refresh_game_over(st)
 	if saves_btn != null:
 		saves_btn.visible = _can_use_slots()
@@ -4969,6 +4976,8 @@ func _unhandled_input(event: InputEvent) -> void:
 					if mode != "":
 						_cancel_mode()
 					_set_mode("ruler")
+			KEY_M:
+				_open_world_map()
 			KEY_P:
 				_toggle_draw()
 			KEY_BRACKETLEFT, KEY_BRACKETRIGHT:
@@ -5681,6 +5690,20 @@ func _open_calendar() -> void:
 	cal_panel.request_made.connect(func(r: Dictionary): Session.request(r))
 	cal_win.body.add_child(cal_panel)
 	ui.add_child(cal_win)
+
+# ================================================================ the world map (WorldMapPanel)
+
+func _open_world_map() -> void:
+	if is_instance_valid(world_win):
+		if world_win.minimized:
+			world_win.set_minimized(false)
+		else:
+			world_win.close()
+		return
+	world_win = DialogPanel.new("🌍 World map", Vector2(900, 700))
+	world_panel = WorldMapPanel.new(func(): return fog_view, func(): return control_cid if control_cid != "" else selected_cid)
+	world_win.body.add_child(world_panel)
+	ui.add_child(world_win)
 
 ## Game over (the whole party fell on an Adventure map): a window for everyone; the host can load the last save
 ## or carry on as DM.
