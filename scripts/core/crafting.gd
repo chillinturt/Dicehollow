@@ -74,6 +74,8 @@ const BACKGROUND_TOOLS := {
 const RACE_TOOLS := {
 	"dwarf": [{"of": ["smiths_tools", "brewers_supplies", "masons_tools"], "def": "smiths_tools"}],
 	"gnome/rock": ["tinkers_tools"],
+	# Specialized Design (Eberron): one tool of the warforged's choice.
+	"warforged": [{"of": ["artisan", "gaming", "instrument", "kit"], "def": "smiths_tools"}],
 }
 
 ## Background features (PHB chapter 4, SCAG, Curse of Strahd): roleplaying benefits, shown on the sheet. A

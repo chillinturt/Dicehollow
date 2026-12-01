@@ -438,7 +438,7 @@ static func expertise_limit(ch: Dictionary) -> int:
 ## Skills granted outright (background and race): these never use up a choice.
 static func auto_skills(ch: Dictionary) -> Array:
 	var out: Array = []
-	for s in Crafting.bg_skills(ch) + Data.race(str(ch.get("race", ""))).get("skills", []) + Rules.domain_skills(ch).prof:
+	for s in Crafting.bg_skills(ch) + Data.race(str(ch.get("race", ""))).get("skills", []) + Rules.domain_skills(ch).prof + Rules.race_choice_skills(ch):
 		if not s in out:
 			out.append(s)
 	return out
@@ -549,6 +549,22 @@ static func feature_choices(features: Array) -> Array:
 	var out: Array = []
 	if "dragon_ancestor" in features or "draconic_resilience" in features:
 		out.append({"key": "dragon_ancestor", "title": "Draconic ancestry", "items": [["acid", "Acid (black/copper)"], ["cold", "Cold (silver/white)"], ["fire", "Fire (brass/gold/red)"], ["lightning", "Lightning (blue/bronze)"], ["poison", "Poison (green)"]], "default": "fire"})
+	# Divine Magic (Divine Soul 1st): the affinity sets the free spell.
+	if "divine_magic" in features:
+		out.append({"key": "divine_affinity", "title": "Divine Soul affinity (free spell)", "items": [["good", "Good (Cure Wounds)"], ["evil", "Evil (Inflict Wounds)"], ["law", "Law (Bless)"], ["chaos", "Chaos (Bane)"], ["neutrality", "Neutrality (Protection from Evil and Good)"]], "default": "good"})
+	# Racial choices (race trait tags are passed in with the features).
+	if "martial_training" in features:
+		var mw: Array = []
+		for w in Data.items.values():
+			if str(w.get("kind", "")) == "weapon" and str(w.get("category", "")) == "martial":
+				mw.append([str(w.id), str(w.name)])
+		mw.sort_custom(func(a, b): return a[1] < b[1])
+		out.append({"key": "hobgoblin_weapon_a", "title": "Martial Training: first martial weapon", "items": mw, "default": "longsword"})
+		out.append({"key": "hobgoblin_weapon_b", "title": "Martial Training: second martial weapon", "items": mw, "default": "longbow"})
+	if "hunters_lore" in features:
+		var hl: Array = Rules.HUNTERS_LORE_SKILLS.map(func(k): return [k, Data.pretty(k)])
+		out.append({"key": "lore_skill_a", "title": "Hunter's Lore: first skill", "items": hl, "default": "perception"})
+		out.append({"key": "lore_skill_b", "title": "Hunter's Lore: second skill", "items": hl, "default": "survival"})
 	if "armor_model" in features:
 		out.append({"key": "armor_model", "title": "Armor model", "items": [["guardian", "Guardian (Thunder Gauntlets, Defensive Field)"], ["infiltrator", "Infiltrator (Lightning Launcher, +5 ft speed)"]], "default": "guardian"})
 	# Divine Domains.
@@ -664,6 +680,11 @@ static func apply_level(ch: Dictionary, pick: Dictionary) -> Dictionary:
 				var fc: Dictionary = d.get("feat_choices", {}).duplicate()
 				fc[entry.feat] = str(asi.feat_choice)
 				d.feat_choices = fc
+			# Spells a feat grants (Rules.SPELL_FEATS): {class, ability, spells, rituals}.
+			if asi.get("feat_spells", null) is Dictionary and not (asi.feat_spells as Dictionary).is_empty():
+				var fsp: Dictionary = (d.get("feat_spells", {}) as Dictionary).duplicate(true) if d.get("feat_spells", {}) is Dictionary else {}
+				fsp[entry.feat] = (asi.feat_spells as Dictionary).duplicate(true)
+				d.feat_spells = fsp
 		else:
 			entry.a = str(asi.get("a", "str"))
 			entry.b = str(asi.get("b", entry.a))

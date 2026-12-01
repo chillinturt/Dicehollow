@@ -1,5 +1,6 @@
 class_name LevelUpWizard
 extends DialogPanel
+const FeatSpellPicker = preload("res://scripts/ui/feat_spell_picker.gd")
 ## Guided level-up, one step at a time: class (or multiclass), hit points, subclass, ability score
 ## improvement or feat, class options, skills, spells, then a review of every change. Only the steps
 ## this level actually needs are shown. Each step says in plain words what the choice means, and
@@ -400,6 +401,14 @@ func _step_subclass() -> void:
 		bk.sort_custom(func(a, b): return int(a) < int(b))
 		for k in bk:
 			t += "Level %s: %s\n" % [k, ", ".join(sd.bonus_spells[k].map(func(x): return Data.spell(x).get("name", x)))]
+	if sd.has("expanded_spells") or (cid == "warlock" and str(pick.subclass) == "genie"):
+		t += "\n[color=#c9a14a]Expanded spell list[/color]\nThese spells are added to your warlock spell list. You still learn them like any other warlock spell: they count against your spells known.\n"
+		var ek: Array = sd.get("expanded_spells", {}).keys()
+		ek.sort_custom(func(a, b): return int(a) < int(b))
+		for k in ek:
+			t += "Level %s: %s\n" % [k, ", ".join(sd.expanded_spells[k].map(func(x): return Data.spell(x).get("name", x)))]
+		if str(pick.subclass) == "genie":
+			t += "The Genie's spells depend on its kind (picked on a later step).\n"
 	if sd.get("caster", null) != null:
 		t += "\n[color=#c8a0ff]This subclass gives you spellcasting (%s).[/color]\n" % str(sd.get("spell_ability", "")).to_upper()
 	right.add_child(UIKit.rich(t))
@@ -461,7 +470,7 @@ func _step_asi() -> void:
 		var fid: String = f.id
 		var unmet := Progression.feat_unmet(base, fid)
 		var taken: bool = fid in have
-		var b = UIKit.btn("%s%s%s" % [f.name, "  ⚙" if f.get("auto", false) else "", "  (taken)" if taken else ("  ⚠" if unmet != "" else "")], func(): a.feat = fid; a.erase("feat_choice"); _show())
+		var b = UIKit.btn("%s%s%s" % [f.name, "  ⚙" if f.get("auto", false) else "", "  (taken)" if taken else ("  ⚠" if unmet != "" else "")], func(): a.feat = fid; a.erase("feat_choice"); a.erase("feat_spells"); _show())
 		b.toggle_mode = true
 		b.button_group = group
 		b.button_pressed = str(a.get("feat", "")) == fid
@@ -495,6 +504,19 @@ func _step_asi() -> void:
 		right.add_child(r3)
 	elif abil.size() == 1:
 		right.add_child(UIKit.lbl("Also +1 %s" % str(abil[0]).to_upper(), 14, UIKit.GOOD))
+	# Feats that grant spells: pick them here (they can be changed later in the builder).
+	if Rules.SPELL_FEATS.has(fid2):
+		if not a.get("feat_spells", null) is Dictionary:
+			a.feat_spells = (base.get("feat_spells", {}).get(fid2, {}) as Dictionary).duplicate(true) if base.get("feat_spells", {}) is Dictionary else {}
+		var sh: Dictionary = base.duplicate(true)
+		var fs: Dictionary = (sh.get("feat_spells", {}) as Dictionary) if sh.get("feat_spells", {}) is Dictionary else {}
+		fs[fid2] = a.feat_spells
+		sh.feat_spells = fs
+		var fc: Dictionary = (sh.get("feat_choices", {}) as Dictionary).duplicate()
+		if a.has("feat_choice"):
+			fc[fid2] = a.feat_choice
+		sh.feat_choices = fc
+		FeatSpellPicker.build(right, sh, fid2, a.feat_spells, func(rb): if rb: _show())
 
 # ---------------------------------------------------------------- step: class options
 
@@ -757,12 +779,8 @@ func _spell_section(cid: String, after: Dictionary, st: Dictionary) -> Array:
 	tree.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	tree.set_meta("spell_class", cid)
 	var root = tree.create_item()
-	var pool: Array = Data.spells_for_class(Rules.spell_list_id(entry), max_lv)
-	var extra_list: String = str(Data.subclass(cid, str(entry.get("subclass", ""))).get("spell_list_extra", ""))
-	if extra_list != "":
-		for s in Data.spells_for_class(extra_list, max_lv):
-			if not s in pool:
-				pool.append(s)
+	var pool: Array = Rules.class_spell_pool(after, entry, max_lv)
+	var expanded: Array = Rules.expanded_spells(after, entry)
 	var bonus: Array = []
 	for e in st.casting:
 		if e["class"] == cid:
@@ -771,7 +789,7 @@ func _spell_section(cid: String, after: Dictionary, st: Dictionary) -> Array:
 		var it = tree.create_item(root)
 		it.set_cell_mode(0, TreeItem.CELL_MODE_CHECK)
 		it.set_editable(0, not s.id in bonus)
-		it.set_text(0, s.name + (" (always)" if s.id in bonus else ""))
+		it.set_text(0, s.name + (" (always)" if s.id in bonus else (" (patron)" if s.id in expanded else "")))
 		it.set_checked(0, s.id in chosen or s.id in bonus)
 		if wiz and int(s.level) > 0:
 			it.set_cell_mode(book_col, TreeItem.CELL_MODE_CHECK)

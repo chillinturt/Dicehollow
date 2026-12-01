@@ -290,6 +290,16 @@ func begin_turn(c: Dictionary) -> void:
 			if r >= need:
 				c.recharge[name] = true
 				log_line("%s's %s recharges (%d)." % [nm(c), name, r])
+	# Wild Magic Surge rows that act at the start of the sorcerer's turns: 5 HP a turn, and a new surge each turn
+	# (a roll of 01-02 again counts as nothing).
+	if has_tag(c, "surge_regen") and c.hp > 0:
+		heal_creature(c, 5, c, "Wild Magic Surge")
+	if has_tag(c, "surge_each_turn") and c.hp > 0:
+		var sr: int = Dice.d(100)
+		if sr > 2:
+			wild_magic_surge(c, sr, true)
+		else:
+			log_line("  The wild magic around %s flickers (%02d: no effect)." % [nm(c), sr])
 	# Heroism temp HP.
 	for e in c.effects:
 		if e.get("tag", "") == "heroism":
@@ -793,7 +803,7 @@ func end_turn() -> void:
 			log_line("%s tries to shake off %s." % [nm(c), e.get("name", "an effect")])
 			# "either": the creature picks which ability to save with each time (Nature's Wrath: STR or DEX).
 			var sab: String = best_save(c, se.either) if se.get("either", null) is Array else str(se.ability)
-			if saving_throw(c, sab, int(se.dc), C(e.get("src", "")), {"spell": not e.get("cd", false), "cd": e.get("cd", false), "magic": true, "cond": e.get("cond", "")}):
+			if saving_throw(c, sab, int(se.dc), C(e.get("src", "")), {"spell": not e.get("cd", false), "cd": e.get("cd", false), "magic": true, "cond": e.get("cond", ""), "disease": e.get("disease", false)}):
 				c.effects.erase(e)
 				log_line("  %s is no longer affected by %s." % [nm(c), e.get("name", "")])
 				sync_move(c)
@@ -838,7 +848,7 @@ func _save_countdowns(c: Dictionary) -> void:
 			continue
 		var src = C(str(e.get("src", "")))
 		log_line("%s struggles against %s." % [nm(c), e.get("name", "an effect")])
-		if saving_throw(c, str(sc.get("ability", "con")), int(e.get("dc", 10)), src, {"spell": true}):
+		if saving_throw(c, str(sc.get("ability", "con")), int(e.get("dc", 10)), src, {"spell": true, "disease": e.get("disease", false)}):
 			e.successes = int(e.get("successes", 0)) + 1
 		else:
 			e.fails = int(e.get("fails", 0)) + 1
@@ -860,6 +870,12 @@ func _save_countdowns(c: Dictionary) -> void:
 
 ## End-of-turn spell upkeep on the creature whose turn it was.
 func _end_turn_spells(c: Dictionary) -> void:
+	# Wild Magic Surge (glow): a creature ending its turn within 5 ft of the glowing sorcerer is blinded until the end of its next turn.
+	for o in all_combatants():
+		if o.id != c.id and has_tag(o, "surge_glow") and alive(o) and dist(o, c) <= 5 and not has_cond(c, "blinded"):
+			log_line("  %s is blinded by %s's glow." % [nm(c), nm(o)])
+			add_effect(c, {"name": "Surge: Dazzled", "cond": "blinded", "src": o.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+			break
 	# Compelled Duel: ending a turn more than 30 ft from the target ends the spell.
 	var held: Dictionary = duel_target(c)
 	if not held.is_empty() and c.has("pos") and held.has("pos") and dist(c, held) > 30:
@@ -2184,6 +2200,11 @@ func get_actions(c: Dictionary) -> Array:
 				"You have Inspiration. Switch this on to roll your next death saving throw with advantage.",
 				{"cat": "toggle", "key": "use_insp", "on": _truthy(c.get("toggles", {}).get("use_insp", false)), "value_text": ""}))
 		return out
+	# Shell Defense (tortle): inside the shell the only action is a bonus action to come out.
+	if has_tag(c, "shell_defense"):
+		var em = _act("emerge_shell", "Emerge from Shell", "feature", "bonus", "self", 0, "Come out of your shell.", {"cat": "feature"})
+		out.append(em)
+		return out
 	var inc = is_incapacitated(c)
 	var t: Dictionary = c.get("turn", {})
 	# --- weapon / natural attacks
@@ -2641,7 +2662,20 @@ func _spell_actions(c: Dictionary) -> Array:
 			if not x in ids:
 				ids.append(x)
 		for sid in ids:
-			if seen.has(sid) or Data.spell(sid).is_empty():
+			if Data.spell(sid).is_empty():
+				continue
+			if seen.has(sid):
+				# A racial once-a-rest spell the character's class also knows (a tiefling warlock's Hellish Rebuke):
+				# the free racial casting is its own action.
+				# Likewise a feat's free casting (Fey Touched's Misty Step for a wizard who knows it): "spf:<id>".
+				var is_feat: bool = e.has("feat")
+				var key: String = ("feat:" if is_feat else "race:") + sid
+				if (str(e.get("class", "")) == "race" or is_feat) and c.resources.has("innate_" + sid) and not seen.has(key):
+					seen[key] = true
+					var ra: Dictionary = _spell_action(c, e, sid)
+					ra.id = ("spf:" if is_feat else "spr:") + sid
+					ra.name = str(ra.name) + (" (%s)" % str(e.name) if is_feat else " (racial)")
+					out.append(ra)
 				continue
 			seen[sid] = true
 			out.append(_spell_action(c, e, sid))
@@ -2744,10 +2778,16 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String, ritual := 0) -> Di
 		slots = [lv]   # a ritual is cast at the spell's own level, without a slot
 	elif lv == 0 or sid in e.get("at_will", []):
 		slots = [0]
-	elif c.resources.has("innate_" + sid):
+	elif c.resources.has("innate_" + sid) and (str(e.get("class", "")) in ["race", "monster"] or e.has("feat")):
+		# Innate magic (a monster's 1/day spells, a tiefling's Hellish Rebuke, a feat's free casting): no slot, at the
+		# level it names. Feats that allow it (Fey Touched...) also cast with slots: higher levels, or once it is used.
 		if res_left(c, "innate_" + sid) > 0:
-			slots = [lv]
+			slots = [int(e.get("innate_slot", {}).get(sid, lv))]
 			innate = true
+		if e.get("slot_cast", false):
+			for L in range(lv, 10):
+				if slots_free(c, L) > 0 and not (innate and L <= int(slots[0])):
+					slots.append(L)
 	else:
 		for L in range(lv, 10):
 			if slots_free(c, L) > 0:
@@ -2755,6 +2795,9 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String, ritual := 0) -> Di
 	var cost = "action" if ct == "action" else ("bonus" if ct == "bonus" else ("reaction" if ct == "reaction" else "long"))
 	if ritual == 1:
 		cost = "long"   # 10 minutes longer: never in a fight
+	# Wild Magic Surge: for a minute, 1-action spells take a bonus action.
+	if cost == "action" and has_tag(c, "surge_quick"):
+		cost = "bonus"
 	# Circle of Mortality (Grave Domain): Spare the Dying is a bonus action with a 30 ft range.
 	if sid == "spare_the_dying" and c.features.has("circle_of_mortality"):
 		cost = "bonus"
@@ -2824,7 +2867,7 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String, ritual := 0) -> Di
 		a.reason = "Quick ritual already used (comes back after a long rest)"
 	elif slots.is_empty():
 		a.enabled = false
-		a.reason = "No spell slots"
+		a.reason = "Already used (comes back after a %s rest)" % str(c.resources.get("innate_" + sid, {}).get("reset", "long")) if c.resources.has("innate_" + sid) and (str(e.get("class", "")) in ["race", "monster"] or e.has("feat")) else "No spell slots"
 	elif cost == "reaction":
 		a.enabled = false
 		a.reason = "Reaction (cast automatically)"
@@ -2859,7 +2902,7 @@ func _spell_action(c: Dictionary, e: Dictionary, sid: String, ritual := 0) -> Di
 	elif c.get("armor_unproficient", false) and e["class"] != "race":
 		a.enabled = false
 		a.reason = "Wearing armor you aren't proficient with"
-	elif "V" in str(sp.get("components", "")) and in_zone_flag(c, "silence"):
+	elif "V" in str(sp.get("components", "")) and (in_zone_flag(c, "silence") or has_tag(c, "surge_mute")):
 		a.enabled = false
 		a.reason = "Silenced"
 	return a
@@ -3086,6 +3129,17 @@ func _feature_actions(c: Dictionary) -> Array:
 		add.call("fey_step", "Fey Step", "bonus", "point", 30, "Teleport up to 30 ft.", "fey_step")
 	if c.tags.has("hidden_step"):
 		add.call("hidden_step", "Hidden Step", "bonus", "self", 0, "Become invisible until your next turn or until you attack.", "hidden_step")
+	if has_tag(c, "surge_teleport"):
+		add.call("surge_blink", "Surge Blink", "bonus", "point", 20, "Wild Magic Surge: teleport up to 20 ft.")
+	if c.tags.has("hungry_jaws") and c.form.is_empty():
+		var bite: Dictionary = _unarmed(c).duplicate(true)
+		bite.id = "hungry_jaws"
+		bite.name = "Hungry Jaws"
+		add.call("hungry_jaws", "Hungry Jaws", "bonus", "enemy", 5, "Bonus action bite; on a hit gain %d temporary HP." % maxi(1, int(c.mods.get("con", 0))), "hungry_jaws", 1, {"atk": bite})
+	if c.tags.has("shell_defense") and not has_tag(c, "shell_defense"):
+		add.call("shell_defense", "Shell Defense", "action", "self", 0, "Withdraw into your shell: +4 AC, advantage on STR and CON saves, disadvantage on DEX saves, prone, speed 0, no reactions. A bonus action brings you out.")
+	if c.tags.has("grovel"):
+		add.call("grovel", "Grovel, Cower, and Beg", "action", "self", 10, "Until the end of your next turn, allies have advantage on attacks against enemies within 10 ft of you that can see you.", "grovel")
 	if c.tags.has("radiant_soul") and c.resources.has("radiant_soul") and not has_tag(c, "radiant_soul"):
 		add.call("radiant_soul", "Celestial Revelation", "bonus", "self", 0, "For 1 minute, once per turn add %d radiant damage." % int(c.level), "radiant_soul")
 	if f.has("planar_warrior"):
@@ -3258,6 +3312,15 @@ func _subclass_actions(c: Dictionary, _add: Callable) -> Array:
 		mk.call("tempestuous_magic", "Tempestuous Magic", "bonus", "point", 10, "Right after casting a spell of 1st level or higher: fly up to 10 ft without provoking opportunity attacks.")
 		gate.call(t.get("cast_leveled_action", false) or t.get("cast_bonus", false), "Cast a spell of 1st level or higher first")
 	# --- Warlock
+	# Tentacle of the Deeps (Fathomless 1st): summon a spectral tentacle within 60 ft that strikes a creature within
+	# 10 ft of it; while it lasts (1 minute) a bonus action moves it up to 30 ft and strikes again.
+	if f.has("tentacle_of_the_deeps"):
+		var tent: Dictionary = _tentacle_of(c)
+		var tdice: String = "2d8" if int(c.class_levels.get("warlock", 1)) >= 10 else "1d8"
+		if tent.is_empty():
+			mk.call("tentacle_of_the_deeps", "Tentacle of the Deeps", "bonus", "enemy", 70, "Summon a spectral tentacle within 60 ft for 1 minute; it strikes a creature within 10 ft of it (melee spell attack, %s cold, speed -10 ft until your next turn)." % tdice, "tentacle_of_the_deeps")
+		else:
+			mk.call("tentacle_strike", "Tentacle Strike", "bonus", "enemy", 5000, "Move your tentacle up to 30 ft and strike a creature within 10 ft of it (%s cold, speed -10 ft)." % tdice)
 	if f.has("indestructible_life"):
 		mk.call("indestructible_life", "Indestructible Life", "bonus", "self", 0, "Regain 1d8 + %d hit points." % int(c.class_levels.get("warlock", 14)), "indestructible_life")
 	if f.has("elemental_gift") and not has_tag(c, "elemental_flight"):
@@ -4709,6 +4772,13 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 	if not slot in a.slots:
 		slot = a.slots[0]
 	var opts: Dictionary = params.get("opts", {})
+	# Racial magic limited to some creatures (a yuan-ti's Animal Friendship works on snakes only).
+	var only_word: String = str(caster_entry(c, str(a.get("class", ""))).get("target_name", {}).get(str(a.spell), ""))
+	if only_word != "" and str(a.get("class", "")) == "race":
+		targets = targets.filter(func(o): return only_word in (str(o.get("monster_id", "")) + " " + str(o.get("name", ""))).to_lower())
+		if targets.is_empty():
+			log_line("[color=#888]%s only works on a %s.[/color]" % [sp.name, only_word])
+			return false
 	var meta: String = str(c.get("toggles", {}).get("metamagic", ""))
 	var cost: String = a.cost
 	# Metamagic.
@@ -4779,8 +4849,10 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		slot = int(a.level)   # no slot spent
 		if ritual == 2:
 			spend_res(c, "awakened_ritual")
-	elif a.get("innate", false):
+	elif a.get("innate", false) and (slot == int(a.slots[0]) or slots_free(c, slot) <= 0):
 		spend_res(c, "innate_" + a.spell)
+	elif a.get("surge", false):
+		pass   # cast by a Wild Magic Surge: no slot
 	elif slot > 0:
 		spend_slot(c, slot)
 	if s.in_combat:
@@ -4850,9 +4922,14 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 	c.casting_class = str(a.get("class", ""))
 	if cbd.is_empty():
 		log_line("  [color=#999](%s has no combat automation — the DM resolves its effects.)[/color]" % sp.name)
+		_surge_check(c, a, sp)
 		return true
 	var ctx = {"slot": slot, "upl": maxi(0, slot - int(sp.level)), "meta": meta, "opts": opts, "entry": caster_entry(c, a["class"]),
 		"dc": int(a.dc), "attack": int(a.spell_attack), "cell": cellp}
+	# Wild Magic Surge: the next damaging spell deals maximum damage.
+	if has_tag(c, "surge_maximize") and (cbd.has("damage") or int(cbd.get("darts", 0)) > 0):
+		ctx.surge_max = true
+		remove_effects_where(c, func(e): return e.get("tag", "") == "surge_maximize")
 	# Find Steed: "while mounted on your steed, you can make any spell you cast that targets only you also
 	# target your steed."
 	var bonded: Dictionary = mount_of(c) if c.has("mount") else {}
@@ -4878,10 +4955,12 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		if handled:
 			_after_cast(c, sp, ctx)
 			_voice_of_authority(c, slot, targets, opts)
+			_surge_check(c, a, sp)
 			return true
 	_generic_spell(c, sp, cbd, targets, ctx)
 	_after_cast(c, sp, ctx)
 	_voice_of_authority(c, slot, targets, opts)
+	_surge_check(c, a, sp)
 	return true
 
 ## Voice of Authority (Order Domain): after a spell of 1st level or higher that targets an ally, that ally (the
@@ -4922,6 +5001,8 @@ func _after_cast(c: Dictionary, sp: Dictionary, ctx: Dictionary) -> void:
 	if cb is Dictionary and cb.get("repeat", null) is Dictionary:
 		_start_repeat(c, sp, cb, ctx)
 	_after_cast_wards(c, sp, ctx)
+	if cb is Dictionary and cb.get("save", null) != null:
+		remove_effects_where(c, func(e): return e.get("tag", "") == "surge_save_dis")
 	# Heart of the Storm (Storm Sorcery 6th): a 1st+ level spell dealing lightning or thunder damage makes the storm
 	# lash out: enemies within 10 ft take half the sorcerer level in lightning or thunder damage.
 	if c.features.has("heart_of_the_storm") and int(sp.get("level", 0)) >= 1 and cb is Dictionary:
@@ -5206,6 +5287,8 @@ func _roll_parts(c: Dictionary, parts: Array, crit: bool, ctx: Dictionary) -> Ar
 			log_line("  %s calls on Destructive Wrath!" % nm(c))
 		# Overchannel (Evocation 14th): maximum damage from a wizard spell of 1st-5th level.
 		if ctx.get("overchannel", false) and not ctx.get("objects_only", false):
+			o.max = true
+		if ctx.get("surge_max", false) and not ctx.get("objects_only", false):
 			o.max = true
 		var r = Dice.roll(p.dice, o)
 		var amt: int = r.total
@@ -5664,7 +5747,7 @@ func _sp_magic_missile(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: 
 		var t: Dictionary = targets[i % targets.size()]
 		if not alive(t):
 			continue
-		if t.get("tags", {}).has("mm_immune"):
+		if t.get("tags", {}).has("mm_immune") or has_tag(t, "surge_shield"):
 			log_line("  A dart melts into %s's Brooch of Shielding." % nm(t))
 			continue
 		if has_tag(t, "shield"):
@@ -5704,7 +5787,7 @@ func _sp_sleep(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, c
 	for t in victims:
 		if t.hp <= 0 or has_cond(t, "unconscious"):
 			continue
-		if t.type in ["undead", "construct"] or t.tags.has("fey_ancestry") or "charmed" in t.cond_immune:
+		if t.type in ["undead", "construct"] or t.tags.has("fey_ancestry") or t.tags.has("sentrys_rest") or "charmed" in t.cond_immune:
 			continue
 		if t.hp > pool:
 			break
@@ -7638,6 +7721,26 @@ func _feature(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, par
 				log_line("  The destination is blocked.")
 		"hidden_step":
 			add_effect(c, {"name": "Hidden Step", "cond": "invisible", "breaks": true, "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+		"surge_blink":
+			if not teleport(c, cellp):
+				log_line("  The destination is blocked.")
+		"hungry_jaws":
+			if not t.is_empty():
+				var hj: Dictionary = _attack_with(c, t, a.atk, {"bonus_attack": true})
+				if hj.get("hit", false):
+					grant_temp_hp(c, maxi(1, int(c.mods.get("con", 0))), "Hungry Jaws")
+		"shell_defense":
+			add_effect(c, {"name": "Shell Defense", "tag": "shell_defense", "cond": "prone", "src": c.id,
+				"mods": {"ac": 4, "speed_mult": 0, "save_adv": ["str", "con"], "save_dis": ["dex"], "no_reactions": true}})
+			sync_move(c)
+			log_line("%s withdraws into its shell." % nm(c))
+		"emerge_shell":
+			remove_effects_where(c, func(e): return e.get("tag", "") == "shell_defense")
+			sync_move(c)
+			log_line("%s comes out of its shell." % nm(c))
+		"grovel":
+			add_effect(c, {"name": "Grovel, Cower, and Beg", "tag": "grovel", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+			log_line("%s grovels, cowers and begs, distracting its foes!" % nm(c))
 		"radiant_soul":
 			add_effect(c, {"name": "Celestial Revelation", "tag": "radiant_soul", "src": c.id, "rounds": 10, "tick_cid": c.id})
 		"planar_warrior":
@@ -7767,6 +7870,250 @@ func _surge_strike(c: Dictionary, t: Dictionary, r: int) -> void:
 				if not saving_throw(o, "dex", dc, c, {"magic": true}):
 					apply_damage(o, [{"amount": Dice.d(6), "type": "force"}], c, {"magic": true})
 
+# ================================================================ Wild Magic Surge (Wild Magic sorcerer 1st, PHB p.103-104)
+
+## After a sorcerer spell of 1st level or higher: a d20, and on a 1 a roll on the Wild Magic Surge table. (The PHB
+## lets the DM call for the d20; the game always rolls it.) Tides of Chaos spent: the surge happens anyway, and
+## Tides of Chaos comes back.
+func _surge_check(c: Dictionary, a: Dictionary, sp: Dictionary) -> void:
+	if not c.get("features", {}).has("wild_magic_surge") or str(a.get("class", "")) != "sorcerer" or int(sp.get("level", 0)) < 1:
+		return
+	if a.get("surge", false) or c.get("_surging", false) or not alive(c):
+		return
+	var tides: bool = c.get("features", {}).has("tides_of_chaos") and c.resources.has("tides_of_chaos") and res_left(c, "tides_of_chaos") <= 0
+	if tides:
+		c.resources.tides_of_chaos.cur = int(c.resources.tides_of_chaos.max)
+		log_line("  [color=#c8a0ff]Chaos answers %s's spell, and Tides of Chaos returns.[/color]" % nm(c))
+	else:
+		var d: int = Dice.d(20)
+		dice_event(c.id, "Wild Magic (d20)", [d], 0, d, "SURGE" if d == 1 else "")
+		if d != 1:
+			return
+	wild_magic_surge(c, Dice.d(100))
+
+## One roll on the Wild Magic Surge table (1-100; 100 counts as "00").
+func wild_magic_surge(c: Dictionary, roll: int, nested := false) -> void:
+	c._surging = true
+	var r: int = (roll - 1) / 2   # 0..49: the table's rows come in pairs
+	log_line("  [color=#c8a0ff]✦ Wild Magic Surge (%02d)![/color]" % (roll % 100))
+	var me := func(name: String, extra := {}) -> void:
+		var e := {"name": "Surge: " + name, "src": c.id, "rounds": 10, "tick_cid": c.id, "tick_on": "start"}
+		e.merge(extra, true)
+		add_effect(c, e)
+	var near: Array = all_combatants().filter(func(o): return o.id != c.id and alive(o) and int(o.hp) > 0)
+	near.sort_custom(func(x, y): return dist(c, x) < dist(c, y))
+	match r:
+		0:
+			log_line("  For the next minute %s rolls on this table at the start of each turn." % nm(c))
+			me.call("Chaos Storm", {"tag": "surge_each_turn"})
+		1:
+			log_line("  %s can see invisible creatures for the next minute." % nm(c))
+			me.call("See Invisible", {"mods": {"see_invisible": true}})
+		2:
+			log_line("  A modron appears beside %s, looks around, and vanishes a minute later." % nm(c))
+		3:
+			_surge_cast(c, "fireball", 3, [], c.pos)
+		4:
+			var foes: Array = near.filter(func(o): return hostile(c, o) and dist(c, o) <= 120)
+			if foes.is_empty():
+				log_line("  Seven darts of force fly off at nothing.")
+			else:
+				_surge_cast(c, "magic_missile", 5, foes.slice(0, 7), foes[0].pos)
+		5:
+			log_line("  %s's height changes by %d inches." % [nm(c), Dice.d(10) * (1 if Dice.d(2) == 1 else -1)])
+		6:
+			_surge_cast(c, "confusion", 4, [], c.pos)
+		7:
+			log_line("  %s will regain 5 hit points at the start of each turn for a minute." % nm(c))
+			me.call("Regeneration", {"tag": "surge_regen"})
+		8:
+			log_line("  %s grows a long beard of feathers (it explodes if they sneeze)." % nm(c))
+		9:
+			_surge_cast(c, "grease", 1, [], c.pos)
+		10:
+			log_line("  The next spell %s casts in the next minute that calls for a save is resisted at disadvantage." % nm(c))
+			me.call("Unstable Magic", {"tag": "surge_save_dis"})
+		11:
+			log_line("  %s's skin turns a vibrant blue." % nm(c))
+		12:
+			log_line("  A third eye opens on %s's forehead: advantage on Perception relying on sight for a minute." % nm(c))
+			me.call("Third Eye", {"tag": "surge_eye"})
+		13:
+			log_line("  For a minute, %s's spells with a casting time of 1 action take a bonus action." % nm(c))
+			me.call("Quickened Magic", {"tag": "surge_quick"})
+		14:
+			_surge_teleport(c, 60)
+		15:
+			log_line("  %s is pulled into the Astral Plane until the end of their next turn." % nm(c))
+			add_effect(c, {"name": "Surge: Astral Plane", "pocket": "astral:" + c.id, "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		16:
+			log_line("  The next damaging spell %s casts in the next minute deals maximum damage." % nm(c))
+			me.call("Maximized Magic", {"tag": "surge_maximize"})
+		17:
+			log_line("  %s ages %d years." % [nm(c), Dice.d(10) * (1 if Dice.d(2) == 1 else -1)])
+		18:
+			log_line("  %d flumphs appear around %s, frightened of everyone; they vanish a minute later." % [Dice.d(6), nm(c)])
+		19:
+			heal_creature(c, Dice.roll("2d10").total, c, "Wild Magic Surge")
+		20:
+			log_line("  %s turns into a potted plant until the start of their next turn." % nm(c))
+			add_effect(c, {"name": "Surge: Potted Plant", "cond": "incapacitated", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start",
+				"mods": {"speed_mult": 0, "vulnerable": ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing", "poison", "psychic", "radiant", "slashing", "thunder"]}})
+			sync_move(c)
+		21:
+			log_line("  For a minute %s can teleport up to 20 ft as a bonus action on each turn." % nm(c))
+			me.call("Blink Step", {"tag": "surge_teleport"})
+		22:
+			_surge_cast(c, "levitate", 2, [c], c.pos)
+		23:
+			log_line("  A unicorn appears beside %s, then vanishes a minute later." % nm(c))
+		24:
+			log_line("  %s can't speak for a minute (no spells with a verbal component); pink bubbles float out instead." % nm(c))
+			me.call("Mute", {"tag": "surge_mute"})
+		25:
+			log_line("  A spectral shield hovers near %s: +2 AC and immunity to Magic Missile for a minute." % nm(c))
+			me.call("Spectral Shield", {"tag": "surge_shield", "mods": {"ac": 2}})
+		26:
+			log_line("  %s is immune to being drunk for %d days." % [nm(c), Dice.roll("5d6").total])
+		27:
+			log_line("  %s's hair falls out; it grows back in 24 hours." % nm(c))
+		28:
+			log_line("  For a minute any flammable object %s touches that isn't worn or carried bursts into flame." % nm(c))
+		29:
+			var got := false
+			for i in c.slots_max.size():
+				if int(c.slots_used[i]) > 0:
+					c.slots_used[i] = int(c.slots_used[i]) - 1
+					log_line("  %s regains a level %d spell slot." % [nm(c), i + 1])
+					got = true
+					break
+			if not got and int(c.get("pact_used", 0)) > 0:
+				c.pact_used = int(c.pact_used) - 1
+				log_line("  %s regains a pact slot." % nm(c))
+				got = true
+			if not got:
+				log_line("  (No spell slot was spent.)")
+		30:
+			log_line("  For a minute %s must shout when speaking." % nm(c))
+		31:
+			_surge_cast(c, "fog_cloud", 1, [], c.pos)
+		32:
+			var hit: Array = near.filter(func(o): return hostile(c, o) and dist(c, o) <= 30).slice(0, 3)
+			for o in hit:
+				fx("bolt", c.pos, o.pos, "#9fd4ff")
+				apply_damage(o, [{"amount": Dice.roll("4d10").total, "type": "lightning"}], c, {"magic": true})
+			if hit.is_empty():
+				log_line("  Lightning crackles around %s and strikes nothing." % nm(c))
+		33:
+			if not near.is_empty():
+				log_line("  %s is frightened by %s." % [nm(c), nm(near[0])])
+				add_effect(c, {"name": "Surge: Frightened", "cond": "frightened", "src": near[0].id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		34:
+			log_line("  Every creature within 30 ft of %s turns invisible for a minute." % nm(c))
+			for o in near.filter(func(o): return dist(c, o) <= 30):
+				add_effect(o, {"name": "Surge: Invisible", "cond": "invisible", "breaks": true, "src": c.id, "rounds": 10, "tick_cid": c.id, "tick_on": "start"})
+		35:
+			log_line("  %s resists all damage for a minute." % nm(c))
+			me.call("Resilience", {"mods": {"resist": ["acid", "bludgeoning", "cold", "fire", "force", "lightning", "necrotic", "piercing", "poison", "psychic", "radiant", "slashing", "thunder"]}})
+		36:
+			var pool: Array = near.filter(func(o): return dist(c, o) <= 60)
+			if not pool.is_empty():
+				var v: Dictionary = pool[Dice.d(pool.size()) - 1]
+				log_line("  %s is poisoned for hours." % nm(v))
+				add_effect(v, {"name": "Surge: Poisoned", "cond": "poisoned", "src": c.id, "rounds": Dice.d(4) * 600, "tick_cid": v.id, "tick_on": "start"})
+		37:
+			log_line("  %s glows with bright light; a creature ending its turn within 5 ft is blinded until the end of its next turn." % nm(c))
+			me.call("Glow", {"tag": "surge_glow"})
+		38:
+			if saving_throw(c, "wis", int(caster_entry(c, "sorcerer").get("dc", 13)), c, {"spell": true}):
+				log_line("  %s shrugs off their own Polymorph." % nm(c))
+			else:
+				var mid: String = "sheep" if Data.monsters.has("sheep") else ("goat" if Data.monsters.has("goat") else ("cat" if Data.monsters.has("cat") else "giant_rat"))
+				var form: Dictionary = CombatantFactory.wild_shape_form(mid)
+				form.name = "Sheep"
+				end_concentration(c, true)
+				c.form = form
+				start_concentration(c, "polymorph", "Polymorph")
+				add_effect(c, {"name": "Polymorphed (Sheep)", "tag": "wild_shape", "form_effect": true, "src": c.id, "spell": "polymorph", "conc": true, "rounds": 600, "tick_cid": c.id})
+				log_line("  %s turns into a sheep!" % nm(c))
+		39:
+			log_line("  Illusory butterflies and petals flutter around %s for a minute." % nm(c))
+		40:
+			if s.in_combat and c.has("turn"):
+				c.turn.action = int(c.turn.get("action", 0)) + 1
+				log_line("  %s can take one more action right away." % nm(c))
+		41:
+			var sum := 0
+			for o in near.filter(func(o): return dist(c, o) <= 30):
+				sum += apply_damage(o, [{"amount": Dice.d(10), "type": "necrotic"}], c, {"magic": true})
+			if sum > 0:
+				heal_creature(c, sum, c, "Wild Magic Surge")
+		42:
+			_surge_cast(c, "mirror_image", 2, [c], c.pos)
+		43:
+			var fl: Array = near.filter(func(o): return dist(c, o) <= 60)
+			if not fl.is_empty():
+				_surge_cast(c, "fly", 3, [fl[Dice.d(fl.size()) - 1]], c.pos)
+		44:
+			log_line("  %s turns invisible for a minute." % nm(c))
+			add_effect(c, {"name": "Surge: Invisible", "cond": "invisible", "breaks": true, "src": c.id, "rounds": 10, "tick_cid": c.id, "tick_on": "start"})
+		45:
+			log_line("  If %s dies within the next minute, they come back to life as if by Reincarnate." % nm(c))
+			me.call("Second Life", {"tag": "surge_reincarnate"})
+		46:
+			log_line("  %s grows one size larger for a minute." % nm(c))
+			me.call("Enlarged", {"tag": "surge_large"})
+		47:
+			log_line("  %s and every creature within 30 ft become vulnerable to piercing damage for a minute." % nm(c))
+			for o in [c] + near.filter(func(o): return dist(c, o) <= 30):
+				add_effect(o, {"name": "Surge: Piercing Vulnerability", "src": c.id, "mods": {"vulnerable": ["piercing"]}, "rounds": 10, "tick_cid": c.id, "tick_on": "start"})
+		48:
+			log_line("  Faint ethereal music surrounds %s for a minute." % nm(c))
+		_:
+			if c.resources.has("sorcery_points"):
+				c.resources.sorcery_points.cur = int(c.resources.sorcery_points.max)
+				log_line("  %s regains every sorcery point." % nm(c))
+	c._surging = false
+
+## A spell the surge casts for free (no slot, no action), as the sorcerer.
+func _surge_cast(c: Dictionary, sid: String, slot: int, targets: Array, cellp: Vector2i) -> void:
+	var e: Dictionary = caster_entry(c, "sorcerer")
+	var a: Dictionary = _spell_action(c, e, sid)
+	a.cost = "free"
+	a.base_cost = "free"
+	a.slots = [slot]
+	a.innate = false
+	a.surge = true
+	a.class = "sorcerer"
+	_cast(c, a, targets, cellp, {"slot": slot})
+
+## Teleport `c` up to `ft` feet to the open space farthest from its enemies (the surge's own pick).
+func _surge_teleport(c: Dictionary, ft: int) -> void:
+	var best: Vector2i = c.pos
+	var best_score := -1
+	var r: int = ft / 5
+	for dx in range(-r, r + 1):
+		for dy in range(-r, r + 1):
+			var p: Vector2i = c.pos + Vector2i(dx, dy)
+			if not in_bounds(p) or blocks_move(p) or not creature_at(p, c.id).is_empty() or not los_cells(c.pos, p):
+				continue
+			var score := 999
+			for o in enemies_of(c):
+				if alive(o):
+					score = mini(score, cheb(o.pos, p))
+			if score > best_score:
+				best_score = score
+				best = p
+	if best != c.pos and teleport(c, best):
+		log_line("  %s vanishes and reappears up to %d ft away." % [nm(c), ft])
+
+## The caster's spectral tentacle (Tentacle of the Deeps), or {} when none is out.
+func _tentacle_of(c: Dictionary) -> Dictionary:
+	for e in c.get("effects", []):
+		if e.get("tag", "") == "tentacle":
+			return e
+	return {}
+
 ## A dim or dark destination for Shadow Step / Shadow Walk.
 func _dark_spot(p: Vector2i) -> bool:
 	return in_bounds(p) and Lighting.level_at(self, p) != Lighting.BRIGHT
@@ -7792,6 +8139,10 @@ func _subclass_feature_ok(c: Dictionary, a: Dictionary, t: Dictionary, cellp: Ve
 			var who := creature_at(cellp, c.id)
 			if not in_bounds(cellp) or blocks_move(cellp) or (not who.is_empty() and (hostile(c, who) or size_rank(who) > 2)):
 				return no.call("Pick an open space or a willing Small or Medium ally.")
+		"tentacle_strike":
+			var tent: Dictionary = _tentacle_of(c)
+			if t.is_empty() or not alive(t) or tent.is_empty() or cheb(tent.pos, t.pos) * 5 > 40:
+				return no.call("Pick a creature the tentacle can reach (within 40 ft of it: 30 ft of movement and 10 ft of reach).")
 		"psychic_veil":
 			if res_left(c, "psi_dice") <= 0 and c.get("veil_used", false):
 				return no.call("Psychic Veil needs a long rest or a Psionic Energy die.")
@@ -7804,6 +8155,22 @@ func _subclass_feature_ok(c: Dictionary, a: Dictionary, t: Dictionary, cellp: Ve
 ## Runs a subclass action (resources and action cost already paid). Returns false when it isn't one of these.
 func _subclass_feature(c: Dictionary, a: Dictionary, t: Dictionary, targets: Array, cellp: Vector2i, opts: Dictionary) -> bool:
 	match a.id:
+		"tentacle_of_the_deeps", "tentacle_strike":
+			if a.id == "tentacle_of_the_deeps":
+				remove_effects_where(c, func(e): return e.get("tag", "") == "tentacle")
+				add_effect(c, {"name": "Tentacle of the Deeps", "tag": "tentacle", "pos": t.pos, "src": c.id, "rounds": 10, "tick_cid": c.id, "tick_on": "start"})
+				log_line("%s calls up a spectral tentacle beside %s." % [nm(c), nm(t)])
+			else:
+				_tentacle_of(c).pos = t.pos
+				log_line("%s's tentacle surges toward %s." % [nm(c), nm(t)])
+			var e: Dictionary = caster_entry(c, "warlock")
+			var ta := {"id": "tentacle", "name": "Spectral Tentacle", "melee": true, "to_hit": int(e.get("attack", int(c.prof) + int(c.mods.get("cha", 0)))),
+				"damage": [{"dice": "2d8" if int(c.class_levels.get("warlock", 1)) >= 10 else "1d8", "type": "cold"}], "reach": 10, "range": 0, "long_range": 0,
+				"props": [], "magic": true, "spell_attack": true}
+			var hit: Dictionary = _attack_with(c, t, ta, {"bonus_attack": true})
+			if hit.get("hit", false) and alive(t):
+				add_effect(t, {"name": "Tentacle Chill", "src": c.id, "mods": {"speed": -10}, "rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+			return true
 		"intimidating_presence":
 			log_line("%s glowers at %s (Intimidating Presence)." % [nm(c), nm(t)])
 			if not saving_throw(t, "wis", int(c.vals.get("cha_dc", 10)), c, {"cond": "frightened"}):
@@ -8116,6 +8483,34 @@ func begin_short_rest() -> void:
 	_sweep_summons()   # a Phantom Steed's hour is up
 	purge_gone(true)
 	log_line("[color=#8fd0ff]The party settles down for a short rest.[/color]")
+
+## Time passes outside a fight without a rest (waiting, the DM moving the calendar on): `n` rounds go by,
+## timed effects and spell zones run down, concentration on spells that short ends, and timed summons go.
+func pass_time(n: int) -> void:
+	if n <= 0 or s.in_combat:
+		return
+	s.clock = int(s.get("clock", 0)) + n
+	for c in all_combatants():
+		if not c.get("conc", {}).is_empty():
+			var csp = Data.spell(str(c.conc.get("spell", "")))
+			var dur := int(csp.get("duration_rounds", 0)) if csp is Dictionary else 0
+			if dur > 0 and dur <= n:
+				end_concentration(c, true)
+		remove_effects_where(c, func(e): return int(e.get("rounds", 0)) > 0 and int(e.get("rounds", 0)) <= n)
+		for e in c.get("effects", []):
+			if int(e.get("rounds", 0)) > n:
+				e.rounds = int(e.rounds) - n
+	var zones: Array = []
+	for z in s.get("zones", []):
+		var zr := int(z.get("rounds", 0))
+		if zr > 0 and zr <= n:
+			continue
+		if zr > n:
+			z.rounds = zr - n
+		zones.append(z)
+	s.zones = zones
+	_sweep_summons()
+	purge_gone(true)
 
 func _finish_short_rest(who: Array) -> void:
 	for c in all_combatants():

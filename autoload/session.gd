@@ -731,9 +731,14 @@ func _player_state() -> Dictionary:
 	# Quests: the DM's own notes on them stay on the DM's machine.
 	var qs = state.get("quests", null)
 	var hide_notes: bool = qs is Array and qs.any(func(q): return q is Dictionary and str(q.get("dm_note", "")) != "")
-	if not hide_objs and not hide_notes:
+	# The calendar's schedule (when the next raid or boss comes, and what) stays with the host until the warning.
+	var cal = state.get("cal", null)
+	var hide_cal: bool = cal is Dictionary and not cal.is_empty()
+	if not hide_objs and not hide_notes and not hide_cal:
 		return state
 	var st := state.duplicate(false)
+	if hide_cal:
+		st.cal = GameCalendar.for_players(cal)
 	if hide_objs:
 		st.objects = objs.filter(func(o): return not secret.call(o))
 	if hide_notes:
@@ -1179,6 +1184,8 @@ func _broadcast(events: Array) -> void:
 	_stream_update(events)
 	# Adventure mode: fights that start themselves, towns and danger in the log.
 	_adventure_tick(events)
+	# The calendar: the light of the time of day, raids and the season's boss (see GameCalendar).
+	_calendar_tick(events)
 	# Quests: goals met or lost, Adventure quest monsters put down (see "NPCs and quests").
 	_quest_tick(events)
 	# Fog of war: whatever the party sees now (or saw along the way) is remembered.
@@ -1257,10 +1264,14 @@ func _adventure_begin(fresh: bool) -> void:
 		state.advancement = "xp"
 		engine.log_line("[color=#ffd166]Adventure mode levels by XP: every enemy defeated is worth experience, shared by the party.[/color]")
 	if not fresh:
+		# An adventure saved before the calendar existed starts its days now.
+		GameCalendar.ensure(state)
 		return
 	# A new world: the work its towns gave out belongs to the old one (the DM's own quests stay).
 	state.quests = Quests.list(state).filter(func(q): return not q.get("auto", false))
 	state.erase("quest_npc")
+	# ...and a new run: day 1, 08:00, raids and season bosses on, the light following the sun.
+	state.cal = GameCalendar.fresh(state, true)
 	var st: Dictionary = state.stream
 	engine.log_line("[color=#ffd166][b]🗺 Adventure mode.[/b] The land goes on in every direction and grows more dangerous the farther you go from here. Monsters notice you when you come within sight: hide, or keep to the dark, to slip past.%s[/color]" % (
 		(" A town, %s, lies to the east." % Adventure.town_name(st, Adventure.first_town(st))) if Adventure.start_kind(st) == "classic" else ""))
@@ -1271,6 +1282,7 @@ func _adventure_begin(fresh: bool) -> void:
 		"anywhere no enemy is near" if str(st.get("rest", "safe")) == "safe" else "briefly anywhere safe, and take long rests at an inn",
 		": load the last save to try again" if campaign_name != "" else " (host the game under a name to have it saved)"])
 	engine.log_line("[color=#a59cb5]Towns have people to talk to: the bounty board and its townsfolk have work for adventurers (a [color=#ffd166]![/color] over someone's head). Walk up and press 💬 Talk; 🧭 Quests keeps track.[/color]")
+	engine.log_line("[color=#a59cb5]📅 The days go by (the clock at the top: click it for the calendar). Every few days something comes hunting you, and at the end of each %d-day season something far worse: listen for the warnings.[/color]" % GameCalendar.SEASON_DAYS)
 
 ## The first goal of an adventure that sets out from a set piece (Adventure.STARTS), for the log ("" classic).
 func _adventure_goal(st: Dictionary) -> String:
@@ -1618,7 +1630,39 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				var to: Vector2i = req.to
 				if not _backstage and c.get("team", "") == "party" and MapStream.enabled(state):
 					to += _stream_update(engine.events, [to])
-				engine.move(c, to, free, dm and bool(req.get("free", false)))
+				var place: bool = dm and bool(req.get("free", false))
+				var ev0: int = engine.events.size()
+				if engine.move(c, to, free, place) and not place:
+					# Marching order: whoever follows this creature walks after it (and their followers after them).
+					Follow.after_move(engine, c, Follow.walked_since(engine, c, ev0))
+					# Walking outside a fight takes time (see GameCalendar.walk).
+					if not state.in_combat:
+						_walk_time(ev0)
+		"follow":
+			# Follow another creature on your side when it walks outside combat (cid follows "leader"; no leader stops).
+			if can_control(peer, c):
+				var why: String = Follow.set_follow(engine, c, engine.C(str(req.get("leader", ""))), int(req.get("gap", 10)))
+				if why != "":
+					_tell(peer, why)
+					return
+		"form_column":
+			# Line up your side behind this creature (the creatures you control, nearest first, or in "order").
+			if can_control(peer, c):
+				var ids: Array = []
+				for o in engine.all_combatants():
+					if o.id != c.id and can_control(peer, o):
+						ids.append(str(o.id))
+				var order: Array = []
+				for id in req.get("order", []):
+					if str(id) in ids:
+						order.append(str(id))
+				if order.is_empty():
+					var mine: Array = Follow.column_candidates(engine, c).filter(func(o): return str(o.id) in ids)
+					for o in mine:
+						order.append(str(o.id))
+				if Follow.form_column(engine, c, int(req.get("gap", 10)), order).is_empty():
+					_tell(peer, "Nobody on %s's side to line up behind it." % c.name)
+					return
 		"action":
 			if can_control(peer, c):
 				# Adventure mode: acting brings a party member outside the fight into it (then it waits for its turn).
@@ -1690,10 +1734,58 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				_tell(peer, rwhy)
 				return
 			engine.log_line("[color=#c8a0ff]🏕 %s calls for a %s rest.[/color]" % [str(c.get("name", "The party")) if not c.is_empty() else "The party", "long" if long_r else "short"])
-			if long_r:
+			# A raid or the season's boss due before the rest is over: it comes in the middle of it, and the
+			# rest is lost (GameCalendar). The party can rest again once it's dealt with.
+			var cut: int = GameCalendar.due_within(state, GameCalendar.DAY / 3 if long_r else GameCalendar.HOUR)
+			if cut >= 0:
+				engine.pass_time(cut)
+				engine.log_line("[color=#ff9c8f][b]Your rest is cut short%s![/b] Something is coming.[/color]" % (
+					(" after %s" % GameCalendar.span_text(cut)) if cut > 0 else ""))
+			elif long_r:
 				engine.long_rest()
 			else:
 				engine.short_rest()
+		"adv_wait":
+			# Pass time without resting (Adventure mode, or the DM in any game): an hour, or until dawn, noon,
+			# dusk or midnight. Like a rest it needs no enemy near, and a raid due on the way cuts it short.
+			if not dm and (not Adventure.on(state) or not can_control(peer, c)):
+				return
+			if state.in_combat:
+				_tell(peer, "Not in the middle of a fight.")
+				return
+			if Adventure.on(state):
+				var wwhy: String = Adventure.rest_problem(engine, false)
+				if wwhy != "":
+					_tell(peer, wwhy.replace("rest", "wait"))
+					return
+			_wait(str(req.get("what", "hour")), str(c.get("name", "")) if not c.is_empty() else "")
+		"dm_time":
+			# The DM moves the calendar on: {"rounds": n} or {"what": "dawn" / "noon" / "dusk" / "midnight"}.
+			if dm and not state.in_combat:
+				var n := int(req.get("rounds", 0))
+				if str(req.get("what", "")) != "":
+					n = _wait_rounds(str(req.what))
+				n = clampi(n, 0, GameCalendar.DAY * 30)
+				if n > 0:
+					GameCalendar.ensure(state)
+					var from: String = GameCalendar.time_text(state)
+					engine.pass_time(n)
+					engine.log_line("[color=#a59cb5]🕰 The DM moves time on by %s (%s → %s, day %d).[/color]" % [GameCalendar.span_text(n), from,
+						GameCalendar.time_text(state), GameCalendar.day(state)])
+		"dm_cal":
+			# Calendar settings: timed challenges on/off, the day-night light, days between raids, season length.
+			if dm:
+				_calendar_settings(req)
+		"dm_event_now":
+			# Bring the next raid or the season's boss right now (warning first).
+			if dm:
+				var cal: Dictionary = GameCalendar.ensure(state)
+				var kind := "boss" if str(req.get("kind", "raid")) == "boss" else "raid"
+				cal.events = true
+				GameCalendar.schedule(state, cal)
+				cal["next_" + kind] = int(state.get("clock", 0))
+				if state.in_combat:
+					_tell(peer, "It comes as soon as this fight is over.")
 		"adv_continue":
 			# After a game over, the DM carries on (to raise the fallen, say).
 			if dm and state.get("adv_over", false):
@@ -3803,7 +3895,7 @@ func _clear_scenes() -> void:
 
 ## Party-wide settings and the table's clock, kept in `state` and saved with the game.
 const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks",
-	"quests", "quest_seq", "quest_npc"]
+	"quests", "quest_seq", "quest_npc", "cal"]
 
 func _game_state() -> Dictionary:
 	var out := {"auto_monsters": auto_monsters}
@@ -3887,6 +3979,10 @@ func _load_game_state(g) -> void:
 			if v is Dictionary and qn.size() < 2000:
 				qn[str(k).substr(0, 80)] = {"n": clampi(int(v.get("n", 0)), 0, 10000), "next": maxi(0, int(v.get("next", 0)))}
 		state.quest_npc = qn
+	# The calendar: the run's day and time, and its timed challenges (see GameCalendar).
+	var cal: Dictionary = GameCalendar.clean(g.get("cal", null))
+	if not cal.is_empty():
+		state.cal = cal
 	if g.get("log", null) is Array:
 		var lines: Array = g.log.filter(func(l): return l is String)
 		state.log = lines.slice(maxi(0, lines.size() - 300))
@@ -5955,3 +6051,182 @@ func _spawn_quest(q: Dictionary) -> void:
 			loot.gear = gear
 			MapObjects.place(engine, MapObjects.make("chest", best, EngineBase.FLOOR, {"loot": loot}))
 	engine.log_line("[color=#ffd166]📜 %s: you're getting close. The %s is marked on the map.[/color]" % [str(q.title), "lair" if Quests.goal_kind(q) == "fetch" else "quarry"])
+
+# ================================================================ the calendar (see GameCalendar)
+
+## Walking outside a fight takes time: the party creatures that walked since event `ev0` (followers too).
+func _walk_time(ev0: int) -> void:
+	if not is_server() or _backstage:
+		return
+	var feet := {}
+	for i in range(ev0, engine.events.size()):
+		var e = engine.events[i]
+		if e is Dictionary and str(e.get("t", "")) == "move":
+			var p: Array = e.get("path", [])
+			if p.size() > 1:
+				feet[str(e.cid)] = float(feet.get(str(e.cid), 0.0)) + float(p.size() - 1) * 5.0
+	GameCalendar.walk(engine, feet)
+
+## Rounds of waiting for "hour", or until "dawn" (05:00), "morning" (08:00), "noon", "dusk" (18:00), "night"
+## (20:00) or "midnight".
+func _wait_rounds(what: String) -> int:
+	match what:
+		"hour": return GameCalendar.HOUR
+		"dawn": return GameCalendar.rounds_until_hour(state, 5)
+		"morning": return GameCalendar.rounds_until_hour(state, 8)
+		"noon": return GameCalendar.rounds_until_hour(state, 12)
+		"dusk": return GameCalendar.rounds_until_hour(state, 18)
+		"night": return GameCalendar.rounds_until_hour(state, 20)
+		"midnight": return GameCalendar.rounds_until_hour(state, 0)
+	return 0
+
+## The party waits (no rest): a raid or boss due on the way cuts the wait short and arrives.
+func _wait(what: String, who: String) -> void:
+	GameCalendar.ensure(state)
+	var n := _wait_rounds(what)
+	if n <= 0:
+		return
+	var from: String = GameCalendar.time_text(state)
+	var cut: int = GameCalendar.due_within(state, n)
+	engine.pass_time(n if cut < 0 else cut)
+	engine.log_line("[color=#a59cb5]⏳ %s %s (%s → %s, day %d).[/color]" % [(who + " has the party wait") if who != "" else "The party waits",
+		"an hour" if what == "hour" else "until " + what, from, GameCalendar.time_text(state), GameCalendar.day(state)])
+	if cut >= 0:
+		engine.log_line("[color=#ff9c8f][b]The wait is cut short![/b] Something is coming.[/color]")
+
+## The DM's calendar settings: "events" (raids and bosses on), "light" (the time of day sets the light),
+## "raid_every" (days), "season_days".
+func _calendar_settings(req: Dictionary) -> void:
+	var cal: Dictionary = GameCalendar.ensure(state)
+	var now := int(state.get("clock", 0))
+	if req.has("raid_every"):
+		cal.raid_every = clampi(int(req.raid_every), 1, 30)
+		if not cal.get("raid", {}).get("warned", false):
+			cal.next_raid = GameCalendar.raid_due(cal, now)
+	if req.has("season_days"):
+		cal.season_days = clampi(int(req.season_days), 3, 90)
+		if not cal.get("boss", {}).get("warned", false):
+			cal.next_boss = GameCalendar.boss_due(cal, now)
+			if not cal.get("raid", {}).get("warned", false):
+				cal.next_raid = GameCalendar.raid_due(cal, now)
+	if req.has("events"):
+		var on := bool(req.events)
+		if on and not cal.get("events", false):
+			# Switched back on: the schedule starts again from now.
+			for k in ["next_raid", "next_boss", "raid", "boss"]:
+				cal.erase(k)
+			GameCalendar.schedule(state, cal)
+		cal.events = on
+		engine.log_line("[color=#a59cb5]📅 Raids and season bosses are %s.[/color]" % ("on: listen for the warnings" if on else "off"))
+	if req.has("light"):
+		cal.light = bool(req.light)
+		cal.erase("lit")
+		engine.log_line("[color=#a59cb5]📅 %s[/color]" % ("The time of day now sets the light." if cal.light else "The time of day no longer changes the light."))
+
+## After each request: the light of the time of day, warnings, raids and bosses arriving, and a beaten boss's hoard.
+func _calendar_tick(events: Array) -> void:
+	if _backstage or not is_server() or not state.get("cal", null) is Dictionary:
+		return
+	var before: int = engine.events.size()
+	var r: Dictionary = GameCalendar.tick(engine)
+	if str(r.light) in Lighting.AMBIENTS:
+		state.light = str(r.light)
+	for line in r.lines:
+		engine.log_line(line)
+	for a in r.beaten:
+		if str(a.get("kind", "")) == "boss":
+			_boss_hoard(a)
+	for t in r.alerts:
+		engine.events.append({"t": "cal_alert", "text": str(t), "kind": "warn"})
+	if not r.spawn.is_empty():
+		_spawn_event(r.spawn)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before))
+
+## A raid or a season boss arrives: its monsters a little way off from the party, and the fight begins.
+func _spawn_event(sp: Dictionary) -> void:
+	var picks: Array = sp.get("picks", [])
+	if picks.is_empty():
+		return
+	var center: Vector2i = GameCalendar.party_center(engine)
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var probe0 := CombatantFactory.from_monster("probe", str(picks[0].mid))
+	var anchor := Vector2i(-1, -1)
+	for tries in 80:
+		var rad := rng.randi_range(9, 15) if tries < 50 else rng.randi_range(4, 8)
+		var ang := rng.randf() * TAU
+		var p := center + Vector2i((Vector2(cos(ang), sin(ang)) * rad).round())
+		if engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR and _fits(probe0, p, "", true) and MapObjects.at(state, p).is_empty():
+			anchor = p
+			break
+	if anchor.x < 0:
+		anchor = _fit_near(probe0, center + Vector2i(5, 0))
+	var ids: Array = []
+	var i := 0
+	var named := false
+	for pk in picks:
+		for n in int(pk.count):
+			var probe := CombatantFactory.from_monster("probe", str(pk.mid))
+			var spot := _fit_near(probe, anchor + Vector2i((i % 4) * 2 - 3, (i / 4) * 2 - 1))
+			i += 1
+			if not _fits(probe, spot, "", true):
+				continue
+			var mc: Dictionary = engine.C(add_monster(str(pk.mid), spot))
+			if mc.is_empty():
+				continue
+			mc.group = "ev%d" % int(sp.get("seq", 0))
+			mc.cal_event = str(sp.kind)
+			if str(sp.kind) == "boss" and not named and str(pk.mid) == str(sp.get("boss_mid", "")) and str(sp.get("boss", "")) != "":
+				mc.name = str(sp.boss)
+				named = true
+			ids.append(str(mc.id))
+	if ids.is_empty():
+		engine.log_line("[color=#a59cb5](%s couldn't find a way to you this time.)[/color]" % str(sp.name))
+		return
+	GameCalendar.arrived(state, sp, ids)
+	engine.log_line("[color=#ff9c8f][b]%s[/b] %s[/color]" % [str(sp.arrive), ("— " + str(sp.name)) if str(sp.kind) == "boss" else "(%s)" % str(sp.name)])
+	engine.events.append({"t": "cal_alert", "text": str(sp.arrive), "kind": "arrive"})
+	if state.in_combat:
+		for id in ids:
+			_join_initiative(engine.C(str(id)))
+		return
+	if Adventure.on(state):
+		var only: Array = ids.duplicate()
+		for c in engine.all_combatants():
+			if c.get("team", "") == "party" and c.has("pos") and engine.alive(c) and Vector2(c.pos).distance_to(Vector2(anchor)) <= 30.0:
+				only.append(str(c.id))
+		engine.start_combat([], only)
+	else:
+		engine.start_combat([])
+	_ai_hold = {}
+	_maybe_run_ai.call_deferred()
+
+## A season boss is slain: its hoard, where it fell (rich coin, and a magic item: rare from 11th level).
+func _boss_hoard(a: Dictionary) -> void:
+	var at := Vector2i(-1, -1)
+	for id in a.get("ids", []):
+		var c: Dictionary = engine.C(str(id))
+		if not c.is_empty() and c.get("pos", null) is Vector2i:
+			at = c.pos
+			break
+	if at.x < 0:
+		at = GameCalendar.party_center(engine)
+	var best := Vector2i(-1, -1)
+	for r in range(0, 7):
+		for dx in range(-r, r + 1):
+			for dy in range(-r, r + 1):
+				var p := at + Vector2i(dx, dy)
+				if best.x < 0 and maxi(absi(dx), absi(dy)) == r and engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR \
+						and engine.creature_at(p).is_empty() and MapObjects.at(state, p).is_empty():
+					best = p
+	if best.x < 0:
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var lvl := int(a.get("level", 1))
+	var loot := MapObjects.roll_loot(rng, lvl, true)
+	var gear: Array = loot.get("gear", [])
+	gear.append_array(Adventure.magic_item(rng, "rare" if lvl >= 11 else "uncommon"))
+	loot.gear = gear
+	MapObjects.place(engine, MapObjects.make("chest", best, EngineBase.FLOOR, {"loot": loot}))

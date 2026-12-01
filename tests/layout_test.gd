@@ -323,6 +323,17 @@ func _battle() -> void:
 	await audit(b.ui, "battle/quests-dm-new", b)
 	b.quest_win.close()
 	await _frames(1)
+	# The calendar (GameCalendar), the DM's view with its controls, a warning and some history.
+	var lcal: Dictionary = GameCalendar.ensure(Session.state)
+	lcal.events = true
+	lcal.raid = {"warned": true, "name": "Wolf pack", "warn": GameCalendar.RAIDS[0].warn}
+	lcal.history = [{"at": 100, "kind": "raid", "name": "Goblin raiders", "result": "beaten"}, {"at": 900, "kind": "boss", "name": "Kalthrax, an adult white dragon", "result": "came"}]
+	b._open_calendar()
+	await _frames(2)
+	await audit(b.ui, "battle/calendar-dm", b)
+	b.cal_win.close()
+	lcal.erase("raid")
+	await _frames(1)
 	var qwin := DialogPanel.new("🧭 Quests", Vector2(980, 680))
 	var qpanel := QuestPanel.new(false, func(): return {})
 	qwin.body.add_child(qpanel)

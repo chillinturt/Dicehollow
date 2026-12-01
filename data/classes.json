@@ -233,20 +233,20 @@
   "default_equipment":{"armor":"leather","shield":false,"weapons":["light_crossbow","dagger"]},
   "subclasses":[
    {"id":"fiend","name":"The Fiend","source":"PHB","features":{"1":["dark_ones_blessing"],"6":["dark_ones_own_luck"],"10":["fiendish_resilience"],"14":["hurl_through_hell"]},
-    "bonus_spells":{"1":["burning_hands","command"],"3":["blindness_deafness","scorching_ray"],"5":["fireball","stinking_cloud"],"7":["fire_shield","wall_of_fire"],"9":["flame_strike","hallow"]}},
+    "expanded_spells":{"1":["burning_hands","command"],"3":["blindness_deafness","scorching_ray"],"5":["fireball","stinking_cloud"],"7":["fire_shield","wall_of_fire"],"9":["flame_strike","hallow"]}},
    {"id":"archfey","name":"The Archfey","source":"PHB","features":{"1":["fey_presence"],"6":["misty_escape"],"10":["beguiling_defenses"],"14":["dark_delirium"]},
-    "bonus_spells":{"1":["faerie_fire","sleep"],"3":["calm_emotions","phantasmal_force"],"5":["blink","plant_growth"],"7":["dominate_beast","greater_invisibility"],"9":["dominate_person","seeming"]}},
+    "expanded_spells":{"1":["faerie_fire","sleep"],"3":["calm_emotions","phantasmal_force"],"5":["blink","plant_growth"],"7":["dominate_beast","greater_invisibility"],"9":["dominate_person","seeming"]}},
    {"id":"great_old_one","name":"The Great Old One","source":"PHB","features":{"1":["awakened_mind"],"6":["entropic_ward"],"10":["thought_shield"],"14":["create_thrall"]},
-    "bonus_spells":{"1":["dissonant_whispers","tashas_hideous_laughter"],"3":["detect_thoughts","phantasmal_force"],"5":["clairvoyance","sending"],"7":["dominate_beast","evards_black_tentacles"],"9":["dominate_person","telekinesis"]}},
+    "expanded_spells":{"1":["dissonant_whispers","tashas_hideous_laughter"],"3":["detect_thoughts","phantasmal_force"],"5":["clairvoyance","sending"],"7":["dominate_beast","evards_black_tentacles"],"9":["dominate_person","telekinesis"]}},
    {"id":"hexblade","name":"The Hexblade","source":"XGtE","armor":["medium","shield"],"weapons":["martial"],"features":{"1":["hexblades_curse","hex_warrior"],"6":["accursed_specter"],"10":["armor_of_hexes"],"14":["master_of_hexes"]},
-    "bonus_spells":{"1":["shield","wrathful_smite"],"3":["blur","branding_smite"],"5":["blink","elemental_weapon"],"7":["phantasmal_killer","staggering_smite"],"9":["banishing_smite","cone_of_cold"]}},
+    "expanded_spells":{"1":["shield","wrathful_smite"],"3":["blur","branding_smite"],"5":["blink","elemental_weapon"],"7":["phantasmal_killer","staggering_smite"],"9":["banishing_smite","cone_of_cold"]}},
    {"id":"celestial","name":"The Celestial","source":"XGtE","features":{"1":["healing_light"],"6":["radiant_soul_warlock"],"10":["celestial_resilience"],"14":["searing_vengeance"]},
-    "bonus_spells":{"1":["cure_wounds","guiding_bolt"],"3":["flaming_sphere","lesser_restoration"],"5":["daylight","revivify"],"7":["guardian_of_faith","wall_of_fire"],"9":["flame_strike","greater_restoration"]},"bonus_cantrips":["light","sacred_flame"]},
+    "expanded_spells":{"1":["cure_wounds","guiding_bolt"],"3":["flaming_sphere","lesser_restoration"],"5":["daylight","revivify"],"7":["guardian_of_faith","wall_of_fire"],"9":["flame_strike","greater_restoration"]},"bonus_cantrips":["light","sacred_flame"]},
    {"id":"undying","name":"The Undying","source":"SCAG","features":{"1":["among_the_dead"],"6":["defy_death"],"10":["undying_nature"],"14":["indestructible_life"]},
-    "bonus_spells":{"1":["false_life","ray_of_sickness"],"3":["blindness_deafness","silence"],"5":["feign_death","speak_with_dead"],"7":["aura_of_life","death_ward"],"9":["contagion","legend_lore"]}},
+    "bonus_cantrips":["spare_the_dying"],"expanded_spells":{"1":["false_life","ray_of_sickness"],"3":["blindness_deafness","silence"],"5":["feign_death","speak_with_dead"],"7":["aura_of_life","death_ward"],"9":["contagion","legend_lore"]}},
    {"id":"genie","name":"The Genie","source":"TCoE","features":{"1":["genies_vessel","genies_wrath"],"6":["elemental_gift"],"10":["sanctuary_vessel"],"14":["limited_wish"]}},
    {"id":"fathomless","name":"The Fathomless","source":"TCoE","features":{"1":["tentacle_of_the_deeps","gift_of_the_sea"],"6":["oceanic_soul","guardian_coil"],"10":["grasping_tentacles"],"14":["fathomless_plunge"]},
-    "bonus_spells":{"1":["create_or_destroy_water","thunderwave"],"3":["gust_of_wind","silence"],"5":["lightning_bolt","sleet_storm"],"7":["control_water","summon_elemental"],"9":["bigbys_hand","cone_of_cold"]}}
+    "expanded_spells":{"1":["create_or_destroy_water","thunderwave"],"3":["gust_of_wind","silence"],"5":["lightning_bolt","sleet_storm"],"7":["control_water","summon_elemental"],"9":["bigbys_hand","cone_of_cold"]}}
   ]},
 
  {"id":"wizard","name":"Wizard","source":"PHB","hit_die":6,"primary":["int"],"saves":["int","wis"],

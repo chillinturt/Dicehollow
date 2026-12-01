@@ -23,7 +23,7 @@ static func new_character() -> Dictionary:
 		"base_scores": {"str": 8, "dex": 8, "con": 8, "int": 8, "wis": 8, "cha": 8},
 		"classes": [{"id": "fighter", "level": 1, "subclass": ""}],
 		"skills": [], "expertise": [],
-		"feats": [], "feat_choices": {}, "asi": [],
+		"feats": [], "feat_choices": {}, "feat_spells": {}, "asi": [],
 		"fighting_styles": [], "maneuvers": [], "metamagic": [], "invocations": [], "infusions": [],
 		"choices": {},
 		"spells": {},
@@ -270,14 +270,9 @@ static func prepare_info(ch: Dictionary) -> Array:
 				if lv > 0 and lv <= max_lv and not sid in pool:
 					pool.append(sid)
 		else:
-			var lists: Array = [spell_list_id(c)]
-			var extra: String = str(Data.subclass(c.id, str(c.get("subclass", ""))).get("spell_list_extra", ""))
-			if extra != "":
-				lists.append(extra)
-			for l in lists:
-				for s in Data.spells_for_class(l, max_lv):
-					if int(s.level) > 0 and not s.id in pool:
-						pool.append(s.id)
+			for s in class_spell_pool(ch, c, max_lv):
+				if int(s.level) > 0 and not s.id in pool:
+					pool.append(s.id)
 		pool = pool.filter(func(x): return not x in always)
 		pool.sort_custom(func(a, b): return [int(Data.spell(a).level), str(Data.spell(a).name)] < [int(Data.spell(b).level), str(Data.spell(b).name)])
 		var mine: Array = ch.get("spells", {}).get(c.id, [])
@@ -374,7 +369,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	for t in race.get("traits", []) + sub_race.get("traits", []):
 		if t.has("tag"):
 			tags[t.tag] = true
-		feature_info.append({"id": t.get("tag", ""), "name": t.name, "desc": t.desc, "src": race.get("name", "Race"), "auto": t.has("tag")})
+		feature_info.append({"id": t.get("tag", ""), "name": t.name, "desc": t.desc, "src": race.get("name", "Race"), "auto": t.has("tag") or bool(t.get("auto", false))})
 	var feat_list = all_feats(ch)
 	for f in feat_list:
 		feats_set["feat_" + f] = true
@@ -439,8 +434,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 		for x in wp + sd.get("weapons", []):
 			if not x in weapon_prof: weapon_prof.append(x)
 		ci += 1
-	for x in sub_race.get("armor_prof", []):
+	# Racial training: dwarf and elf weapons, a mountain dwarf's or hobgoblin's armor, a hobgoblin's two martial weapons.
+	for x in race.get("armor_prof", []) + sub_race.get("armor_prof", []):
 		if not x in armor_prof: armor_prof.append(x)
+	for x in race.get("weapon_prof", []) + sub_race.get("weapon_prof", []) + race_martial_weapons(ch):
+		if not x in weapon_prof: weapon_prof.append(x)
 	if feats_set.has("battle_ready") and not "martial" in weapon_prof:
 		weapon_prof.append("martial")
 	# Diamond Soul (monk 14th): proficiency in every saving throw. Slippery Mind (rogue 15th): Wisdom saves.
@@ -467,7 +465,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# --- skills
 	var skill_prof: Array = []
 	var dom: Dictionary = domain_skills(ch)
-	for s in ch.get("skills", []) + Crafting.bg_skills(ch) + race.get("skills", []) + dom.prof:
+	for s in ch.get("skills", []) + Crafting.bg_skills(ch) + race.get("skills", []) + dom.prof + race_choice_skills(ch):
 		if not s in skill_prof:
 			skill_prof.append(s)
 	var expertise: Array = ch.get("expertise", []) + dom.exp
@@ -628,6 +626,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# Roving: climbing and swimming speeds equal to the walking speed.
 	st.climb = speed if feats_set.has("roving") else 0
 	st.swim = speed if feats_set.has("roving") else 0
+	# Racial climbing and swimming speeds (tabaxi; sea elf, lizardfolk, water genasi), Gift of the Sea (Fathomless 1st).
+	st.climb = maxi(int(st.climb), int(sub_race.get("climb", race.get("climb", 0))))
+	st.swim = maxi(int(st.swim), int(sub_race.get("swim", race.get("swim", 0))))
+	if feats_set.has("gift_of_the_sea"):
+		st.swim = maxi(int(st.swim), 40)
 	st.stealth_dis = bool(armor.get("stealth_dis", false)) and not eq.get("no_stealth_dis", false)
 
 	# --- initiative
@@ -691,7 +694,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("fungal_body"):
 		for cond in ["blinded", "deafened", "frightened", "poisoned"]: add_ci.call(cond)
 	if feats_set.has("beguiling_defenses"): add_ci.call("charmed")
-	st.disease_immune = feats_set.has("purity_of_body") or feats_set.has("natures_ward")
+	st.disease_immune = feats_set.has("purity_of_body") or feats_set.has("natures_ward") or tags.has("sentrys_rest")
 
 	# --- pact boon (warlock 3rd): blade, chain, tome or talisman (Progression.pact_boon_of)
 	st.pact_boon = Progression.pact_boon_of(ch, feats_set)
@@ -729,6 +732,9 @@ static func derive(ch: Dictionary) -> Dictionary:
 					bonus.append(sid)
 		for sid in sd.get("bonus_cantrips", []):
 			bonus.append(sid)
+		for sid in extra_subclass_spells(ch, c):
+			if not sid in bonus:
+				bonus.append(sid)
 		var all_ids: Array = []
 		for sid in chosen + bonus:
 			if Data.spells.has(sid) and not sid in all_ids:
@@ -736,7 +742,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 		casting.append({
 			"class": c.id, "name": Data.cls(c.id).get("name", c.id), "ability": ab, "mod": m,
 			"dc": 8 + pb + m + (int(mm.spell_dc_warlock) if c.id == "warlock" else 0), "attack": pb + m + focus_bonus + int(mm.spell_attack), "spells": all_ids, "bonus_spells": bonus,
-			"pact": t == "pact", "max_level": max_spell_level_for(c), "counts": counts,
+			"pact": t == "pact", "max_level": max_spell_level_for(c), "counts": counts, "expanded": expanded_spells(ch, c),
 		})
 		if c.id == "wizard":
 			casting[-1].spellbook = book
@@ -764,10 +770,34 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if not at_will.is_empty():
 		casting.append({"class": "invocation", "name": "Eldritch Invocations", "ability": "cha", "mod": mods.cha, "dc": 8 + pb + mods.cha + int(mm.spell_dc_warlock),
 			"attack": pb + mods.cha + int(mm.spell_attack), "spells": [], "at_will": at_will, "bonus_spells": [], "pact": false, "max_level": 0, "counts": {}})
+	# Racial spells: a high elf's chosen wizard cantrip (INT), and the innate magic of drow, tieflings, genasi,
+	# forest gnomes, aasimar, firbolg and yuan-ti (race_spells). Leveled ones are cast without a slot, once per
+	# rest (resources "innate_<id>", below), at the slot level the trait names.
+	var rsp: Dictionary = race_spells(ch)
+	var chosen_rc: Array = []
 	if sub_race.get("bonus_cantrip", "") != "" and ch.get("spells", {}).has("race"):
-		casting.append({"class": "race", "name": race.get("name", "Race"), "ability": "int", "mod": mods.int,
-			"dc": 8 + pb + mods.int, "attack": pb + mods.int, "spells": ch.spells.race.filter(func(x): return Data.spells.has(x)),
-			"bonus_spells": [], "pact": false, "max_level": 0, "counts": {}})
+		chosen_rc = ch.spells.race.filter(func(x): return Data.spells.has(x))
+	if not chosen_rc.is_empty() or not rsp.spells.is_empty() or not rsp.at_will.is_empty():
+		var rab: String = "int" if not chosen_rc.is_empty() and rsp.spells.is_empty() and rsp.at_will.is_empty() else str(rsp.ability)
+		var rm: int = int(mods.get(rab, 0))
+		casting.append({"class": "race", "name": race.get("name", "Race"), "ability": rab, "mod": rm,
+			"dc": 8 + pb + rm, "attack": pb + rm, "spells": chosen_rc + rsp.spells.filter(func(x): return not x in chosen_rc),
+			"at_will": rsp.at_will, "innate_slot": rsp.slots, "target_name": rsp.target_name,
+			"bonus_spells": rsp.spells + rsp.at_will, "pact": false, "max_level": 0, "counts": {}})
+	# Feats that grant spells (SPELL_FEATS): each is its own entry with its own ability. Leveled spells are cast free
+	# once per long rest (resources "innate_<id>", below), at their lowest level; some feats also allow spell slots.
+	var fsp: Array = feat_spells(ch)
+	for f in fsp:
+		if (f.cantrips as Array).is_empty() and (f.spells as Array).is_empty() and (f.rituals as Array).is_empty():
+			continue
+		var fm: int = int(mods.get(str(f.ability), 0))
+		var inn := {}
+		for sid in f.spells:
+			inn[sid] = int(Data.spell(sid).get("level", 1))
+		casting.append({"class": "feat_" + str(f.feat), "feat": str(f.feat), "name": str(f.name), "ability": str(f.ability), "mod": fm,
+			"dc": 8 + pb + fm, "attack": pb + fm + int(mm.spell_attack), "spells": f.cantrips + f.spells, "innate_slot": inn, "slot_cast": bool(f.slots),
+			"bonus_spells": f.cantrips + f.spells, "rituals": f.rituals, "pact": false,
+			"max_level": maxi(1, ceili(total_level(ch) / 2.0)) if not (f.rituals as Array).is_empty() else 0, "counts": {}})
 	st.casting = casting
 
 	# --- scaling values used by the combat engine
@@ -904,6 +934,16 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if tags.has("hidden_step"): add_res.call("hidden_step", "Hidden Step", 1, "short")
 	if tags.has("fey_step"): add_res.call("fey_step", "Fey Step", 1, "short")
 	if tags.has("radiant_soul") and lvl >= 3: add_res.call("radiant_soul", "Celestial Revelation", 1, "long")
+	if tags.has("hungry_jaws"): add_res.call("hungry_jaws", "Hungry Jaws", 1, "short")
+	if tags.has("grovel"): add_res.call("grovel", "Grovel, Cower, and Beg", 1, "short")
+	for k in rsp.per:
+		add_res.call("innate_" + k, "%s (%s)" % [str(Data.spell(k).get("name", k)), "racial, 1/short rest" if rsp.per[k] == "short" else "racial, 1/day"], 1, str(rsp.per[k]))
+	for f in fsp:
+		for k in f.spells:
+			if res.has("innate_" + k):
+				res["innate_" + k].max = int(res["innate_" + k].max) + 1   # the same spell from a race and a feat
+			else:
+				add_res.call("innate_" + k, "%s (%s, 1/day)" % [str(Data.spell(k).get("name", k)), str(f.name)], 1, "long")
 	st.resources = res
 
 	# --- attacks
@@ -954,6 +994,258 @@ static func domain_skills(ch: Dictionary) -> Dictionary:
 				var o := str(chs.get("order_skill", "persuasion"))
 				out.prof.append(o if o in ["intimidation", "persuasion"] else "persuasion")
 	return out
+
+## Racial spells available at the character's level, from races.json `spells` (race and subrace):
+## {ability, spells: [ids cast normally or innately], at_will: [ids], per: {id: "long"|"short"} for once-per-rest
+## leveled spells, slots: {id: slot level}, target_name: {id: word a target's name must contain}}.
+static func race_spells(ch: Dictionary) -> Dictionary:
+	var out := {"ability": "cha", "spells": [], "at_will": [], "per": {}, "slots": {}, "target_name": {}}
+	var lvl := total_level(ch)
+	for src in [Data.race(str(ch.get("race", ""))), Data.subrace(str(ch.get("race", "")), str(ch.get("subrace", "")))]:
+		var rs = src.get("spells", null)
+		if not rs is Dictionary:
+			continue
+		out.ability = str(rs.get("ability", out.ability))
+		for e in rs.get("list", []):
+			var sid := str(e.get("id", ""))
+			if not Data.spells.has(sid) or lvl < int(e.get("from", 1)):
+				continue
+			if bool(e.get("at_will", false)):
+				out.at_will.append(sid)
+			else:
+				out.spells.append(sid)
+				if int(Data.spell(sid).get("level", 0)) > 0:
+					out.per[sid] = str(e.get("per", "long"))
+					out.slots[sid] = int(e.get("slot", Data.spell(sid).get("level", 1)))
+			if str(e.get("target_name", "")) != "":
+				out.target_name[sid] = str(e.target_name)
+	return out
+
+## Martial Training (hobgoblin): the two martial weapons picked on the sheet (ch.choices).
+static func race_martial_weapons(ch: Dictionary) -> Array:
+	if not _race_tags(ch).has("martial_training"):
+		return []
+	var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+	var out: Array = []
+	for k in [["hobgoblin_weapon_a", "longsword"], ["hobgoblin_weapon_b", "longbow"]]:
+		var w := str(chs.get(k[0], k[1]))
+		if str(Data.item(w).get("category", "")) != "martial":
+			w = k[1]
+		if not w in out:
+			out.append(w)
+	return out
+
+## Hunter's Lore (lizardfolk): two of Animal Handling, Nature, Perception, Stealth and Survival, picked on the sheet.
+const HUNTERS_LORE_SKILLS := ["animal_handling", "nature", "perception", "stealth", "survival"]
+static func race_choice_skills(ch: Dictionary) -> Array:
+	if not _race_tags(ch).has("hunters_lore"):
+		return []
+	var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+	var out: Array = []
+	for k in [["lore_skill_a", "perception"], ["lore_skill_b", "survival"]]:
+		var s := str(chs.get(k[0], k[1]))
+		if not s in HUNTERS_LORE_SKILLS:
+			s = k[1]
+		if not s in out:
+			out.append(s)
+	return out
+
+static func _race_tags(ch: Dictionary) -> Dictionary:
+	var out := {}
+	for t in Data.race(str(ch.get("race", ""))).get("traits", []) + Data.subrace(str(ch.get("race", "")), str(ch.get("subrace", ""))).get("traits", []):
+		if t.has("tag"):
+			out[t.tag] = true
+	return out
+
+## Genie patron expanded spells by kind (TCoE p.73): [warlock level, spell].
+const GENIE_SPELLS := {
+	"all": [[1, "detect_evil_and_good"], [3, "phantasmal_force"], [5, "create_food_and_water"], [7, "phantasmal_killer"], [9, "creation"]],
+	"dao": [[1, "sanctuary"], [3, "spike_growth"], [5, "meld_into_stone"], [7, "stone_shape"], [9, "wall_of_stone"]],
+	"djinni": [[1, "thunderwave"], [3, "gust_of_wind"], [5, "wind_wall"], [7, "greater_invisibility"], [9, "seeming"]],
+	"efreeti": [[1, "burning_hands"], [3, "scorching_ray"], [5, "fireball"], [7, "fire_shield"], [9, "flame_strike"]],
+	"marid": [[1, "fog_cloud"], [3, "blur"], [5, "sleet_storm"], [7, "control_water"], [9, "cone_of_cold"]],
+}
+## Divine Magic (Divine Soul 1st): the affinity spell, learned free.
+const DIVINE_AFFINITY := {"good": "cure_wounds", "evil": "inflict_wounds", "law": "bless", "chaos": "bane", "neutrality": "protection_from_evil_and_good"}
+
+## Subclass spells that depend on a choice on the sheet and are learned free: the Divine Soul's affinity.
+static func extra_subclass_spells(ch: Dictionary, c: Dictionary) -> Array:
+	var out: Array = []
+	var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+	var sub := str(c.get("subclass", ""))
+	if str(c.get("id", "")) == "sorcerer" and sub == "divine_soul":
+		out.append(str(DIVINE_AFFINITY.get(str(chs.get("divine_affinity", "good")), "cure_wounds")))
+	return out
+
+## Expanded Spell List (2014 warlock patrons, PHB p.108): spells ADDED to the class list for this character, up to
+## the class level reached. They are not known for free: the warlock learns them like any other warlock spell, and
+## they count against spells known. The Genie's list depends on its kind (TCoE p.73).
+static func expanded_spells(ch: Dictionary, c: Dictionary) -> Array:
+	var out: Array = []
+	var sub := str(c.get("subclass", ""))
+	var lv := int(c.get("level", 0))
+	var sd := Data.subclass(str(c.get("id", "")), sub)
+	for k in sd.get("expanded_spells", {}):
+		if int(k) <= lv:
+			for sid in sd.expanded_spells[k]:
+				if Data.spells.has(sid) and not sid in out:
+					out.append(sid)
+	if str(c.get("id", "")) == "warlock" and sub == "genie":
+		var chs: Dictionary = ch.get("choices", {}) if ch.get("choices", null) is Dictionary else {}
+		var kind := str(chs.get("genie_kind", "efreeti"))
+		for row in GENIE_SPELLS.all + GENIE_SPELLS.get(kind, GENIE_SPELLS.efreeti):
+			if lv >= int(row[0]) and Data.spells.has(str(row[1])) and not str(row[1]) in out:
+				out.append(str(row[1]))
+	return out
+
+## Feats that grant spells (2014 PHB, XGtE, TCoE, FTD). The player's picks live on the sheet in
+## ch.feat_spells {feat id: {"class": class list id, "ability": "int"|"wis"|"cha", "spells": [ids], "rituals": [ids]}}.
+##   classes: the player picks the class list (and so the ability) from these; list: a fixed class list
+##   cantrips / first: how many cantrips / 1st-level spells the player picks; fixed: spells the feat always grants
+##   schools: the 1st-level pick must be of one of these schools (from any class list); attack: cantrip needs an attack roll
+##   rituals: 1st-level ritual spells written in a ritual book (Ritual Caster), cast only as rituals
+##   ability: "class" = the picked class's ability, "feat" = the score the feat's +1 went to, "pick" = INT, WIS or CHA
+##   slots: the leveled spells can also be cast with spell slots (every one is free once per long rest)
+const FEAT_SPELL_CLASSES := ["bard", "cleric", "druid", "sorcerer", "warlock", "wizard"]
+const CLASS_SPELL_ABILITY := {"bard": "cha", "cleric": "wis", "druid": "wis", "sorcerer": "cha", "warlock": "cha", "wizard": "int", "artificer": "int"}
+const SPELL_FEATS := {
+	"magic_initiate": {"classes": FEAT_SPELL_CLASSES, "cantrips": 2, "first": 1, "ability": "class", "slots": false},
+	"artificer_initiate": {"list": "artificer", "cantrips": 1, "first": 1, "ability": "class", "slots": true},
+	"fey_touched": {"fixed": ["misty_step"], "first": 1, "schools": ["divination", "enchantment"], "ability": "feat", "slots": true},
+	"shadow_touched": {"fixed": ["invisibility"], "first": 1, "schools": ["illusion", "necromancy"], "ability": "feat", "slots": true},
+	"telekinetic": {"fixed": ["mage_hand"], "ability": "feat"},
+	"gift_of_the_metallic_dragon": {"fixed": ["cure_wounds"], "ability": "pick", "slots": true},
+	"spell_sniper": {"classes": FEAT_SPELL_CLASSES, "cantrips": 1, "attack": true, "ability": "class"},
+	"ritual_caster": {"classes": FEAT_SPELL_CLASSES, "rituals": 2, "ability": "class"},
+}
+
+## The class list feat `fid` draws from for this sheet ("" when the feat names spells or schools instead).
+static func feat_spell_class(ch: Dictionary, fid: String) -> String:
+	var fd: Dictionary = SPELL_FEATS.get(fid, {})
+	if fd.has("list"):
+		return str(fd.list)
+	if not fd.has("classes"):
+		return ""
+	var pick := str(ch.get("feat_spells", {}).get(fid, {}).get("class", ""))
+	return pick if pick in fd.classes else "wizard"
+
+## The spellcasting ability for feat `fid`'s spells.
+static func feat_spell_ability(ch: Dictionary, fid: String) -> String:
+	var fd: Dictionary = SPELL_FEATS.get(fid, {})
+	match str(fd.get("ability", "class")):
+		"feat":
+			var abil: Array = Data.feat(fid).get("ability", ["cha"])
+			var p := str(ch.get("feat_choices", {}).get(fid, abil[0]))
+			return p if p in abil else str(abil[0])
+		"pick":
+			var p2 := str(ch.get("feat_spells", {}).get(fid, {}).get("ability", "cha"))
+			return p2 if p2 in ["int", "wis", "cha"] else "cha"
+	return str(CLASS_SPELL_ABILITY.get(feat_spell_class(ch, fid), "int"))
+
+## The spells the player may pick for feat `fid`: kind "cantrip", "first" (1st-level) or "ritual" (a ritual of a
+## level the Ritual Caster can copy: up to half the character level, rounded up). Data spell dictionaries, sorted.
+static func feat_spell_pool(ch: Dictionary, fid: String, kind: String) -> Array:
+	var fd: Dictionary = SPELL_FEATS.get(fid, {})
+	var cls := feat_spell_class(ch, fid)
+	var out: Array = []
+	var max_lv := 0 if kind == "cantrip" else (maxi(1, ceili(total_level(ch) / 2.0)) if kind == "ritual" else 1)
+	var src: Array = Data.spells_for_class(cls, max_lv) if cls != "" else Data.spells.values().filter(func(s): return int(s.get("level", 0)) <= max_lv)
+	for s in src:
+		var lv := int(s.get("level", 0))
+		if kind == "cantrip" and lv != 0:
+			continue
+		if kind == "first" and lv != 1:
+			continue
+		if kind == "ritual" and (lv < 1 or not bool(s.get("ritual", false))):
+			continue
+		if kind == "first" and fd.has("schools") and not str(s.get("school", "")) in fd.schools:
+			continue
+		if kind == "cantrip" and fd.get("attack", false):
+			var cb = s.get("combat", null)
+			if not cb is Dictionary or cb.get("attack", null) == null:
+				continue
+		if str(s.id) in fd.get("fixed", []):
+			continue
+		out.append(s)
+	out.sort_custom(func(a, b): return [int(a.level), str(a.name)] < [int(b.level), str(b.name)])
+	return out
+
+## Each spell-granting feat the character has, with its legal picks: [{feat, name, class, ability, cantrips: [ids],
+## spells: [leveled ids, free once per long rest], rituals: [ids], slots: bool, missing: "what is still to pick"}].
+static func feat_spells(ch: Dictionary) -> Array:
+	var out: Array = []
+	var picks_all = ch.get("feat_spells", {})
+	if not picks_all is Dictionary:
+		picks_all = {}
+	for fid in all_feats(ch):
+		if not SPELL_FEATS.has(fid):
+			continue
+		var fd: Dictionary = SPELL_FEATS[fid]
+		var p: Dictionary = picks_all.get(fid, {}) if picks_all.get(fid, {}) is Dictionary else {}
+		var chosen: Array = p.get("spells", []) if p.get("spells", []) is Array else []
+		var can_ids := {}
+		for s in feat_spell_pool(ch, fid, "cantrip") if int(fd.get("cantrips", 0)) > 0 else []:
+			can_ids[s.id] = true
+		var first_ids := {}
+		for s in feat_spell_pool(ch, fid, "first") if int(fd.get("first", 0)) > 0 else []:
+			first_ids[s.id] = true
+		var cantrips: Array = []
+		var leveled: Array = []
+		for sid in fd.get("fixed", []):
+			if Data.spells.has(sid):
+				(cantrips if int(Data.spell(sid).get("level", 0)) == 0 else leveled).append(sid)
+		var nc := 0
+		var nf := 0
+		for sid in chosen:
+			if can_ids.has(sid) and nc < int(fd.get("cantrips", 0)) and not sid in cantrips:
+				cantrips.append(sid)
+				nc += 1
+			elif first_ids.has(sid) and nf < int(fd.get("first", 0)) and not sid in leveled:
+				leveled.append(sid)
+				nf += 1
+		var rituals: Array = []
+		if int(fd.get("rituals", 0)) > 0:
+			var rit_ids := {}
+			for s in feat_spell_pool(ch, fid, "ritual"):
+				rit_ids[s.id] = true
+			var rp: Array = p.get("rituals", []) if p.get("rituals", []) is Array else []
+			for sid in rp:
+				if rit_ids.has(sid) and not sid in rituals:
+					rituals.append(sid)
+		var missing: PackedStringArray = []
+		if nc < int(fd.get("cantrips", 0)):
+			missing.append("%d cantrip%s" % [int(fd.cantrips) - nc, "" if int(fd.cantrips) - nc == 1 else "s"])
+		if nf < int(fd.get("first", 0)):
+			missing.append("a 1st-level spell")
+		if rituals.size() < int(fd.get("rituals", 0)):
+			missing.append("%d ritual%s" % [int(fd.rituals) - rituals.size(), "" if int(fd.rituals) - rituals.size() == 1 else "s"])
+		out.append({"feat": fid, "name": str(Data.feat(fid).get("name", fid)), "class": feat_spell_class(ch, fid), "ability": feat_spell_ability(ch, fid),
+			"cantrips": cantrips, "spells": leveled, "rituals": rituals, "slots": bool(fd.get("slots", false)), "missing": ", ".join(missing)})
+	return out
+
+## Every spell (as Data spell dictionaries) class entry `c` may learn or prepare, up to spell level `max_lv`: the class
+## (or subclass) list, a second list some subclasses add (Divine Soul: cleric), and a patron's expanded spells.
+static func class_spell_pool(ch: Dictionary, c: Dictionary, max_lv: int) -> Array:
+	var pool: Array = Data.spells_for_class(spell_list_id(c), max_lv)
+	var ids := {}
+	for s in pool:
+		ids[s.id] = true
+	var extra: String = str(Data.subclass(str(c.id), str(c.get("subclass", ""))).get("spell_list_extra", ""))
+	if extra != "":
+		for s in Data.spells_for_class(extra, max_lv):
+			if not ids.has(s.id):
+				ids[s.id] = true
+				pool.append(s)
+	var added := false
+	for sid in expanded_spells(ch, c):
+		var s: Dictionary = Data.spell(sid)
+		if not ids.has(sid) and int(s.get("level", 0)) <= max_lv:
+			ids[sid] = true
+			pool.append(s)
+			added = true
+	if added or extra != "":
+		pool.sort_custom(func(a, b): return [int(a.level), str(a.name)] < [int(b.level), str(b.name)])
+	return pool
 
 ## Blessing of the Forge's target: "armor" (+1 AC on nonmagical armor) or "weapon" (+1 on the first nonmagical weapon).
 static func forge_blessing(ch: Dictionary) -> String:

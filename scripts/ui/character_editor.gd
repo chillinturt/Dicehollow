@@ -280,6 +280,7 @@ func _row(parent: Control, label: String, ctrl: Control, w := 170) -> Control:
 
 ## Shown after the name while the sheet has edits that aren't saved yet.
 const UNSAVED := "  • unsaved changes"
+const FeatSpellPicker = preload("res://scripts/ui/feat_spell_picker.gd")
 
 func _mark_unsaved() -> void:
 	dirty = true
@@ -504,6 +505,8 @@ func _feat_picker(selected: String, cb: Callable) -> OptionButton:
 	return o
 
 func _feat_ability_picker(parent: Control, fid: String) -> void:
+	if Rules.SPELL_FEATS.has(fid):
+		parent.add_child(_wl("   %s grants spells: pick them on the Spells tab." % str(Data.feat(fid).get("name", fid)), 13, UIKit.MUTED))
 	var abil: Array = Data.feat(fid).get("ability", [])
 	if abil.size() > 1:
 		var items: Array = []
@@ -635,7 +638,7 @@ func _tab_classes() -> void:
 	var st = Rules.derive(ch)
 	for o in Progression.option_limits(ch):
 		_multi_pick(v, str(o.title), o.options, str(o.key), int(o.limit))
-	for fc in Progression.feature_choices(st.features.keys()):
+	for fc in Progression.feature_choices(st.features.keys() + st.tags.keys()):
 		var key := str(fc.key)
 		_row(v, str(fc.title), UIKit.option(fc.items, ch.choices.get(key, fc.default), func(id): ch.choices[key] = id; _changed()))
 	if "elemental_adept" in st.feats:
@@ -945,11 +948,23 @@ func _inv_refresh(changed := true) -> void:
 
 func _tab_spells() -> void:
 	var st = Rules.derive(ch)
-	if st.casting.is_empty() and Data.subrace(ch.race, ch.subrace).get("bonus_cantrip", "") == "":
+	if st.casting.is_empty() and Data.subrace(ch.race, ch.subrace).get("bonus_cantrip", "") == "" and Rules.feat_spells(ch).is_empty():
 		var v0 = _page("Spells")
 		v0.add_child(UIKit.lbl("This character has no spellcasting.", 15, UIKit.MUTED))
 		return
 	var v = _page("Spells")
+	# Racial magic (tiefling, drow, genasi...): known automatically, the leveled ones once per rest without a slot.
+	for e in st.casting:
+		if e["class"] == "race" and not (e.get("bonus_spells", []) as Array).is_empty():
+			var parts: Array = []
+			for sid in e.bonus_spells:
+				var nm_: String = str(Data.spell(sid).get("name", sid))
+				if sid in e.get("at_will", []):
+					nm_ += " (at will)"
+				elif int(Data.spell(sid).get("level", 0)) > 0:
+					nm_ += " (once per %s rest%s)" % [str(st.resources.get("innate_" + sid, {}).get("reset", "long")), ", level %d" % int(e.innate_slot[sid]) if int(e.get("innate_slot", {}).get(sid, 0)) > int(Data.spell(sid).get("level", 0)) else ""]
+				parts.append(nm_)
+			v.add_child(_wl("Racial spells (%s): %s" % [str(e.ability).to_upper(), ", ".join(parts)], 14, UIKit.GOOD))
 	var search = UIKit.line(spell_filter, "Filter spells by name or text…")
 	v.add_child(search)
 	var boxes: Array = []
@@ -1004,6 +1019,8 @@ func _tab_spells() -> void:
 				v.add_child(_wl(bwhy, 14, UIKit.BAD))
 		if not bonus.is_empty():
 			v.add_child(_wl("Always prepared: " + ", ".join(bonus.map(func(x): return Data.spell(x).get("name", x))), 13, UIKit.GOOD))
+		if not Rules.expanded_spells(ch, c).is_empty():
+			v.add_child(_wl("Your patron's expanded spells (marked \"patron\") are added to your warlock spell list. Learn them like any other warlock spell: they count against your spells known.", 13, UIKit.MUTED))
 		var tree = Tree.new()
 		tree.columns = 4 if wiz else 3
 		tree.hide_root = true
@@ -1022,11 +1039,8 @@ func _tab_spells() -> void:
 		tree.custom_minimum_size = Vector2(0, 520)
 		tree.set_meta("sum_col", sum_col)
 		var root = tree.create_item()
-		var pool: Array = Data.spells_for_class(list_id, max_lv)
-		if Data.subclass(c.id, str(c.get("subclass", ""))).get("spell_list_extra", "") != "":
-			for s in Data.spells_for_class(Data.subclass(c.id, c.subclass).spell_list_extra, max_lv):
-				if not s in pool:
-					pool.append(s)
+		var pool: Array = Rules.class_spell_pool(ch, c, max_lv)
+		var expanded: Array = Rules.expanded_spells(ch, c)
 		for s in pool:
 			var it = tree.create_item(root)
 			it.set_cell_mode(0, TreeItem.CELL_MODE_CHECK)
@@ -1043,6 +1057,9 @@ func _tab_spells() -> void:
 			it.set_metadata(0, s.id)
 			if s.id in bonus:
 				it.set_custom_color(0, UIKit.GOOD)
+			elif s.id in expanded:
+				it.set_text(0, it.get_text(0) + " (patron)")
+				it.set_custom_color(0, UIKit.GOLD)
 		var cid: String = c.id
 		tree.item_edited.connect(func():
 			var it: TreeItem = tree.get_edited()
@@ -1127,6 +1144,15 @@ func _tab_spells() -> void:
 					cur[ridx] = str(id)
 					ch.spells["tome_rituals"] = cur.filter(func(x): return str(x) != "")
 					_changed()))
+	# Feats that grant spells (Magic Initiate, Fey Touched, Ritual Caster...): their picks live in ch.feat_spells.
+	for f in Rules.feat_spells(ch):
+		if not ch.get("feat_spells", null) is Dictionary:
+			ch.feat_spells = {}
+		if not ch.feat_spells.get(f.feat, null) is Dictionary:
+			ch.feat_spells[f.feat] = {}
+		FeatSpellPicker.build(v, ch, str(f.feat), ch.feat_spells[f.feat], func(rb): _changed(rb))
+		if str(f.missing) != "":
+			v.add_child(_wl("   Still to pick: " + str(f.missing), 13, UIKit.BAD))
 	v.add_child(_wl("Spells marked · have no combat automation (the DM adjudicates them).", 13, UIKit.MUTED))
 	search.text_changed.connect(func(t):
 		spell_filter = t.to_lower()

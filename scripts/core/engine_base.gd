@@ -130,6 +130,16 @@ func sanctuary_blocks(a: Dictionary, t: Dictionary) -> bool:
 		return true
 	if not hostile(a, t):
 		return false
+	# Among the Dead (Undying warlock 1st): an undead must pass a WIS save against the warlock's spell DC to target
+	# them; after a success, or once the warlock harms it, it is immune for 24 hours (the rest of the fight).
+	if t.get("features", {}).has("among_the_dead") and str(a.get("type", "")) == "undead" and not str(t.id) in a.get("atd_immune", []):
+		log_line("  %s must overcome %s's deathly aura (Among the Dead)." % [nm(a), nm(t)])
+		if saving_throw(a, "wis", int(caster_entry(t, "warlock").get("dc", 13)), t, {"magic": true}):
+			a.atd_immune = a.get("atd_immune", []) + [str(t.id)]
+		else:
+			log_line("  [color=#aaaaaa]%s turns away from %s.[/color]" % [nm(a), nm(t)])
+			float_text(t.id, "Among the Dead", "#b0e0c0")
+			return true
 	for e in t.effects:
 		if e.get("tag", "") == "sanctuary":
 			log_line("  %s must overcome %s's Sanctuary." % [nm(a), nm(t)])
@@ -189,6 +199,8 @@ func _sanctuary_new_target(a: Dictionary, reach: int, tried: Array) -> Dictionar
 func _break_sanctuary(a: Dictionary, t: Dictionary) -> void:
 	if a.is_empty() or t.is_empty() or a.get("id", "") == t.get("id", "") or not hostile(a, t):
 		return
+	if a.get("features", {}).has("among_the_dead") and str(t.get("type", "")) == "undead" and not str(a.id) in t.get("atd_immune", []):
+		t.atd_immune = t.get("atd_immune", []) + [str(a.id)]
 	for e in a.effects.duplicate():
 		if e.get("tag", "") == "sanctuary":
 			a.effects.erase(e)
@@ -991,6 +1003,8 @@ func skill_adv(c: Dictionary, skill: String) -> bool:
 		return true
 	if skill in ["athletics", "acrobatics"] and has_tag(c, "peerless_athlete"):
 		return true
+	if skill == "perception" and has_tag(c, "surge_eye"):
+		return true
 	return str(Data.SKILLS.get(skill, "")) == "cha" and has_tag(c, "living_legend")
 
 ## An ability check that missed `dc` by `need`: Emboldening Bond's d4 if it helps (a player decides). Returns the bonus.
@@ -1111,6 +1125,11 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 			if conscious(o) and dist(o, t) <= 5:
 				adv = true
 				break
+	# Grovel, Cower, and Beg (kobold): allies have advantage against enemies within 10 ft that can see the kobold.
+	for o in allies_of(a, false):
+		if has_tag(o, "grovel") and conscious(o) and dist(o, t) <= 10 and hostile(o, t) and can_see(t, o):
+			adv = true
+			break
 	if melee:
 		for o in allies_of(a, false):
 			if o.features.has("totem_spirit_wolf") and has_tag(o, "rage") and dist(o, t) <= 5:
@@ -1507,7 +1526,7 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 		"portent":
 			return c.features.has(id) and not c.get("portent", []).is_empty()
 	if FIX_SPELLS.has(id):
-		return knows_spell(c, id) and can_react_spell(c) and c.get("form", {}).is_empty() and lowest_slot(c, int(FIX_SPELLS[id])) > 0
+		return knows_spell(c, id) and can_react_spell(c) and c.get("form", {}).is_empty() and (lowest_slot(c, int(FIX_SPELLS[id])) > 0 or (id == "hellish_rebuke" and res_left(c, "innate_hellish_rebuke") > 0))
 	var fr: Dictionary = FIX_RULES.get(id, {})
 	if fr.is_empty():
 		return false
@@ -1624,6 +1643,8 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	var cc: String = opts.get("cond", "")
 	if cc == "charmed" and t.tags.has("fey_ancestry"): adv = true
 	if cc == "frightened" and t.tags.has("brave"): adv = true
+	# Among the Dead (Undying warlock 1st): advantage on saves against disease.
+	if opts.get("disease", false) and t.get("features", {}).has("among_the_dead"): adv = true
 	# Steel Will (Hunter 7th), Psychic Defenses (Aberrant Mind 6th): advantage against fear (and charm).
 	if cc == "frightened" and str(t.get("choices", {}).get("defensive_tactics", "")) == "steel_will" and t.get("features", {}).has("defensive_tactics"): adv = true
 	if cc in ["charmed", "frightened"] and t.get("features", {}).has("psychic_defenses"): adv = true
@@ -1659,6 +1680,8 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 		if v is Array and ability in v:
 			dis = true
 	if exhaustion(t) >= 3: dis = true
+	# Wild Magic Surge: the next spell the sorcerer casts that calls for a save is resisted at disadvantage.
+	if spell and not src.is_empty() and src.has("effects") and has_tag(src, "surge_save_dis"): dis = true
 	# Corona of Light: enemies of the cleric in its bright light save at disadvantage against spells dealing fire or radiant.
 	if spell and str(opts.get("dmg_type", "")) in ["fire", "radiant"] and _in_corona(t):
 		dis = true
@@ -2734,7 +2757,12 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	# Silence: nothing inside can take thunder damage.
 	if in_zone_flag(t, "silence"):
 		immune.append("thunder")
-	var vulnerable: Array = t.vulnerable
+	var vulnerable: Array = t.vulnerable.duplicate()
+	for r in mod_list(t, "vulnerable"):
+		if r is Array:
+			vulnerable.append_array(r)
+		else:
+			vulnerable.append(r)
 	# Path to the Grave (Grave Domain): the next attack from the cleric or an ally that hits the cursed creature
 	# deals damage it is vulnerable to (so resistance and vulnerability cancel out, PHB p.197).
 	if opts.get("attack", false) and not src.is_empty():
@@ -3253,10 +3281,16 @@ func _damage_reactions(t: Dictionary, src: Dictionary, opts: Dictionary) -> void
 		return
 	if fix_ready(t, "hellish_rebuke") and dist(t, src) <= 60 and can_see(t, src) \
 			and fix_use(t, "hellish_rebuke", true, "%s damaged %s. Cast Hellish Rebuke? 2d10 fire, DEX save for half." % [src.name, t.name]):
-		var lv = lowest_slot(t, 1)
-		spend_slot(t, lv)
-		use_reaction(t)
+		# A tiefling's racial casting (once per long rest, as a 2nd-level spell, Charisma) goes first: it costs no slot.
 		var e = caster_entry(t, "warlock")
+		var lv: int = lowest_slot(t, 1)
+		if res_left(t, "innate_hellish_rebuke") > 0:
+			spend_res(t, "innate_hellish_rebuke")
+			e = caster_entry(t, "race")
+			lv = int(e.get("innate_slot", {}).get("hellish_rebuke", 2))
+		else:
+			spend_slot(t, lv)
+		use_reaction(t)
 		log_line("%s casts [b]Hellish Rebuke[/b] at %s!" % [nm(t), nm(src)])
 		fx("bolt", t.pos, src.pos, "#ff6a2a")
 		var ok2 = saving_throw(src, "dex", int(e.get("dc", 13)), t, {"spell": true})
@@ -3483,6 +3517,13 @@ func _kill(t: Dictionary, why: String) -> void:
 	if beyond_death(t) and why.contains("death saves"):
 		t.death.f = 3
 		log_line("  %s should be dead, but the rage holds death back!" % nm(t))
+		return
+	# Wild Magic Surge (second life): back at once, as if by Reincarnate.
+	if has_tag(t, "surge_reincarnate"):
+		remove_effects_where(t, func(e): return e.get("tag", "") == "surge_reincarnate")
+		t.hp = eff_max_hp(t)
+		t.death = {"s": 0, "f": 0, "stable": false, "dead": false}
+		log_line("[color=#c8a0ff]%s dies, and wild magic weaves them a new body (Reincarnate)![/color]" % nm(t))
 		return
 	t.hp = 0
 	t.death.dead = true

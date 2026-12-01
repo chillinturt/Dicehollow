@@ -83,6 +83,7 @@ var place_mid := ""
 var place_ally := false
 var hot_cat := "all"
 var free_move := false
+var follow_gap := 10   # feet behind, for the next Follow pick (marching order)
 var painting := false
 var paint_buffer: Array = []
 var panning := false
@@ -190,6 +191,9 @@ var talk_cid := ""
 var talk_nid := ""
 var quest_win: DialogPanel     # the quest log (QuestPanel)
 var quest_panel: QuestPanel
+var cal_win: DialogPanel       # the calendar (CalendarPanel)
+var cal_panel: CalendarPanel
+var clock_btn: Button
 var quests_btn: Button
 var place_npc_params := {}     # DM: an NPC from the library to put down next ("place_object" with "npc")
 var craft_win: DialogPanel
@@ -348,6 +352,16 @@ func _build_hud() -> void:
 	round_lbl = UIKit.lbl("", 14, UIKit.MUTED)
 	tv.add_child(title_lbl)
 	tv.add_child(round_lbl)
+	# The day and time (GameCalendar): click for the calendar.
+	clock_btn = UIKit.btn("", func(): _open_calendar(), "The day and time in the game. Click for the calendar.")
+	clock_btn.flat = true
+	clock_btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
+	clock_btn.add_theme_font_size_override("font_size", 14)
+	clock_btn.add_theme_color_override("font_color", UIKit.INK)
+	clock_btn.add_theme_constant_override("h_separation", 0)
+	clock_btn.add_theme_stylebox_override("normal", UIKit.sb(Color(0, 0, 0, 0), Color(0, 0, 0, 0), 0, 4, 0))
+	clock_btn.add_theme_stylebox_override("hover", UIKit.sb(Color(1, 1, 1, 0.06), Color(0, 0, 0, 0), 0, 4, 0))
+	tv.add_child(clock_btn)
 	th.add_child(tv)
 	var isc = ScrollContainer.new()
 	isc.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -1629,6 +1643,13 @@ func _refresh_dm() -> void:
 	var fc := UIKit.check("Fabricate: raw materials on hand (free)", bool(Session.state.get("fabricate_free", false)), func(on): Session.request({"type": "dm_fabricate_free", "on": on}))
 	fc.tooltip_text = "The Fabricate spell (PHB p.239) turns raw materials into finished items. Off: a caster pays half the item's price for the materials, like crafting. On: the party has the materials to hand (a forest, an ore seam), so it costs nothing."
 	pv.add_child(fc)
+	# The calendar: day and time, raids and season bosses (GameCalendar).
+	pv = UIKit.section(ptab, "Calendar", "dm.party.calendar", true)
+	var cal_l := UIKit.lbl(GameCalendar.short_label(Session.state), 13, UIKit.MUTED)
+	cal_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	pv.add_child(cal_l)
+	pv.add_child(UIKit.btn("📅 Calendar and challenges…", func(): _open_calendar(),
+		"Move time on, switch raids and season bosses on or off, let the time of day set the light, or bring a raid or boss now"))
 	# Party roster with levels and sheets.
 	pv = UIKit.section(ptab, "Party", "dm.party.roster", true)
 	for c in Session.state.combatants.values():
@@ -2208,6 +2229,10 @@ func _play_events() -> void:
 		match e.get("t", ""):
 			"log":
 				log_rt.append_text("\n" + str(e.text))
+			"cal_alert":
+				# A warning of a raid or a season boss, or its arrival (GameCalendar).
+				_show_banner(str(e.get("text", "")))
+				Sfx.play("danger" if str(e.get("kind", "")) == "warn" else "combat_start", 0.0)
 			"move":
 				var tk = tokens.get(e.cid)
 				if tk:
@@ -2652,6 +2677,7 @@ func _refresh_ui() -> void:
 	round_lbl.text = ("Round %d — %s's turn" % [st.round, cur.get("name", "")]) if st.in_combat else ("Exploration (no combat)" + ("  •  You are the DM" if _dm() else ""))
 	if Adventure.on(st):
 		round_lbl.text += _adventure_status(st)
+	_refresh_clock(st)
 	_refresh_game_over(st)
 	if saves_btn != null:
 		saves_btn.visible = _can_use_slots()
@@ -3209,6 +3235,9 @@ func _refresh_card() -> void:
 			var rb = UIKit.btn("🏕 Rest", func(): _adventure_rest_menu(cid),
 				"Rest the party here: a short rest (1 hour) or a long rest (8 hours). Not with enemies nearby%s." % ("; long rests only at an inn" if inn else ""))
 			pcol.add_child(rb)
+		# Marching order (Follow): walk after another creature of your side when it moves outside combat.
+		if _can_control(c) and c.has("pos") and not _follow_leaders(c).is_empty():
+			pcol.add_child(_follow_button(c))
 		# A storage chest within reach: store things in it or take them back.
 		if _can_control(c) and c.kind == "pc":
 			var near: Array = MapObjects.storage_near(Session.vengine, c)
@@ -5520,14 +5549,138 @@ func _adventure_status(st: Dictionary) -> String:
 		out += "  •  %s is outside the fight" % str(c.name)
 	return out
 
+# ================================================================ marching order (Follow)
+
+## Creatures `c` could follow: others of its side on the map that this player can see.
+func _follow_leaders(c: Dictionary) -> Array:
+	var eng: CombatEngine = Session.vengine
+	return eng.all_combatants().filter(func(o): return o.id != c.id and o.has("pos") and eng.alive(o) and not o.get("dead", false) \
+		and str(o.get("team", "")) == str(c.get("team", "")) and not _is_hidden(o.id) \
+		and not (o.has("rider") and not eng.rider_of(o).is_empty()))
+
+func _follow_button(c: Dictionary) -> Button:
+	var eng: CombatEngine = Session.vengine
+	var lead: Dictionary = Follow.leader_of(eng, c)
+	var behind: Array = Follow.followers_of(eng, c).map(func(o): return str(o.name))
+	var txt := "👣 Follow…"
+	if not lead.is_empty():
+		txt = "👣 After %s, %d ft" % [str(lead.name).split(" ")[0], Follow.gap_of(c)]
+	elif not behind.is_empty():
+		txt = "👣 Leading %d" % behind.size()
+	var tip := "Marching order: follow another party member. When it walks outside combat, %s walks after it along its trail and stops that far behind; whoever follows %s comes next. Set up a column (front, middle, rear) and walk only the leader." % [c.name, c.name]
+	if not behind.is_empty():
+		tip += "\nFollowing %s: %s." % [c.name, ", ".join(behind)]
+	if Session.state.in_combat:
+		tip += "\nNobody follows during a fight (except party members still outside an Adventure fight)."
+	var cid := str(c.id)
+	var b := UIKit.btn(txt, func(): _follow_menu(cid), tip)
+	if not lead.is_empty() or not behind.is_empty():
+		b.add_theme_color_override("font_color", Color("#9be7a0"))
+	return b
+
+func _follow_menu(cid: String) -> void:
+	var eng: CombatEngine = Session.vengine
+	var c: Dictionary = eng.C(cid)
+	if c.is_empty():
+		return
+	var lead: Dictionary = Follow.leader_of(eng, c)
+	if not lead.is_empty():
+		follow_gap = Follow.gap_of(c)
+	var leaders: Array = _follow_leaders(c)
+	var pm := PopupMenu.new()
+	pm.add_theme_font_size_override("font_size", 15)
+	pm.hide_on_checkable_item_selection = false
+	pm.add_separator("%s follows…" % c.name)
+	for i in leaders.size():
+		var o: Dictionary = leaders[i]
+		pm.add_radio_check_item(str(o.name), 100 + i)
+		var idx := pm.get_item_index(100 + i)
+		pm.set_item_checked(idx, not lead.is_empty() and str(lead.id) == str(o.id))
+		var why: String = Follow.problem(eng, c, o)
+		if why != "":
+			pm.set_item_disabled(idx, true)
+			pm.set_item_tooltip(idx, why)
+	if not lead.is_empty():
+		pm.add_item("Stop following", 1)
+	pm.add_separator("Distance behind")
+	for i in Follow.GAPS.size():
+		var g: int = Follow.GAPS[i]
+		pm.add_radio_check_item("%d ft%s" % [g, "  (right behind)" if g == 5 else ""], 200 + i)
+		pm.set_item_checked(pm.get_item_index(200 + i), g == follow_gap)
+	pm.add_separator("Marching order")
+	pm.add_item("Line everyone up behind %s" % c.name, 2)
+	pm.set_item_tooltip(pm.get_item_index(2), "%s leads; the others you control follow in a column, nearest first, %d ft apart. Change any link afterwards to reorder (front, middle, rear)." % [c.name, follow_gap])
+	pm.id_pressed.connect(func(id: int):
+		if id >= 200:
+			follow_gap = int(Follow.GAPS[id - 200])
+			for k in Follow.GAPS.size():
+				pm.set_item_checked(pm.get_item_index(200 + k), k == id - 200)
+			var cur: Dictionary = Follow.leader_of(Session.vengine, Session.vengine.C(cid))
+			if not cur.is_empty():
+				Session.request({"type": "follow", "cid": cid, "leader": str(cur.id), "gap": follow_gap})
+			return
+		if id >= 100:
+			Session.request({"type": "follow", "cid": cid, "leader": str(leaders[id - 100].id), "gap": follow_gap})
+		elif id == 1:
+			Session.request({"type": "follow", "cid": cid, "leader": ""})
+		elif id == 2:
+			Session.request({"type": "form_column", "cid": cid, "gap": follow_gap})
+		pm.hide())
+	pm.popup_hide.connect(pm.queue_free)
+	ui.add_child(pm)
+	pm.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i.ZERO))
+
 func _adventure_rest_menu(cid: String) -> void:
 	var pm := PopupMenu.new()
 	pm.add_item("🏕 Short rest (1 hour)", 0)
 	pm.add_item("🌙 Long rest (8 hours)", 1)
-	pm.id_pressed.connect(func(id: int): Session.request({"type": "adv_rest", "cid": cid, "long": id == 1}))
+	pm.add_separator()
+	pm.add_item("⏳ Wait an hour", 10)
+	pm.add_item("⏳ Wait until dawn", 11)
+	pm.add_item("⏳ Wait until dusk", 12)
+	pm.add_item("📅 Calendar…", 20)
+	pm.id_pressed.connect(_on_rest_menu.bind(cid))
 	pm.popup_hide.connect(pm.queue_free)
 	ui.add_child(pm)
 	pm.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i.ZERO))
+
+func _on_rest_menu(id: int, cid: String) -> void:
+	if id <= 1:
+		Session.request({"type": "adv_rest", "cid": cid, "long": id == 1})
+	elif id >= 10 and id <= 12:
+		Session.request({"type": "adv_wait", "cid": cid, "what": ["hour", "dawn", "dusk"][id - 10]})
+	elif id == 20:
+		_open_calendar()
+
+# ================================================================ the calendar (GameCalendar)
+
+## The clock in the top bar: day, time, season; a ⚠ while a raid or boss has been announced.
+func _refresh_clock(st: Dictionary) -> void:
+	if clock_btn == null:
+		return
+	var warned: Array = GameCalendar.warnings(st)
+	clock_btn.text = GameCalendar.short_label(st) + ("  ⚠" if not warned.is_empty() else "")
+	clock_btn.tooltip_text = GameCalendar.long_label(st) + "\n" + ("\n".join(warned.map(func(w): return "⚠ " + str(w[2]))) + "\n" if not warned.is_empty() else "") \
+		+ "Click for the calendar."
+	if not warned.is_empty():
+		clock_btn.add_theme_color_override("font_color", Color("#ff9c8f"))
+	else:
+		clock_btn.add_theme_color_override("font_color", UIKit.INK)
+	if is_instance_valid(cal_win) and cal_panel != null:
+		cal_panel.refresh()
+
+func _open_calendar() -> void:
+	if is_instance_valid(cal_win):
+		if cal_win.minimized:
+			cal_win.set_minimized(false)
+		else:
+			cal_win.close()
+		return
+	cal_win = DialogPanel.new("📅 Calendar", Vector2(720, 600))
+	cal_panel = CalendarPanel.new(_dm(), func(): return control_cid if control_cid != "" else selected_cid)
+	cal_panel.request_made.connect(func(r: Dictionary): Session.request(r))
+	cal_win.body.add_child(cal_panel)
+	ui.add_child(cal_win)
 
 ## Game over (the whole party fell on an Adventure map): a window for everyone; the host can load the last save
 ## or carry on as DM.
