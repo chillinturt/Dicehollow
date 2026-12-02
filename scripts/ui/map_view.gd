@@ -15,11 +15,12 @@ const THEMES := {
 	"village": {"floor_a": Color("#4a5a36"), "floor_b": Color("#465534"), "wall": Color("#1f2a17"), "wall_top": Color("#3f5a30"), "grid": Color(1, 1, 1, 0.05)},
 	"dwarfhold": {"floor_a": Color("#3e3a3c"), "floor_b": Color("#3a3638"), "wall": Color("#141214"), "wall_top": Color("#4a4448"), "grid": Color(1, 1, 1, 0.05)},
 	"glade": {"floor_a": Color("#35532d"), "floor_b": Color("#324e2a"), "wall": Color("#15261a"), "wall_top": Color("#2f5a2a"), "grid": Color(1, 1, 1, 0.05)},
+	"beach": {"floor_a": Color("#7a7650"), "floor_b": Color("#75714c"), "wall": Color("#3a3826"), "wall_top": Color("#8a8460"), "grid": Color(0, 0, 0, 0.08)},
 }
 ## Theme choices for the DM's map tab: [id, label].
 const THEME_CHOICES := [["stone", "Theme: Dungeon stone"], ["cave", "Theme: Cave"], ["forest", "Theme: Forest"], ["tavern", "Theme: Tavern"],
 	["snow", "Theme: Snow"], ["swamp", "Theme: Swamp"], ["ruins", "Theme: Ruins / graveyard"], ["badlands", "Theme: Badlands / mountain"],
-	["village", "Theme: Village"], ["dwarfhold", "Theme: Dwarven hold"], ["glade", "Theme: Elven glade"]]
+	["village", "Theme: Village"], ["dwarfhold", "Theme: Dwarven hold"], ["glade", "Theme: Elven glade"], ["beach", "Theme: Coast"]]
 
 var state: Dictionary = {}
 var reach_cells: Dictionary = {}
@@ -273,9 +274,12 @@ func _draw() -> void:
 							draw_circle(p, 4.0, b2.darkened(0.45))
 							draw_circle(p + Vector2(-1, -1), 2.5, b2.lightened(0.1))
 				EngineBase.WATER:
-					draw_rect(r, Color(0.14, 0.32, 0.48, 0.45 if bg_tex else 1.0))
-					draw_line(r.position + Vector2(8, 22), r.position + Vector2(28, 18), Color("#4a86b8"), 2)
-					draw_line(r.position + Vector2(30, 44), r.position + Vector2(54, 40), Color("#4a86b8"), 2)
+					# Deep water (the open sea, a lake's middle) is darker than the shallows.
+					var deep: bool = gc == MapGenerator.G_DEEP
+					draw_rect(r, Color(MapDecor.DEEP_WATER if deep else Color(0.14, 0.32, 0.48), 0.45 if bg_tex else 1.0))
+					var wave := Color("#2f6290") if deep else Color("#4a86b8")
+					draw_line(r.position + Vector2(8, 22), r.position + Vector2(28, 18), wave, 2)
+					draw_line(r.position + Vector2(30, 44), r.position + Vector2(54, 40), wave, 2)
 				EngineBase.PIT:
 					draw_rect(r, Color(0.02, 0.016, 0.03, 0.6 if bg_tex else 1.0))
 					draw_rect(r, Color("#2a2230"), false, 2)
@@ -339,6 +343,16 @@ func _draw() -> void:
 				draw_circle(dr.get_center(), CELL * 0.38, dcol)
 				draw_arc(dr.get_center(), CELL * 0.38, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.8), 2)
 				draw_string(ThemeDB.fallback_font, dr.position + Vector2(3, CELL - 5), "Duplicate", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
+	# Manifest Mind (Order of Scribes): the spellbook's spectral mind, a pale glowing shape in its space.
+	for cc in state.get("combatants", {}).values():
+		for e in cc.get("effects", []):
+			if str(e.get("tag", "")) != "manifest_mind" or not e.get("pos", null) is Vector2i or not _shown(e.pos):
+				continue
+			var mr := cell_rect(e.pos)
+			draw_circle(mr.get_center(), CELL * 0.34, Color(0.62, 0.85, 1.0, 0.22))
+			draw_arc(mr.get_center(), CELL * 0.34, 0, TAU, 32, Color(0.75, 0.92, 1.0, 0.85), 2)
+			draw_circle(mr.get_center(), CELL * 0.12, Color(0.9, 0.97, 1.0, 0.8))
+			draw_string(ThemeDB.fallback_font, mr.position + Vector2(3, CELL - 5), "Mind", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
 	# Rope Tricks: a rope hanging from the shimmer of the entrance overhead.
 	for rp in state.get("ropes", []):
 		if not _shown(rp.pos):

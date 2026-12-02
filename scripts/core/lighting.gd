@@ -64,7 +64,17 @@ static func sense_ft(c: Dictionary, sense: String) -> int:
 	return best
 
 static func _devils_sight(c: Dictionary) -> bool:
-	return "devils_sight" in c.get("invocations", [])
+	return devils_sight(c)
+
+## Sees normally in darkness, magical or not, out to 120 ft: the Devil's Sight invocation, or the Visage of the
+## Astral Self (Astral Self monk 6th) while it lasts.
+static func devils_sight(c: Dictionary) -> bool:
+	if "devils_sight" in c.get("invocations", []):
+		return true
+	for e in c.get("effects", []):
+		if e.get("tag", "") == "astral_visage":
+			return true
+	return false
 
 # ================================================================ sources
 

@@ -825,7 +825,7 @@ class MapPreview extends Control:
 				match v:
 					EngineBase.WALL: col = th.wall
 					EngineBase.DIFFICULT: col = col.darkened(0.25)
-					EngineBase.WATER: col = Color(0.16, 0.36, 0.55)
+					EngineBase.WATER: col = MapDecor.DEEP_WATER if gc == MapGenerator.G_DEEP else Color(0.16, 0.36, 0.55)
 					EngineBase.PIT: col = Color(0.02, 0.016, 0.03)
 				draw_rect(r, col)
 				if v == EngineBase.PIT:

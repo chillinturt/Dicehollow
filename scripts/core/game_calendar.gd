@@ -51,6 +51,9 @@ const RAIDS := [
 	{"id": "wolves", "name": "Wolf pack", "mids": ["wolf", "dire_wolf", "worg"], "lands": ["forest", "arctic", "mountain", "graveyard"],
 		"warn": "🐺 Howls rise in the distance, answered from another direction, then another. A pack has your scent.",
 		"arrive": "🐺 The pack bursts from cover, circling for the weakest!"},
+	{"id": "sahuagin", "name": "Sahuagin raiders", "mids": ["sahuagin", "giant_crab"], "lands": ["coast", "ocean", "lake"],
+		"warn": "🔱 A conch horn sounds from the water, long and low. Fins cut the surf, then vanish.",
+		"arrive": "🔱 Sahuagin surge up out of the water, spears raised!"},
 	{"id": "goblins", "name": "Goblin raiders", "mids": ["goblin", "hobgoblin", "bugbear", "worg"], "lands": ["forest", "cave", "mountain", "dungeon"],
 		"warn": "🥁 War drums beat somewhere out of sight, then fall silent. Goblins are on the move.",
 		"arrive": "🥁 Goblins pour in, shrieking for blood and loot!"},
@@ -60,7 +63,7 @@ const RAIDS := [
 	{"id": "gnolls", "name": "Gnoll hunting party", "mids": ["gnoll", "giant_hyena"], "lands": ["forest", "mountain"],
 		"warn": "High, cackling laughter carries on the wind. Gnolls are hunting, and they've found a trail.",
 		"arrive": "The gnolls lope in, cackling!"},
-	{"id": "bandits", "name": "Bandits", "mids": ["bandit", "thug", "scout", "bandit_captain", "berserker", "veteran"], "lands": ["forest", "mountain", "town"],
+	{"id": "bandits", "name": "Bandits", "mids": ["bandit", "thug", "scout", "bandit_captain", "berserker", "veteran"], "lands": ["forest", "mountain", "town", "coast"],
 		"warn": "You've been followed for a while now: figures keep pace with you, just out of bowshot.",
 		"arrive": "Bandits close in from every side: \"Your coin or your lives!\""},
 	{"id": "dead", "name": "The restless dead", "mids": ["skeleton", "zombie", "ghoul", "ghast", "ogre_zombie", "wight", "specter", "wraith"],
@@ -70,7 +73,7 @@ const RAIDS := [
 	{"id": "spiders", "name": "Spider swarm", "mids": ["giant_wolf_spider", "giant_spider", "phase_spider"], "lands": ["forest", "cave", "underdark"],
 		"warn": "🕷 Fresh webs glisten all around, and something skitters just out of sight.",
 		"arrive": "🕷 Spiders drop from above and scuttle out of the dark!"},
-	{"id": "lizards", "name": "Lizardfolk hunters", "mids": ["lizardfolk", "crocodile", "giant_frog", "giant_toad"], "lands": ["swamp"],
+	{"id": "lizards", "name": "Lizardfolk hunters", "mids": ["lizardfolk", "crocodile", "giant_frog", "giant_toad"], "lands": ["swamp", "lake"],
 		"warn": "The reeds rustle with no wind, and a low clicking passes from bank to bank.",
 		"arrive": "Lizardfolk rise from the water, spears ready!"},
 	{"id": "kobolds", "name": "Kobold ambush", "mids": ["kobold"], "lands": ["cave", "mountain", "dungeon"],
@@ -394,8 +397,7 @@ static func land(eng: EngineBase) -> String:
 		var st: Dictionary = s.stream
 		var p := party_center(eng)
 		var wp := Vector2(p.x + int(st.get("ox", 0)), p.y + int(st.get("oy", 0)))
-		var terrain := Adventure.chunk_terrain(st, Adventure._chunk_of(wp))
-		return str(Adventure.terrain_info(terrain).get("habitat", terrain))
+		return Adventure.chunk_habitat(st, Adventure._chunk_of(wp))
 	var theme := str(s.get("theme", ""))
 	for tid in MapGenerator.TERRAINS:
 		var t: Dictionary = MapGenerator.TERRAINS[tid]
@@ -450,7 +452,8 @@ static func build_raid(eng: EngineBase, ev: Dictionary, rng: RandomNumberGenerat
 		party = [{"level": 1}]
 	var theme := raid_theme(str(ev.get("theme", "")))
 	var where := str(ev.get("land", land(eng)))
-	var cfg := {"party": party, "difficulty": 2, "habitat": where, "allow_custom": false, "max_monsters": 8, "composition": "auto"}
+	# Raiders come for the party wherever it is: nothing that can't leave the water.
+	var cfg := {"party": party, "difficulty": 2, "habitat": where, "allow_custom": false, "max_monsters": 8, "composition": "auto", "no_aquatic": true}
 	if not theme.is_empty():
 		var ex: Array = []
 		for m in Data.monsters_sorted():

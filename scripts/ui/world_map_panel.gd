@@ -187,7 +187,7 @@ static func code_color(code: int, theme_id: String) -> Color:
 		EngineBase.DIFFICULT:
 			return floor_col.darkened(0.18)
 		EngineBase.WATER:
-			return WATER_COL
+			return WATER_COL.darkened(0.3) if g == MapGenerator.G_DEEP else WATER_COL
 		EngineBase.PIT:
 			return PIT_COL
 	return floor_col

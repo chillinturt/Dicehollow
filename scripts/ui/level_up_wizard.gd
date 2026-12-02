@@ -86,7 +86,7 @@ func _compute_steps() -> void:
 				before = int(o2.limit)
 		if int(o.limit) > before or int(o.chosen) != int(o.limit):
 			need_opts = true
-	if not Progression.feature_choices(g.features + g.subclass_features).is_empty():
+	if not Progression.feature_choices(g.features + g.subclass_features, after).is_empty():
 		need_opts = true
 	if need_opts:
 		steps.append("options")
@@ -523,7 +523,7 @@ func _step_asi() -> void:
 func _step_options() -> void:
 	var after := _preview(false)
 	var g := Progression.gains(base, pick["class"], str(pick.subclass))
-	for fc in Progression.feature_choices(g.features + g.subclass_features):
+	for fc in Progression.feature_choices(g.features + g.subclass_features, after):
 		var key: String = fc.key
 		if not pick.choices.has(key):
 			pick.choices[key] = base.get("choices", {}).get(key, fc.default)

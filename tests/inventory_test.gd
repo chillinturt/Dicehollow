@@ -1233,7 +1233,7 @@ func _labels(n: Node, out: Array) -> Array:
 
 func _polish() -> void:
 	print("== polish")
-	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.17.1", "the version is 0.17.1 (clients must match the host)")
+	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.18.0", "the version is 0.18.0 (clients must match the host)")
 	var ch := premade("Grukka")
 	Inventory.add(ch, "cloak_of_protection", 1)
 	Inventory.add(ch, "gem_50", 2)

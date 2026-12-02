@@ -188,6 +188,24 @@ How long it stays comes from the spell: with `duration_rounds` and no concentrat
 (rests count); with `concentration` it ends with the concentration; otherwise it stays until it drops to 0 hit
 points (it vanishes) or its summoner dismisses it with an action.
 
+`"special": "raise_undead"` (Animate Dead, Create Undead) raises the bodies of slain Small or Medium humanoids
+within the spell's range as undead that serve the caster for 24 hours (they act right after the caster; when the
+time is up they turn hostile). With no body in reach, the casting renews the hold over undead raised before.
+It reads a `raise` block:
+
+```jsonc
+"combat": {
+  "target": "self",
+  "special": "raise_undead",
+  "raise": {
+    "tiers": [[3, {"skeleton": 1, "zombie": 1}]],   // [slot level, {monster id: how many}]; the highest tier the slot reaches
+    "per_slot": 2,                   // optional: more of each per slot level above the spell's own
+    "reassert": 4,                   // how many undead a casting keeps control of instead
+    "reassert_per_slot": 2           // optional: more per slot level above the spell's own
+  }
+}
+```
+
 Marker-only `special` values (no handler; the generic path or a hook does the work): `aid` (max HP rise),
 `counterspell`, `hellish_rebuke` (reactions cast automatically), `divine_favor`, `false_life`.
 Reaction spells cast automatically by the engine when they matter: Shield, Counterspell, Hellish Rebuke,

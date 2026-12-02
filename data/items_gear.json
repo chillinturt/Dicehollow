@@ -1,4 +1,5 @@
 [
+  {"id":"experimental_elixir","name":"Experimental Elixir","kind":"gear","cat":"elixir","price":0,"lb":0.5,"potion":{},"desc":"An alchemist artificer's experimental elixir (Healing, Swiftness, Resilience, Boldness, Flight or Transformation). Drinking it, or giving it to a creature within 5 ft, takes an action. It loses its magic at its maker's next long rest."},
   {"id":"backpack","name":"Backpack","kind":"gear","cat":"adventuring","price":200,"lb":5,"desc":"Holds 1 cubic foot / 30 pounds of gear."},
   {"id":"ball_bearings","name":"Ball Bearings (bag of 1,000)","kind":"gear","cat":"adventuring","price":100,"lb":2,"use":{"type":"zone","zone":"ball_bearings"},"desc":"As an action, spill them over a 10-foot square next to you. A creature that comes into the area makes a DC 10 Dexterity save or falls prone."},
   {"id":"basket","name":"Basket","kind":"gear","cat":"adventuring","price":40,"lb":2},

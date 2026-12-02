@@ -668,13 +668,26 @@ static func has_wizardly_quill(sh: Dictionary) -> bool:
 			return true
 	return false
 
-## What scribing a scroll of a level `lv` spell costs, in cp, and how long it takes, in half days.
-static func scribe_cost(lv: int, scrivener: bool) -> int:
-	var cp := int(SCRIBE_GP[clampi(lv, 0, 9)]) * 100
-	return cp / 2 if scrivener else cp
+## Magic Item Adept (artificer 10th, TCoE p.13): crafting a common or uncommon magic item takes a quarter of the
+## time and half the gold. Spell scrolls of cantrips and 1st-3rd level are common or uncommon (DMG p.200).
+static func is_item_adept(sh: Dictionary) -> bool:
+	if int(sh.get("class_levels", {}).get("artificer", 0)) >= 10:
+		return true
+	for c in sh.get("classes", []):
+		if str(c.get("id", "")) == "artificer" and int(c.get("level", 0)) >= 10:
+			return true
+	return false
 
-static func scribe_halves(lv: int, scrivener: bool) -> int:
+## What scribing a scroll of a level `lv` spell costs, in cp, and how long it takes, in half days. `adept`: Magic
+## Item Adept (only for a common or uncommon scroll, levels 0-3; it beats the Master Scrivener's halving).
+static func scribe_cost(lv: int, scrivener: bool, adept := false) -> int:
+	var cp := int(SCRIBE_GP[clampi(lv, 0, 9)]) * 100
+	return cp / 2 if scrivener or (adept and lv <= 3) else cp
+
+static func scribe_halves(lv: int, scrivener: bool, adept := false) -> int:
 	var h := int(SCRIBE_DAYS[clampi(lv, 0, 9)]) * 2
+	if adept and lv <= 3:
+		return maxi(1, h / 4)
 	return maxi(1, h / 2) if scrivener else h
 
 ## Spells `c` could scribe: those it has prepared or knows, from its classes (not items), sorted by level, name.
@@ -707,7 +720,7 @@ static func scribe_problem(sh: Dictionary, c: Dictionary, sid: String, knows: bo
 		return "You must have %s prepared (or know it) to scribe it." % str(sp.name)
 	if projects(sh).size() >= MAX_PROJECTS:
 		return "Finish or abandon a project first (at most %d at a time)." % MAX_PROJECTS
-	var cost := scribe_cost(lv, is_master_scrivener(sh))
+	var cost := scribe_cost(lv, is_master_scrivener(sh), is_item_adept(sh))
 	if Inventory.wealth_cp(c.get("coins", {})) < cost:
 		return "The inks and parchment cost %s." % Inventory.fmt_cp(cost)
 	return ""
@@ -716,13 +729,14 @@ static func scribe_problem(sh: Dictionary, c: Dictionary, sid: String, knows: bo
 static func start_scroll(sh: Dictionary, c: Dictionary, sid: String) -> Dictionary:
 	var lv := int(Data.spell(sid).get("level", 0))
 	var scriv := is_master_scrivener(sh)
-	var cost := scribe_cost(lv, scriv)
+	var adept := is_item_adept(sh)
+	var cost := scribe_cost(lv, scriv, adept)
 	if not Inventory.pay(c, cost):
 		return {}
 	var n := int(sh.get("craft_seq", 0)) + 1
 	sh.craft_seq = n
 	var p := {"pid": "cr%d" % n, "kind": "scroll", "id": "spell_scroll_%d" % lv, "spell": sid, "qty": 1, "tool": "",
-		"need": scribe_halves(lv, scriv), "done": 0, "paid": cost}
+		"need": scribe_halves(lv, scriv, adept), "done": 0, "paid": cost}
 	if not sh.get("crafting", null) is Array:
 		sh.crafting = []
 	sh.crafting.append(p)

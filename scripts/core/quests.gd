@@ -756,6 +756,9 @@ static func _wild_spot(st: Dictionary, town: Vector2i, rng: RandomNumberGenerato
 		var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
 		if Adventure.town_of(st, ck) != Adventure.NO_TOWN or Adventure._over_first(st, ck):
 			continue
+		# A lair is on dry land, not out at sea or in a lake.
+		if Adventure.chunk_terrain(st, ck) == "ocean" or Adventure.wet_at(st, wp):
+			continue
 		return wp
 	return best
 
@@ -799,6 +802,8 @@ static func _monsters(st: Dictionary, wp: Vector2i, rng: RandomNumberGenerator, 
 		_:
 			cfg.difficulty = 1
 	cfg.max_monsters = mini(int(cfg.get("max_monsters", 6)), 6)
+	# A quest's quarry waits on land: no sea creatures.
+	cfg.no_aquatic = true
 	var enc := EncounterBuilder.build(cfg, rng)
 	var mids: Array = []
 	for p in enc.get("picks", []):
@@ -818,7 +823,8 @@ static func _group_text(mids: Array) -> String:
 
 static func _terrain_word(st: Dictionary, wp: Vector2i) -> String:
 	var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
-	return str({"forest": "woods", "mountain": "hills", "swamp": "marsh", "arctic": "snowfields", "graveyard": "old graveyard", "cave": "caves", "underdark": "Underdark caves"}.get(Adventure.chunk_terrain(st, ck), "wilds"))
+	return str({"forest": "woods", "mountain": "hills", "swamp": "marsh", "arctic": "snowfields", "graveyard": "old graveyard", "cave": "caves", "underdark": "Underdark caves",
+		"coast": "coast", "islands": "islands", "ocean": "shore"}.get(Adventure.chunk_terrain(st, ck), "wilds"))
 
 ## Gold for a quest of `kind` at danger `lvl` (a little more than an encounter's individual treasure, less
 ## than a hoard), rounded to 5 gp.

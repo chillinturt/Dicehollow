@@ -574,8 +574,56 @@ static func proficiency_problem(ch: Dictionary) -> String:
 	return ""
 
 ## Keyed choices a newly gained feature asks for (draconic ancestry, armor model...).
-static func feature_choices(features: Array) -> Array:
+static func feature_choices(features: Array, ch: Dictionary = {}) -> Array:
 	var out: Array = []
+	# Spell Mastery (wizard 18th) and Signature Spells (20th): picked from the spellbook (`ch` is the sheet).
+	if "spell_mastery" in features or "signature_spells" in features:
+		var book: Array = Rules.wizard_spellbook(ch) if not ch.is_empty() else []
+		for row in ch.get("classes", []):
+			for gift in Rules.wizard_gift_spells(row):
+				if not gift in book:
+					book.append(gift)
+		var by_level = func(lv: int) -> Array:
+			var items: Array = book.filter(func(x): return int(Data.spell(str(x)).get("level", 0)) == lv).map(func(x): return [str(x), str(Data.spell(str(x)).get("name", x))])
+			items.sort_custom(func(a, b): return a[1] < b[1])
+			return items
+		if "spell_mastery" in features:
+			for lv in [1, 2]:
+				var items: Array = by_level.call(lv)
+				if not items.is_empty():
+					var cur: Array = Rules.mastery_spells(ch, book).filter(func(x): return int(Data.spell(str(x)).get("level", 0)) == lv)
+					out.append({"key": "mastery_%d" % lv, "title": "Spell Mastery: %s-level spell (free at its lowest level while prepared)" % ("1st" if lv == 1 else "2nd"),
+						"items": items, "default": str(cur[0]) if not cur.is_empty() else str(items[0][0])})
+		if "signature_spells" in features:
+			var items3: Array = by_level.call(3)
+			var sig: Array = Rules.signature_spells(ch, book)
+			for i in 2:
+				if items3.size() > i:
+					out.append({"key": "signature_%d" % (i + 1), "title": "Signature Spell %d (3rd level: always prepared, free once per short rest)" % (i + 1),
+						"items": items3, "default": str(sig[i]) if sig.size() > i else str(items3[i][0])})
+	# Magical Secrets (bard 10th, 14th, 18th) and Additional Magical Secrets (Lore 6th): spells from other classes'
+	# lists, a cantrip or of a level the bard can cast. Nothing is picked until the player picks.
+	if "magical_secrets" in features or "additional_magical_secrets" in features:
+		var bl: int = Rules.class_level(ch, "bard") if not ch.is_empty() else (10 if "magical_secrets" in features else 6)
+		var max_lv: int = Rules.bard_max_spell(bl)
+		var items: Array = []
+		for sp in Data.spells.values():
+			var slv := int(sp.get("level", 0))
+			if slv <= max_lv and not "bard" in sp.get("classes", []):
+				items.append([str(sp.id), "%s (%s)" % [str(sp.name), "cantrip" if slv == 0 else "level %d" % slv]])
+		items.sort_custom(func(a, b): return a[1] < b[1])
+		items.push_front(["", "(not chosen yet)"])
+		if "magical_secrets" in features:
+			for i in Rules.secret_count(bl):
+				out.append({"key": "bard_secret_%d" % (i + 1), "title": "Magical Secrets: spell %d (any class; takes a place among spells known)" % (i + 1), "items": items, "default": ""})
+		if "additional_magical_secrets" in features:
+			for i in 2:
+				out.append({"key": "lore_secret_%d" % (i + 1), "title": "Additional Magical Secrets: spell %d (any class; extra to spells known)" % (i + 1), "items": items, "default": ""})
+	if "bonus_proficiencies" in features:
+		var lsk: Array = Data.SKILLS.keys().map(func(k): return [k, Data.pretty(k)])
+		lsk.sort_custom(func(a, b): return a[1] < b[1])
+		for i in 3:
+			out.append({"key": "lore_bonus_%d" % (i + 1), "title": "Bonus Proficiencies (College of Lore): skill %d" % (i + 1), "items": lsk, "default": Rules.LORE_BONUS_DEFAULT[i]})
 	if "dragon_ancestor" in features or "draconic_resilience" in features:
 		out.append({"key": "dragon_ancestor", "title": "Draconic ancestry", "items": [["acid", "Acid (black/copper)"], ["cold", "Cold (silver/white)"], ["fire", "Fire (brass/gold/red)"], ["lightning", "Lightning (blue/bronze)"], ["poison", "Poison (green)"]], "default": "fire"})
 	# Divine Magic (Divine Soul 1st): the affinity sets the free spell.
@@ -597,6 +645,33 @@ static func feature_choices(features: Array) -> Array:
 	if "dedicated_weapon" in features:
 		var dw: Array = [["", "None"]] + Rules.dedicatable_weapons().map(func(k): return [k, str(Data.item(k).get("name", Data.pretty(k)))])
 		out.append({"key": "dedicated_weapon", "title": "Dedicated Weapon: a weapon you are proficient with becomes a monk weapon", "items": dw, "default": ""})
+	# Path of the Kensei (XGtE): one melee and one ranged kensei weapon at 3rd level, one more at 6th, 11th and 17th.
+	if "path_of_the_kensei" in features:
+		var kname = func(k): return [k, str(Data.item(k).get("name", Data.pretty(k)))]
+		out.append({"key": "kensei_melee", "title": "Kensei weapon: melee (a monk weapon you are proficient with)", "items": Rules.kensei_choices(0).map(kname), "default": "longsword"})
+		out.append({"key": "kensei_ranged", "title": "Kensei weapon: ranged", "items": Rules.kensei_choices(1).map(kname), "default": "longbow"})
+		var kany: Array = [["", "None"]] + Rules.kensei_choices().map(kname)
+		for row in [["one_with_the_blade", "kensei_3", "6th"], ["sharpen_the_blade", "kensei_4", "11th"], ["unerring_accuracy", "kensei_5", "17th"]]:
+			if row[0] in features:
+				out.append({"key": row[1], "title": "Kensei weapon: one more (%s level)" % row[2], "items": kany, "default": ""})
+	# Faithful Summons (Circle of the Shepherd 14th): the four beasts that come when the druid falls.
+	if "faithful_summons" in features:
+		var fb: Array = Rules.faithful_beasts().map(func(k): return [k, "%s (CR %s)" % [str(Data.monster(k).get("name", k)), Data.cr_text(Data.monster(k).get("cr", 0))]])
+		if not fb.is_empty():
+			out.append({"key": "faithful_beast", "title": "Faithful Summons: the beasts that protect you (CR 2 or lower)", "items": fb, "default": str(fb[0][0])})
+	# Mystic Arcanum (warlock 11th, 13th, 15th, 17th): one warlock spell of each level from 6th to 9th.
+	if "mystic_arcanum" in features:
+		var wl: int = Rules.class_level(ch, "warlock") if not ch.is_empty() else 11
+		var cur: Array = Rules.mystic_arcana(ch) if not ch.is_empty() else []
+		for lv in [6, 7, 8, 9]:
+			if wl < 11 + 2 * (lv - 6):
+				break
+			var ids: Array = Rules.arcanum_choices(lv)
+			if ids.is_empty():
+				continue
+			var pick: String = str(cur[lv - 6]) if cur.size() > lv - 6 else str(Rules.ARCANUM_DEFAULT[lv]) if str(Rules.ARCANUM_DEFAULT[lv]) in ids else str(ids[0])
+			out.append({"key": "arcanum_%d" % lv, "title": "Mystic Arcanum: %dth-level spell (once per long rest, no slot)" % lv,
+				"items": ids.map(func(x): return [str(x), str(Data.spell(x).name)]), "default": pick})
 	if "natural_recovery" in features:
 		var lands: Array = Rules.LAND_SPELLS.keys().map(func(k): return [k, str(k).capitalize()])
 		out.append({"key": "land_type", "title": "Circle of the Land: your land (circle spells from 3rd level)", "items": lands, "default": "forest"})
@@ -616,7 +691,23 @@ static func feature_choices(features: Array) -> Array:
 		out.append({"key": "order_skill", "title": "Order Domain skill", "items": [["intimidation", "Intimidation"], ["persuasion", "Persuasion"]], "default": "persuasion"})
 	if "blessing_of_the_forge" in features:
 		out.append({"key": "forge_blessing", "title": "Blessing of the Forge", "items": [["armor", "Armor (+1 AC, nonmagical armor)"], ["weapon", "Weapon (+1 attack and damage, first nonmagical weapon)"]], "default": "armor"})
+	if "otherworldly_glamour" in features:
+		out.append({"key": "glamour_skill", "title": "Otherworldly Glamour skill", "items": [["deception", "Deception"], ["performance", "Performance"], ["persuasion", "Persuasion"]], "default": "persuasion"})
+	# Whispers of the Dead (Phantom 3rd): change it after any rest, as the ghosts whisper something new.
+	if "whispers_of_the_dead" in features:
+		var wsk: Array = Data.SKILLS.keys().map(func(k): return [k, Data.pretty(k)])
+		out.append({"key": "whispers_skill", "title": "Whispers of the Dead: borrowed skill (change it after a rest)", "items": wsk, "default": "perception"})
 	# Subclass choices read by Rules / CombatEngine (c.choices).
+	# Rune Carver (Rune Knight 3rd): two runes, a third at 7th (Runic Shield), a fourth at 10th (Great Stature), a fifth
+	# at 15th (Master of Runes). Hill and Storm need 7th level (Rules.runes_known).
+	if "rune_carver" in features:
+		var low: Array = [["fire", "Fire Rune (hit: +2d6 fire, STR save or restrained)"], ["cloud", "Cloud Rune (reaction: an attack that hits turns to another creature)"], ["frost", "Frost Rune (bonus: +2 to STR and CON checks and saves for 10 minutes)"], ["stone", "Stone Rune (reaction: WIS save or charmed and incapacitated)"]]
+		var high: Array = low + [["hill", "Hill Rune (poison resistance; bonus: resist B/P/S for 1 minute)"], ["storm", "Storm Rune (bonus: 1 minute of reactions giving advantage or disadvantage)"]]
+		var keys: Array = [["rune_1", "first", "fire", low, ""], ["rune_2", "second", "stone", low, ""], ["rune_3", "third (7th level)", "frost", high, "runic_shield"],
+			["rune_4", "fourth (10th level)", "cloud", high, "great_stature"], ["rune_5", "fifth (15th level)", "hill", high, "master_of_runes"]]
+		for k in keys:
+			if k[4] == "" or k[4] in features:
+				out.append({"key": k[0], "title": "Rune Carver: %s rune" % k[1], "items": k[3], "default": k[2]})
 	if "storm_aura" in features:
 		out.append({"key": "storm_aura", "title": "Storm Herald environment", "items": [["desert", "Desert (fire damage around you; fire resistance at 6th)"], ["sea", "Sea (lightning bolt at one creature; lightning resistance)"], ["tundra", "Tundra (temporary HP for allies; cold resistance)"]], "default": "desert"})
 	if "genies_wrath" in features:

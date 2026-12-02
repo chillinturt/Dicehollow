@@ -24,7 +24,16 @@ const COINS := ["pp", "gp", "ep", "sp", "cp"]
 const COIN_CP := {"cp": 1, "sp": 10, "ep": 50, "gp": 100, "pp": 1000}
 const COIN_NAMES := {"pp": "platinum", "gp": "gold", "ep": "electrum", "sp": "silver", "cp": "copper"}
 const COINS_PER_LB := 50
-const ATTUNE_MAX := 3
+const ATTUNE_MAX := 3   # artificers attune to more: attune_max (Magic Item Adept 4, Savant 5, Master 6)
+## Experimental Elixir (Alchemist 3rd, TCoE p.15): the d6 table, in order.
+const ELIXIRS := ["healing", "swiftness", "resilience", "boldness", "flight", "transformation"]
+const ELIXIR_TEXT := {"healing": "regain 2d4 + INT hit points", "swiftness": "+10 ft walking speed for 1 hour",
+	"resilience": "+1 AC for 10 minutes", "boldness": "+1d4 to attack rolls and saves for 1 minute",
+	"flight": "fly 10 ft for 10 minutes", "transformation": "Alter Self for 10 minutes (the look is up to the drinker)"}
+## Magical Tinkering (artificer 1st): the properties a Tiny object can be given.
+const TINKER := {"light": "sheds dim light 5 ft", "message": "plays a recorded message when tapped", "sound": "makes a sound when touched", "image": "shows a still image"}
+## Armor Modifications (Armorer 9th): infusions the arcane armor's special weapon (gauntlets or launcher) can carry.
+const PART_INFUSIONS := ["enhanced_weapon", "radiant_weapon", "repeating_shot"]
 ## DMG p.141: one cloak, pair of boots, gloves or bracers, headwear, amulet, belt and pair of eyewear; two rings.
 const SLOT_MAX := {"ring": 2, "cloak": 1, "hands": 1, "head": 1, "neck": 1, "belt": 1, "boots": 1, "eyes": 1}
 const SLOT_NAMES := {"ring": "rings", "cloak": "a cloak", "hands": "gloves or bracers", "head": "headwear", "neck": "an amulet",
@@ -165,6 +174,15 @@ static func display_name(entry: Dictionary) -> String:
 		nm += " (%s)" % str(entry.dtype)
 	if entry.get("book", null) is Array:
 		nm = ("%s's spellbook" % str(entry.owner) if str(entry.get("owner", "")) != "" else "Spellbook") + " (%d spell%s)" % [entry.book.size(), "" if entry.book.size() == 1 else "s"]
+	# Minor Conjuration (Conjuration wizard): visibly magical, gone within the hour.
+	if str(entry.get("elixir", "")) != "":
+		return "Experimental Elixir (%s)" % str(entry.elixir).capitalize()
+	if str(entry.get("conj", "")) != "":
+		nm += " (conjured)"
+	if str(entry.get("tinker", "")) != "":
+		nm += " (tinkered: %s)" % str(entry.tinker)
+	if entry.get("ssi", null) is Dictionary:
+		nm += " (stores %s, %d)" % [str(Data.spell(str(entry.ssi.get("spell", ""))).get("name", "a spell")), int(entry.ssi.get("uses", 0))]
 	return nm
 
 ## Ammunition is sold in bundles (20 arrows for 1 gp) but carried and shot one piece at a time: the item's
@@ -213,7 +231,7 @@ static func stackable(entry: Dictionary) -> bool:
 	return true
 
 static func _same_stack(a: Dictionary, b: Dictionary) -> bool:
-	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest"]:
+	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts"]:
 		if str(a.get(k, "")) != str(b.get(k, "")):
 			return false
 	return bool(a.get("eq", false)) == bool(b.get("eq", false)) and bool(a.get("alt", false)) == bool(b.get("alt", false)) \
@@ -253,7 +271,8 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 		return {}
 	var e := {"id": id, "qty": qty}
 	for k in extra:
-		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
+		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest", "conj", "until", "creation",
+				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
@@ -286,7 +305,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest"]:
+	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool"]:
 		if src.has(k):
 			extra[k] = src[k]
 	return add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
@@ -498,6 +517,9 @@ static func encumbrance_of(s: Dictionary, c: Dictionary) -> Dictionary:
 	# Peerless Athlete (Oath of Glory): carrying capacity and the weight it can push, drag or lift are doubled.
 	if c.get("effects", []).any(func(e): return str(e.get("tag", "")) == "peerless_athlete"):
 		mult *= 2.0
+	# Aspect of the Beast (Totem Warrior 6th, bear): carrying capacity doubles.
+	if c.get("features", {}).has("aspect_of_the_beast") and c.get("features", {}).has("totem_spirit_bear"):
+		mult *= 2.0
 	var enc := encumbrance(float(c.load_lb), st, mult, str(s.get("encumbrance", "")) == "variant")
 	# Boots of Striding and Springing: speed isn't reduced by encumbrance.
 	if c.get("tags", {}).has("striding"):
@@ -636,6 +658,12 @@ static func magic_mods(ch: Dictionary) -> Dictionary:
 static func attuned_count(h: Dictionary) -> int:
 	return list(h).filter(func(e): return e.get("att", false)).size()
 
+## How many magic items `h` (a sheet or a combatant) can be attuned to: 3, or for an artificer 4 at 10th level
+## (Magic Item Adept), 5 at 14th (Magic Item Savant) and 6 at 18th (Magic Item Master).
+static func attune_max(h: Dictionary) -> int:
+	var lv := _artificer_level(h, h)
+	return 6 if lv >= 18 else (5 if lv >= 14 else (4 if lv >= 10 else ATTUNE_MAX))
+
 ## Remove Curse: `h`'s attunement to every cursed item it carries ends at once (an item is cursed when its
 ## data, or the entry itself, says "cursed": true), so it can be taken off or given away. Returns their names.
 static func break_curses(h: Dictionary) -> Array:
@@ -695,9 +723,12 @@ static func attune_problem(h: Dictionary, entry: Dictionary, info: Dictionary) -
 	for o in queued(h):
 		if o != entry:
 			pending += 1 if str(o.pend) == "on" else -1
-	if attuned_count(h) + pending >= ATTUNE_MAX:
-		return "You can be attuned to no more than three magic items. End an attunement first."
+	if attuned_count(h) + pending >= attune_max(h):
+		return "You can be attuned to no more than %s magic items. End an attunement first." % ["three", "four", "five", "six"][clampi(attune_max(h) - 3, 0, 3)]
 	var req = def(entry).get("attune", true)
+	# Use Magic Device (Thief 13th): no class, race or level requirement stops the thief.
+	if req is String and info.get("umd", false):
+		return ""
 	if req is String:
 		if req == "spellcaster" and not info.get("casting", false):
 			return "Only a spellcaster can attune to it."
@@ -716,8 +747,9 @@ static func has_item(c: Dictionary, id: String) -> bool:
 
 ## The information attune_problem needs, for a combatant in play.
 static func combatant_info(c: Dictionary) -> Dictionary:
+	# Magic Item Savant (artificer 14th) ignores every class, race, spell and level requirement, like Use Magic Device.
 	return {"casting": not c.get("casting", []).is_empty() and c.get("casting", []).any(func(e): return str(e.get("class", "")) != "race"),
-		"class_levels": c.get("class_levels", {})}
+		"class_levels": c.get("class_levels", {}), "umd": c.get("features", {}).has("use_magic_device") or c.get("features", {}).has("magic_item_savant")}
 
 ## Called by the engine after a short or long rest: each PC's next queued attunement change happens.
 static func rest_attunements(eng: CombatEngine) -> void:
@@ -739,7 +771,13 @@ static func sheet_info(ch: Dictionary) -> Dictionary:
 		cl[str(c.id)] = int(c.level)
 		if Rules.caster_type(c) != "":
 			casting = true
-	return {"casting": casting, "class_levels": cl}
+	var umd := false
+	for c in ch.get("classes", []):
+		if str(c.id) == "rogue" and str(c.get("subclass", "")) == "thief" and int(c.level) >= 13:
+			umd = true
+		if str(c.id) == "artificer" and int(c.level) >= 14:
+			umd = true   # Magic Item Savant
+	return {"casting": casting, "class_levels": cl, "umd": umd}
 
 ## Why `entry` can't be equipped right now ("" if it can). Equipping armor or a shield swaps out the old one.
 static func equip_problem(h: Dictionary, entry: Dictionary, in_combat: bool) -> String:
@@ -908,6 +946,10 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 			return ""
 		"store":
 			return store_spell(h, str(op.get("uid", "")), str(op.get("spell", "")), int(op.get("level", 0)), in_combat)
+		"ssi":
+			return store_ssi(h, str(op.get("uid", "")), str(op.get("spell", "")), in_combat)
+		"tinker":
+			return tinker(h, ctx.get("sheet", h), str(op.get("uid", "")), str(op.get("prop", "")))
 		"infuse":
 			return infuse(h, ctx.get("sheet", h), op, in_combat)
 		"copy":
@@ -1015,6 +1057,10 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 				return "Nobody but its scribe can read a scrivener's scroll, and it fades at the next long rest: no shop will buy it."
 			if str(e.get("quest", "")) != "":
 				return "%s isn't yours to sell: it belongs to a quest." % display_name(e)
+			if str(e.get("elixir", "")) != "":
+				return "An experimental elixir loses its magic at its maker's next long rest: no shop will buy it."
+			if str(e.get("conj", "")) != "":
+				return "%s glows with conjuring magic and will be gone within the hour: no shop will buy it." % display_name(e)
 			var qty := clampi(int(op.get("qty", 1)), 1, int(e.get("qty", 1)))
 			var got := sell_total(e, shop, qty)
 			take(h, str(e.uid), qty)
@@ -1129,7 +1175,7 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 			"magic":
 				ok = k == "magic" and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0
 			"everything":
-				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest"]) or id == "potion_healing"
+				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest", "elixir"]) or id == "potion_healing"
 		if ok:
 			out.append(id)
 	out.sort_custom(func(a, b): return [_cat_rank(Data.item(a)), str(Data.item(a).name)] < [_cat_rank(Data.item(b)), str(Data.item(b).name)])
@@ -1561,6 +1607,39 @@ static func infusion_limit(level: int) -> int:
 static func infused(h: Dictionary) -> Array:
 	return list(h).filter(func(e): return str(e.get("infused", "")) != "")
 
+## Armor Modifications (Armorer 9th): the infusion on part `part` ("weapon") of the armor `h` wears ("" if none).
+static func armor_part(h: Dictionary, part: String) -> String:
+	for e in list(h):
+		if e.get("eq", false) and not armor_def(e).is_empty() and e.get("parts", null) is Dictionary:
+			return str(e.parts.get(part, ""))
+	return ""
+
+## Infusions sitting on parts of worn or carried arcane armor (Armor Modifications).
+static func part_infusions(h: Dictionary) -> Array:
+	var out: Array = []
+	for e in list(h):
+		if e.get("parts", null) is Dictionary:
+			for k in e.parts:
+				if str(e.parts[k]) != "":
+					out.append(str(e.parts[k]))
+	return out
+
+## Armor Modifications: an Armorer of 9th level or higher (a combatant's features, or a sheet's classes).
+static func armorer_mods(h: Dictionary, sheet: Dictionary) -> bool:
+	if h.get("features", null) is Dictionary:
+		return h.features.has("armor_modifications")
+	for c in sheet.get("classes", []):
+		if str(c.get("id", "")) == "artificer" and str(c.get("subclass", "")) == "armorer" and int(c.get("level", 0)) >= 9:
+			return true
+	return false
+
+## Infusions in use (items plus armor parts), and how many the artificer may keep (two more for armor parts).
+static func infusions_in_use(h: Dictionary) -> int:
+	return infused(h).size() + part_infusions(h).size()
+
+static func infusion_cap(h: Dictionary, sheet: Dictionary) -> int:
+	return infusion_limit(_artificer_level(h, sheet)) + (2 if armorer_mods(h, sheet) else 0)
+
 ## Which entries infusion `inf` can go on: Enhanced Weapon on a mundane weapon, Repeating Shot on one that
 ## shoots ammunition, Enhanced Defense on mundane armor or a shield, Enhanced Arcane Focus on a rod, staff or wand.
 static func infusion_fits(inf: String, e: Dictionary) -> bool:
@@ -1592,6 +1671,14 @@ static func infuse(h: Dictionary, sheet: Dictionary, op: Dictionary, in_combat: 
 		return "Only an artificer of 2nd level or higher can infuse items."
 	if in_combat:
 		return "Infusing an item is done between fights."
+	if inf == "" and str(op.get("part", "")) != "":
+		var pe := find(h, str(op.get("uid", "")))
+		if pe.is_empty() or not pe.get("parts", null) is Dictionary or str(pe.parts.get(str(op.part), "")) == "":
+			return "That part of the armor isn't infused."
+		pe.parts.erase(str(op.part))
+		if pe.parts.is_empty():
+			pe.erase("parts")
+		return ""
 	if inf == "":
 		var e := find(h, str(op.get("uid", "")))
 		if e.is_empty() or str(e.get("infused", "")) == "":
@@ -1607,7 +1694,25 @@ static func infuse(h: Dictionary, sheet: Dictionary, op: Dictionary, in_combat: 
 		return "You don't know the %s infusion." % Data.pretty(inf)
 	if lv < int(INFUSION_LEVEL.get(inf, 2)):
 		return "%s needs artificer level %d." % [Data.pretty(inf), int(INFUSION_LEVEL[inf])]
-	if infused(h).size() >= infusion_limit(lv):
+	if infused(h).any(func(o): return str(o.infused) == inf) or inf in part_infusions(h):
+		return "%s is already on another item." % Data.pretty(inf)
+	# Armor Modifications: the arcane armor's special weapon takes an infusion of its own, using the two extra slots
+	# first (the other infusions can't use those).
+	if str(op.get("part", "")) == "weapon":
+		if not armorer_mods(h, sheet):
+			return "Only an Armorer of 9th level can infuse a part of the armor."
+		var arm := find(h, str(op.get("uid", "")))
+		if arm.is_empty() or armor_def(arm).is_empty() or not arm.get("eq", false):
+			return "Infuse the armor you are wearing."
+		if not inf in PART_INFUSIONS:
+			return "%s can't go on the armor's weapon." % Data.pretty(inf)
+		if infusions_in_use(h) >= infusion_cap(h, sheet):
+			return "You can keep only %d infusions going at a time. End an infusion first." % infusion_cap(h, sheet)
+		var pp: Dictionary = arm.get("parts", {})
+		pp["weapon"] = inf
+		arm.parts = pp
+		return ""
+	if infused(h).size() + maxi(0, part_infusions(h).size() - (2 if armorer_mods(h, sheet) else 0)) >= infusion_limit(lv):
 		return "You can keep only %d items infused at a time. End an infusion first." % infusion_limit(lv)
 	if inf == "replicate_magic_item":
 		var item := str(op.get("item", ""))
@@ -2121,6 +2226,13 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 				var a := _cast_action(eng, c, e, str(cs.spell), int(sp.get("level", 1)), {"cost": int(cs.cost), "multi": true})
 				if not a.is_empty():
 					out.append(a)
+		# Spell-Storing Item (artificer 11th): whoever holds it casts the stored spell with the artificer's numbers.
+		if e.get("ssi", null) is Dictionary and int(e.ssi.get("uses", 0)) > 0:
+			var ssp := Data.spell(str(e.ssi.get("spell", "")))
+			if not ssp.is_empty():
+				var sa := _cast_action(eng, c, e, str(e.ssi.spell), int(ssp.get("level", 1)), {"ssi": true, "dc": int(e.ssi.get("dc", 13)), "attack": int(e.ssi.get("attack", 5)), "mod": int(e.ssi.get("mod", 0))})
+				if not sa.is_empty():
+					out.append(sa)
 		if fx.has("store") and active(e):
 			var stored: Array = e.get("stored", [])
 			for i in stored.size():
@@ -2208,7 +2320,7 @@ static func _cast_action(eng: CombatEngine, c: Dictionary, e: Dictionary, sid: S
 	var mine: Dictionary = eng.caster_entry(c, "") if not c.get("casting", []).is_empty() else {}
 	var dc := int(info.get("dc", mine.get("dc", 13)))
 	var atk := int(info.get("attack", mine.get("attack", 5)))
-	var entry := {"class": "item", "name": display_name(e), "ability": str(mine.get("ability", "int")), "mod": int(mine.get("mod", 0)),
+	var entry := {"class": "item", "name": display_name(e), "ability": str(mine.get("ability", "int")), "mod": int(info.get("mod", mine.get("mod", 0))),
 		"dc": dc, "attack": atk, "spells": [sid], "bonus_spells": [], "pact": false, "max_level": level}
 	var a: Dictionary = eng._spell_action(c, entry, sid)
 	var d := def(e)
@@ -2217,8 +2329,22 @@ static func _cast_action(eng: CombatEngine, c: Dictionary, e: Dictionary, sid: S
 		a.id = "inv:cast:%s:%s" % [str(e.uid), sid]   # a staff with several spells
 	if info.has("stored"):
 		a.id = "inv:ring:%s:%d" % [str(e.uid), int(info.stored)]
+	if info.get("ssi", false):
+		a.id = "inv:ssi:" + str(e.uid)
 	a.item_uid = str(e.uid)
 	a["class"] = "item"
+	if info.get("ssi", false):
+		# Spell-Storing Item: cast at the spell's own level, as often as the artificer's uses allow.
+		a.ssi = true
+		a.slots = [level]
+		a.innate = false
+		a.free_at = 0
+		a.name = "%s (stored, %d left)" % [str(sp.name), int(e.ssi.get("uses", 0))]
+		a.desc = "Spell-Storing Item: %s's %s holds it (save DC %d, spell attack %+d). %s" % [str(e.ssi.get("by", "an artificer")), display_name(e), dc, atk, str(a.get("desc", ""))]
+		if a.reason == "No spell slots":
+			a.enabled = true
+			a.reason = ""
+		return a
 	# A Necklace of Fireballs bead is thrown, not cast: 60 feet.
 	if int(info.get("range", 0)) > 0:
 		a.range = int(info.range)
@@ -2284,6 +2410,9 @@ static func _cast_action(eng: CombatEngine, c: Dictionary, e: Dictionary, sid: S
 	return a
 
 static func _on_class_list(c: Dictionary, sp: Dictionary) -> bool:
+	# Use Magic Device (Thief 13th), Magic Item Savant (artificer 14th): any spell scroll can be read.
+	if c.get("features", {}).has("use_magic_device") or c.get("features", {}).has("magic_item_savant"):
+		return true
 	for cid in c.get("class_levels", {}):
 		if int(c.class_levels[cid]) > 0 and cid in sp.get("classes", []):
 			return true
@@ -2313,6 +2442,15 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 				eng.log_line("%s tries to read a scroll of %s (%s check %d vs DC %d) and fails: the magic fizzles and the scroll crumbles." % [eng.nm(c), str(Data.spell(str(e.spell)).get("name", "")), ab.to_upper(), total, 10 + lv])
 				return false
 		eng.log_line("%s reads a scroll; it crumbles to dust." % eng.nm(c))
+		return true
+	# Spell-Storing Item: one use gone; with none left the spell is gone from the item.
+	if a.get("ssi", false):
+		if not e.get("ssi", null) is Dictionary or int(e.ssi.get("uses", 0)) <= 0:
+			return false
+		e.ssi.uses = int(e.ssi.uses) - 1
+		eng.log_line("%s releases the spell stored in the %s (%d use%s left)." % [eng.nm(c), str(def(e).get("name", "item")).to_lower(), int(e.ssi.uses), "" if int(e.ssi.uses) == 1 else "s"])
+		if int(e.ssi.uses) <= 0:
+			e.erase("ssi")
 		return true
 	# A Ring of Spell Storing: the stored spell is used up.
 	if a.has("ring_index"):
@@ -2389,6 +2527,9 @@ static func light_sources(c: Dictionary) -> Array:
 				"spell": str(e.spell), "level": int(e.get("light_level", Data.spell(str(e.spell)).get("level", 0))), "eid": str(e.get("eid", ""))})
 	if c.get("inventory", null) is Array:
 		for e in c.inventory:
+			# Magical Tinkering: a tinkered object sheds dim light in a 5-foot radius.
+			if str(e.get("tinker", "")) == "light" and str(e.get("in", "")) == "":
+				out.append({"ft": 5, "bright": 0, "cone": false})
 			if not e.get("eq", false) or not active(e):
 				continue
 			var fx := effects(e)
@@ -2724,6 +2865,9 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 	return true
 
 static func _drink(eng: CombatEngine, c: Dictionary, t: Dictionary, e: Dictionary, d: Dictionary) -> void:
+	if str(e.get("elixir", "")) != "":
+		drink_elixir(eng, t, e)
+		return
 	var p = d.get("potion", null)
 	if p is Dictionary:
 		if p.has("heal"):
@@ -2770,6 +2914,121 @@ static func _drink(eng: CombatEngine, c: Dictionary, t: Dictionary, e: Dictionar
 	if use is Dictionary and str(use.get("effect", "")) == "antitoxin":
 		eng.add_effect(t, {"name": "Antitoxin", "src": "antitoxin_" + str(t.id), "mods": {"poison_save_adv": true}, "rounds": 600, "tick_cid": t.id, "tick_on": "end"})
 		eng.log_line("  %s has advantage on saves against poison for an hour." % eng.nm(t))
+
+## An Experimental Elixir takes effect on `t` (TCoE p.15). Restorative Reagents (9th): 2d6 + INT temporary HP too.
+static func drink_elixir(eng: CombatEngine, t: Dictionary, e: Dictionary) -> void:
+	var kind := str(e.get("elixir", "healing"))
+	var im := maxi(1, int(e.get("eint", 1)))
+	var src := "elixir_" + str(t.id)
+	match kind:
+		"healing":
+			eng.heal_creature(t, int(Dice.roll("2d4").total) + im, t, "Elixir of Healing")
+		"swiftness":
+			eng.add_effect(t, {"name": "Elixir of Swiftness", "src": src, "mods": {"speed": 10}, "rounds": 600, "tick_cid": t.id, "tick_on": "end"})
+			eng.sync_move(t)
+			eng.log_line("  %s's stride lengthens: +10 ft speed for an hour." % eng.nm(t))
+		"resilience":
+			eng.add_effect(t, {"name": "Elixir of Resilience", "src": src, "mods": {"ac": 1}, "rounds": 100, "tick_cid": t.id, "tick_on": "end"})
+			eng.log_line("  %s's skin hardens: +1 AC for 10 minutes." % eng.nm(t))
+		"boldness":
+			eng.add_effect(t, {"name": "Elixir of Boldness", "src": src, "mods": {"attack_dice": "1d4", "save_dice": "1d4"}, "rounds": 10, "tick_cid": t.id, "tick_on": "end"})
+			eng.log_line("  %s feels bold: +1d4 to attack rolls and saves for a minute." % eng.nm(t))
+		"flight":
+			eng.add_effect(t, {"name": "Elixir of Flight", "tag": "elixir_flight", "src": src, "mods": {"fly": 10}, "rounds": 100, "tick_cid": t.id, "tick_on": "end"})
+			eng.sync_move(t)
+			eng.log_line("  %s floats off the ground: fly 10 ft for 10 minutes." % eng.nm(t))
+		_:
+			eng.add_effect(t, {"name": "Elixir of Transformation (Alter Self)", "tag": "alter_self", "src": src, "rounds": 100, "tick_cid": t.id, "tick_on": "end"})
+			eng.log_line("  %s's body shifts (Alter Self) for 10 minutes." % eng.nm(t))
+	if e.get("reag", false):
+		eng.grant_temp_hp(t, int(Dice.roll("2d6").total) + im, "Restorative Reagents")
+
+## Spells a Spell-Storing Item can hold (artificer 11th): 1st- or 2nd-level artificer spells cast with 1 action.
+static func ssi_spells() -> Array:
+	var out: Array = []
+	for sid in Data.spells:
+		var sp: Dictionary = Data.spells[sid]
+		if "artificer" in sp.get("classes", []) and int(sp.get("level", 0)) in [1, 2] and str(sp.get("casting_time", "action")) == "action":
+			out.append(str(sid))
+	out.sort_custom(func(a, b): return [int(Data.spells[a].level), str(Data.spells[a].name)] < [int(Data.spells[b].level), str(Data.spells[b].name)])
+	return out
+
+## What a Spell-Storing Item can go in: a simple or martial weapon, or a spellcasting focus.
+static func ssi_fits(e: Dictionary) -> bool:
+	return not e.is_empty() and str(e.get("in", "")) == "" and (not weapon_def(e).is_empty() or str(def(e).get("cat", "")) == "focus")
+
+## Spell-Storing Item (TCoE p.13, artificer 11th): after a long rest, store a 1st- or 2nd-level artificer spell
+## (1 action, needn't be prepared) in item `uid`. Twice the artificer's INT modifier uses (at least 2) for whoever
+## holds it, with the artificer's save DC, spell attack and modifier. Storing again ends the last one. `h` is the
+## artificer in play (it needs its casting numbers and its once-a-long-rest use).
+static func store_ssi(h: Dictionary, uid: String, sid: String, in_combat: bool) -> String:
+	if not h.get("features", {}).has("spell_storing_item"):
+		return "Only an artificer of 11th level can make a spell-storing item."
+	if in_combat:
+		return "Storing a spell is done between fights (after a long rest)."
+	if not h.get("resources", {}).has("spell_storing_item") or int(h.resources.spell_storing_item.cur) <= 0:
+		return "You store a spell after a long rest: it's done for today."
+	var e := find(h, uid)
+	if not ssi_fits(e):
+		return "The spell goes in a simple or martial weapon, or a spellcasting focus."
+	if not sid in ssi_spells():
+		return "Choose a 1st- or 2nd-level artificer spell with a casting time of 1 action."
+	var art: Dictionary = {}
+	for ce in h.get("casting", []):
+		if str(ce.get("class", "")) == "artificer":
+			art = ce
+	for o in list(h):
+		if o.get("ssi", null) is Dictionary and str(o.ssi.get("by_id", "")) == str(h.get("id", "")):
+			o.erase("ssi")
+	if int(e.get("qty", 1)) > 1:
+		var one := take(h, str(e.uid), 1)
+		one.uid = _new_uid(h)
+		one.qty = 1
+		list(h).append(one)
+		e = one
+	var im := int(h.get("mods", {}).get("int", 0))
+	e.ssi = {"spell": sid, "uses": maxi(2, 2 * im), "dc": int(art.get("dc", 8 + int(h.get("prof", 2)) + im)), "attack": int(art.get("attack", int(h.get("prof", 2)) + im)),
+		"mod": im, "by": str(h.get("name", "")), "by_id": str(h.get("id", ""))}
+	h.resources.spell_storing_item.cur = int(h.resources.spell_storing_item.cur) - 1
+	return ""
+
+## Magical Tinkering (artificer 1st): give a Tiny nonmagical object one property (light: dim light in 5 ft; a
+## recorded message; a sound; a still image). Up to INT modifier objects (at least one); one more ends the oldest.
+## prop "" ends it. `h` is the artificer (sheet or combatant); `sheet` its sheet.
+static func tinker(h: Dictionary, sheet: Dictionary, uid: String, prop: String) -> String:
+	if _artificer_level(h, sheet) < 1:
+		return "Only an artificer can tinker with objects."
+	var e := find(h, uid)
+	if e.is_empty():
+		return "That item is gone."
+	if prop == "":
+		e.erase("tinker")
+		e.erase("tinker_n")
+		e.erase("tinker_by")
+		return ""
+	if not TINKER.has(prop):
+		return "Pick light, message, sound or image."
+	if is_magic(def(e)) or unit_lb(e) > 1.0:
+		return "Magical Tinkering works on a Tiny nonmagical object (1 lb or less)."
+	if int(e.get("qty", 1)) > 1:
+		var one := take(h, str(e.uid), 1)
+		one.uid = _new_uid(h)
+		one.qty = 1
+		list(h).append(one)
+		e = one
+	var im := int(h.get("mods", {}).get("int", 0)) if h.get("mods", null) is Dictionary else int(Rules.derive(sheet).mods.get("int", 0))
+	var mine: Array = list(h).filter(func(o): return str(o.get("tinker", "")) != "" and o != e)
+	mine.sort_custom(func(a, b): return int(a.get("tinker_n", 0)) < int(b.get("tinker_n", 0)))
+	while mine.size() >= maxi(1, im):
+		var old: Dictionary = mine.pop_front()
+		old.erase("tinker")
+		old.erase("tinker_n")
+		old.erase("tinker_by")
+	var n := int(h.get("tinker_seq", 0)) + 1
+	h.tinker_seq = n
+	e.tinker = prop
+	e.tinker_n = n
+	return ""
 
 static func _a(name: String) -> String:
 	var l := name.to_lower()

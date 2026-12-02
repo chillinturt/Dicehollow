@@ -74,7 +74,7 @@ func refresh() -> void:
 	var inv: Array = Inventory.list(h)
 	var att := Inventory.attuned_count(h)
 	if att > 0 or inv.any(func(e): return Inventory.needs_attunement(e)):
-		var al := UIKit.lbl("Attuned to %d / %d magic items" % [att, Inventory.ATTUNE_MAX], 13, UIKit.GOLD if att < Inventory.ATTUNE_MAX else UIKit.BAD)
+		var al := UIKit.lbl("Attuned to %d / %d magic items" % [att, Inventory.attune_max(h)], 13, UIKit.GOLD if att < Inventory.attune_max(h) else UIKit.BAD)
 		al.tooltip_text = "DMG p.136: you can be attuned to at most three magic items. Attuning (or ending an attunement) takes a short rest focused on the item: it happens at the next short or long rest, one item per rest."
 		_body.add_child(al)
 		var q := Inventory.queued(h)
@@ -105,12 +105,12 @@ func _infusions(h: Dictionary, editable: bool) -> void:
 	if lv < 2:
 		return
 	var row := UIKit.hbox(6)
-	var n := Inventory.infused(h).size()
-	var l := UIKit.lbl("Infused items: %d / %d" % [n, Inventory.infusion_limit(lv)], 13, UIKit.GOLD)
+	var n := Inventory.infusions_in_use(h)
+	var l := UIKit.lbl("Infused items: %d / %d" % [n, Inventory.infusion_cap(h, h)], 13, UIKit.GOLD)
 	l.tooltip_text = "Put one of your infusions on a chosen item from its ⋯ menu (Enhanced Weapon on a weapon, Enhanced Defense on armor or a shield...). End one to free the slot."
 	UIKit.expand(l)
 	row.add_child(l)
-	if editable and "replicate_magic_item" in h.get("infusions", []) and n < Inventory.infusion_limit(lv):
+	if editable and "replicate_magic_item" in h.get("infusions", []) and Inventory.infused(h).size() < Inventory.infusion_limit(lv):
 		var mb := MenuButton.new()
 		mb.text = "Replicate…"
 		mb.flat = false
@@ -324,10 +324,31 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 		if str(e.get("infused", "")) != "":
 			acts.append([{"op": "infuse", "infusion": "", "uid": uid}, "End the %s infusion" % Data.pretty(str(e.infused))])
 		else:
-			var used: Array = Inventory.infused(h).map(func(o): return str(o.infused))
+			var used: Array = Inventory.infused(h).map(func(o): return str(o.infused)) + Inventory.part_infusions(h)
 			for inf in h.get("infusions", []):
 				if str(inf) != "replicate_magic_item" and not str(inf) in used and Inventory.infusion_fits(str(inf), e):
 					acts.append([{"op": "infuse", "infusion": str(inf), "uid": uid}, "Infuse: %s" % Data.pretty(str(inf))])
+		# Armor Modifications (Armorer 9th): the worn arcane armor's gauntlets or launcher take an infusion of their own.
+		if Inventory.armorer_mods(h, h) and e.get("eq", false) and not Inventory.armor_def(e).is_empty():
+			var wp: String = str(e.get("parts", {}).get("weapon", "")) if e.get("parts", null) is Dictionary else ""
+			if wp != "":
+				acts.append([{"op": "infuse", "infusion": "", "uid": uid, "part": "weapon"}, "End the armor weapon's %s infusion" % Data.pretty(wp)])
+			else:
+				var used2: Array = Inventory.infused(h).map(func(o): return str(o.infused)) + Inventory.part_infusions(h)
+				for inf in h.get("infusions", []):
+					if str(inf) in Inventory.PART_INFUSIONS and not str(inf) in used2:
+						acts.append([{"op": "infuse", "infusion": str(inf), "uid": uid, "part": "weapon"}, "Infuse the armor's weapon: %s" % Data.pretty(str(inf))])
+	# Magical Tinkering (artificer 1st): a Tiny nonmagical object gets a light, message, sound or image.
+	if Inventory._artificer_level(h, h) >= 1:
+		if str(e.get("tinker", "")) != "":
+			acts.append([{"op": "tinker", "uid": uid, "prop": ""}, "End Magical Tinkering (%s)" % str(e.tinker)])
+		elif not Inventory.is_magic(Inventory.def(e)) and Inventory.unit_lb(e) <= 1.0:
+			for prop in Inventory.TINKER:
+				acts.append([{"op": "tinker", "uid": uid, "prop": prop}, "Magical Tinkering: %s (%s)" % [prop, Inventory.TINKER[prop]]])
+	# Spell-Storing Item (artificer 11th), in play after a long rest: store a spell in a weapon or focus.
+	if h.get("features", {}).has("spell_storing_item") and Inventory.ssi_fits(e) and int(h.get("resources", {}).get("spell_storing_item", {}).get("cur", 0)) > 0:
+		for sid in Inventory.ssi_spells():
+			acts.append([{"op": "ssi", "uid": uid, "spell": sid}, "Store %s (Spell-Storing Item)" % str(Data.spell(sid).get("name", sid))])
 	# A wizard can copy a scroll's spell into the spellbook (50 gp and 2 hours per level, an Arcana check).
 	if Inventory.def(e).has("scroll") and str(e.get("spell", "")) != "" and _is_wizard(h):
 		acts.append([{"op": "copy", "uid": uid}, "Copy into spellbook (%s, Arcana DC %d)" % [Inventory.copy_label(h, str(e.spell)),10 + int(Data.spell(str(e.spell)).get("level", 0))]])

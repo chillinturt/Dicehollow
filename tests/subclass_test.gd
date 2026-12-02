@@ -335,6 +335,7 @@ func _fighter() -> void:
 	f = b[0]
 	var orc: Dictionary = b[1]
 	beef(orc)
+	f.resources.rune_fire.cur = 0   # keep the Fire Rune (fighter_test) out of this damage check
 	give_turn(f)
 	check(eng.execute(f.id, "giants_might", {}), "Giant's Might can be used")
 	land_hit(f, orc, flat_weapon(f, 10))

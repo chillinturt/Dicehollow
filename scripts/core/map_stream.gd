@@ -402,9 +402,18 @@ static func _park_spot(eng: EngineBase, c: Dictionary, at: Vector2i, r: Rect2i):
 					if not eng.in_bounds(q) or eng.blocks_move(q) or not eng.creature_at(q).is_empty() or not Quests.npc_at(eng.s, q).is_empty():
 						ok = false
 						break
-				if ok:
+				if ok and medium_ok(eng, c, p):
 					return p
 	return null
+
+## Whether monster c may stand at p as far as water goes: a sea creature (EncounterBuilder.aquatic) only in water.
+static func medium_ok(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
+	if str(c.get("kind", "monster")) != "monster" or not EncounterBuilder.aquatic(c):
+		return true
+	for q in eng.occupied_cells(c, p):
+		if not eng.in_bounds(q) or eng.cell(q) != EngineBase.WATER:
+			return false
+	return true
 
 ## Change the map to nw × nh with everything on it moved by `d` (cells, ground, fog memory, props, labels, and
 ## every Vector2i anywhere in the state: creatures, zones, items, objects, ropes, start points...). Whatever ends
@@ -798,8 +807,11 @@ static func _level(st: Dictionary) -> int:
 		tot += int(p.get("level", 1)) if p is Dictionary else 1
 	return maxi(1, tot / party.size())
 
-## A group of wandering monsters for chunk `ck`, on open ground: {"foes": [{"mid", "pos"}], "chest": chunk cell
-## of the treasure they guard (against a wall where possible, a few squares from them), "level"}.
+## A group of wandering monsters for chunk `ck`: {"foes": [{"mid", "pos"}], "chest": chunk cell of the treasure
+## they guard (against a wall where possible, a few squares from them), "level"}. Land creatures stand on open
+## ground, sea creatures (EncounterBuilder.aquatic) in the water, swimmers on either; a chunk without water
+## enough gets no sea creatures, and one that is all water nothing that can't swim or fly. A mixed group gathers
+## by the shore.
 ## An easy group for the party on a plain endless map; on an Adventure map, an easy, medium or hard one for the
 ## chunk's danger level (Adventure.foe_config).
 static func _foes(st: Dictionary, rng: RandomNumberGenerator, ch: Dictionary, ck: Vector2i) -> Dictionary:
@@ -815,24 +827,85 @@ static func _foes(st: Dictionary, rng: RandomNumberGenerator, ch: Dictionary, ck
 		cfg.difficulty = "easy"
 		cfg.max_monsters = mini(int(cfg.get("max_monsters", 6)), 4)
 		res.level = _level(st)
-	var enc: Dictionary = EncounterBuilder.build(cfg, rng)
 	var open: Array = []
+	var wet: Array = []
 	for i in ch.cells.size():
 		if ch.cells[i] == FLOOR:
 			open.append(Vector2i(i % CHUNK, i / CHUNK))
-	if open.is_empty():
+		elif ch.cells[i] == EngineBase.WATER:
+			wet.append(Vector2i(i % CHUNK, i / CHUNK))
+	if wet.size() < EncounterBuilder.WATER_NEEDED:
+		cfg.no_aquatic = true
+	if open.size() < 6:
+		cfg.no_land = true
+	if open.is_empty() and wet.is_empty():
 		return res
-	var anchor: Vector2i = open[rng.randi() % open.size()]
-	open.sort_custom(func(a, b): return Vector2(a).distance_squared_to(Vector2(anchor)) < Vector2(b).distance_squared_to(Vector2(anchor)))
-	var i := 0
-	var used := {}
+	var enc: Dictionary = EncounterBuilder.build(cfg, rng)
+	var mids: Array = []
 	for p in enc.get("picks", []):
 		for n in int(p.count):
-			if i >= open.size():
+			mids.append(str(p.mid))
+	var n_sea := mids.filter(func(mid): return EncounterBuilder.aquatic(Data.monster(mid))).size()
+	# Where the group gathers: in the water (all sea creatures), by the shore (some), or on open ground.
+	var cands: Array = open
+	if n_sea > 0 and n_sea == mids.size():
+		cands = wet
+	elif n_sea > 0:
+		var wet_set := {}
+		for q in wet:
+			wet_set[q] = true
+		cands = open.filter(func(q):
+			for dy in range(-3, 4):
+				for dx in range(-3, 4):
+					if wet_set.has(q + Vector2i(dx, dy)):
+						return true
+			return false)
+		if cands.is_empty():
+			cands = open
+	if cands.is_empty():
+		cands = wet if open.is_empty() else open
+	if cands.is_empty():
+		return res
+	var anchor: Vector2i = cands[rng.randi() % cands.size()]
+	var by_near := func(a, b): return Vector2(a).distance_squared_to(Vector2(anchor)) < Vector2(b).distance_squared_to(Vector2(anchor))
+	open.sort_custom(by_near)
+	wet.sort_custom(by_near)
+	var both: Array = open + wet
+	both.sort_custom(by_near)
+	var used := {}
+	var spaced := {}   # a square between group members, as far as there's room
+	for mid in mids:
+		var m: Dictionary = Data.monster(mid)
+		var sz: int = CombatantFactory.SIZE_CELLS.get(str(m.get("size", "medium")), 1)
+		var sea := EncounterBuilder.aquatic(m)
+		var swims := int(m.get("swim", 0)) > 0
+		var media: Array = [EngineBase.WATER] if sea else ([FLOOR, DIFFICULT, EngineBase.WATER] if swims else [FLOOR, DIFFICULT])
+		var pool: Array = wet if sea else (both if swims else open)
+		var at := Vector2i(-1, -1)
+		for pass_i in 2:
+			for q in pool:
+				if used.has(q) or (pass_i == 0 and spaced.has(q)):
+					continue
+				var fits := true
+				for dx in sz:
+					for dy in sz:
+						var c: Vector2i = q + Vector2i(dx, dy)
+						if c.x >= CHUNK or c.y >= CHUNK or used.has(c) or not int(ch.cells[c.y * CHUNK + c.x]) in media:
+							fits = false
+				if fits:
+					at = q
+					break
+			if at.x >= 0:
 				break
-			res.foes.append({"mid": str(p.mid), "pos": open[i]})
-			used[open[i]] = true
-			i += 2
+		if at.x < 0:
+			continue
+		res.foes.append({"mid": mid, "pos": at})
+		for dx in sz:
+			for dy in sz:
+				used[at + Vector2i(dx, dy)] = true
+		for dx in range(-1, sz + 1):
+			for dy in range(-1, sz + 1):
+				spaced[at + Vector2i(dx, dy)] = true
 	if res.foes.is_empty():
 		return res
 	# The chest: 2-4 squares from the group's middle, against a wall if there is one.
@@ -1017,11 +1090,18 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 	var cfg: Dictionary = st.get("set", {})
 	var base_terrain := str(cfg.get("terrain", "forest"))
 	var adv := bool(st.get("adv", false))
-	var terrain := Adventure.chunk_terrain(st, Vector2i(cx, cy)) if adv else base_terrain
+	var kind := Adventure.chunk_terrain(st, Vector2i(cx, cy)) if adv else base_terrain
+	# The look it is built with: the sea's shores and islands are the region's land, with a beach along the water.
+	var terrain := kind
+	if Adventure.WATER_TERRAINS.has(kind):
+		terrain = Adventure.region_terrain(st, Adventure._region_of(Vector2i(cx, cy)))
+		if not str(Adventure.terrain_info(terrain).get("layout", "")) in ["outdoor", "cave"]:
+			terrain = "forest"
 	var t: Dictionary = Adventure.terrain_info(terrain)
 	var site := Adventure.site_of(st, Vector2i(cx, cy)) if adv else ""
 	var g := MapGenerator.new()
-	g.s = MapGenerator.defaults_for("cave" if terrain == "underdark" else terrain)
+	var own := terrain == "underdark" or Adventure.WATER_TERRAINS.has(terrain)
+	g.s = MapGenerator.defaults_for("cave" if terrain == "underdark" else ("forest" if own else terrain))
 	if terrain == base_terrain:
 		g.s.merge(cfg, true)
 	else:
@@ -1030,8 +1110,9 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 			if not k in ["terrain", "obstacles", "difficult", "water", "pits", "cover", "habitat"]:
 				g.s[k] = cfg[k]
 		g.s.terrain = terrain
-		if terrain == "underdark":
-			g.s.terrain = "cave"
+		if own:
+			# The Underdark and the sea's terrains aren't generator terrains: their sliders are their own.
+			g.s.terrain = "cave" if terrain == "underdark" else "forest"
 			for k in ["obstacles", "difficult", "water", "pits", "cover"]:
 				g.s[k] = t[k]
 	g.w = CHUNK
@@ -1051,6 +1132,11 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 			else:
 				_town_chunk(g)
 		_: _outdoor_chunk(g)
+	# The sea, its beaches and islands, lakes and rivers (not in towns, nor on a start's set piece but the road,
+	# which fords whatever it crosses).
+	if adv and str(t.layout) in ["outdoor", "cave"] and terrain != "underdark" and site in ["", "road"]:
+		var region := Adventure.region_terrain(st, Adventure._region_of(Vector2i(cx, cy)))
+		_waters(g, st, Vector2i(cx, cy), str(t.layout) == "cave", region == "arctic")
 	# An Adventure start's set piece.
 	var extra := {}
 	match site:
@@ -1101,9 +1187,62 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 			for i in g.ground.size():
 				if g.ground[i] == MapGenerator.G_NONE:
 					g.ground[i] = MapGenerator.G_BIOME + bi
-	var res := {"cells": g.cells, "ground": g.ground, "props": g.props, "labels": g.labels, "objects": objs, "terrain": terrain, "sites": sites}
+	var res := {"cells": g.cells, "ground": g.ground, "props": g.props, "labels": g.labels, "objects": objs, "terrain": kind, "sites": sites}
 	res.merge(extra)
 	return res
+
+## Lay the world's waters (Adventure.water_kind) over chunk `ck`: sea (deep water darker than the shallows),
+## lakes and rivers become water; beaches are cleared to sand, with a palm here and there. In caves (`cave`)
+## lakes and rivers fill only the open passages, while the sea cuts through. `snowy`: an arctic shore, snow
+## rather than sand.
+static func _waters(g, st: Dictionary, ck: Vector2i, cave: bool, snowy: bool) -> void:
+	var dry := Adventure.dry_rects(st, ck)
+	var base := ck * CHUNK
+	var gone := {}
+	var sand: Array = []
+	var any := false
+	for y in CHUNK:
+		for x in CHUNK:
+			var p := Vector2i(x, y)
+			var k := Adventure.water_kind(st, base.x + x, base.y + y, dry)
+			var v: int = g._at(p)
+			match k:
+				Adventure.W_SAND:
+					if v == EngineBase.WATER or v == PIT or (v == WALL and not cave):
+						g._put(p, FLOOR)
+						gone[p] = true
+					if g._at(p) != WALL:
+						if not snowy:
+							g.gset(p, MapGenerator.G_SAND)
+						sand.append(p)
+					any = true
+				Adventure.W_SHALLOW, Adventure.W_SEA:
+					g._put(p, EngineBase.WATER)
+					g.gset(p, MapGenerator.G_DEEP if k == Adventure.W_SEA else MapGenerator.G_NONE)
+					gone[p] = true
+					any = true
+				Adventure.W_LAKE, Adventure.W_RIVER:
+					if cave and v == WALL:
+						continue
+					g._put(p, EngineBase.WATER)
+					g.gset(p, MapGenerator.G_NONE)
+					gone[p] = true
+					any = true
+	if not any:
+		return
+	g.props = g.props.filter(func(pr):
+		for dx in int(pr.get("w", 1)):
+			for dy in int(pr.get("h", 1)):
+				if gone.has(Vector2i(int(pr.x) + dx, int(pr.y) + dy)):
+					return false
+		return true)
+	# Palms on the beach, back from the water's edge.
+	if snowy or cave:
+		return
+	for p in sand:
+		if g.rng.randf() < 0.035 and g._at(p) == FLOOR and not g._near(p, EngineBase.WATER, 1) and not g._near(p, WALL, 1):
+			g._put(p, WALL)
+			g.prop("palm", p.x, p.y)
 
 ## A road through the wilds (an ambush start): two rows of packed dirt along the chunk's middle, where a town's
 ## streets run, so it leads straight into the first town; the verges either side cleared.

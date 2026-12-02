@@ -284,6 +284,26 @@ func _tab_overview() -> void:
 	var langs := Crafting.bg_languages(sheet)
 	if not langs.is_empty():
 		pr += "\n[b]Languages (background):[/b] " + ", ".join(langs)
+	# Languages from class features: Dragon Ancestor (Draconic), Wind Speaker (Primordial and its dialects).
+	var flangs: Array = []
+	if st.get("features", {}).has("dragon_ancestor"):
+		flangs.append("Draconic (proficiency counts twice on Charisma checks with dragons)")
+	if st.get("features", {}).has("wind_speaker"):
+		flangs.append("Primordial, with Aquan, Auran, Ignan and Terran")
+	# Druidic, Speech of the Woods (Shepherd 2nd), Tongue of the Sun and Moon (monk 13th).
+	if st.get("features", {}).has("druidic"):
+		flangs.append("Druidic (the druids' secret language)")
+	if st.get("features", {}).has("speech_of_the_woods"):
+		flangs.append("Sylvan (beasts understand your speech, and you understand them)")
+	if st.get("features", {}).has("tongue_of_sun_and_moon"):
+		flangs.append("every spoken language (and anyone who knows a language understands you)")
+	# Thieves' Cant (rogue 1st); Awakened Mind (Great Old One 1st) is telepathy rather than a language.
+	if st.get("features", {}).has("thieves_cant"):
+		flangs.append("Thieves' cant (jargon and secret signs)")
+	if st.get("features", {}).has("awakened_mind"):
+		flangs.append("telepathy with any creature you can see within 30 ft that understands a language")
+	if not flangs.is_empty():
+		pr += "\n[b]Languages (class features):[/b] " + "; ".join(flangs)
 	var bgf := Crafting.bg_feature(sheet)
 	if not bgf.is_empty():
 		pr += "\n[b]Background feature — %s:[/b] %s" % [bgf[0], bgf[1]]
@@ -392,7 +412,16 @@ func _tab_spells() -> void:
 				var tag: String = "  [color=#5cc892](always prepared)[/color]" if always else ""
 				if e.has("feat"):
 					tag = ("  [color=#5cc892](%s%s)[/color]" % [str(e.get("free_text", "free once per long rest")), ", or with a slot" if e.get("slot_cast", false) else ""]) if lv > 0 else ""
+				# A monk's ki spells (Shadow Arts, Searing Arc Strike).
+				if int(e.get("ki", 0)) > 0 and lv > 0:
+					tag = "  [color=#5cc892](%s)[/color]" % str(e.get("free_text", "%d ki" % int(e.ki)))
 				txt += "• [b]%s[/b]%s  [color=#a59cb5]%s[/color]\n" % [sp.get("name", sid), tag, str(sp.get("summary", "")).replace("[", "(")]
+		# Spells cast at will that aren't in the list above (Thousand Forms, Eldritch Invocations).
+		var at_will: Array = (e.get("at_will", []) as Array).filter(func(x): return not x in e.spells)
+		if not at_will.is_empty():
+			txt += "[color=#c8a0ff]At will (no slot)[/color]\n"
+			for sid in at_will:
+				txt += "• [b]%s[/b]  [color=#a59cb5]%s[/color]\n" % [Data.spell(sid).get("name", sid), str(Data.spell(sid).get("summary", "")).replace("[", "(")]
 		if not (e.get("rituals", []) as Array).is_empty():
 			txt += "[color=#c8a0ff]Rituals (cast only as rituals)[/color]\n" + ", ".join((e.rituals as Array).map(func(x): return Data.spell(x).get("name", x))) + "\n"
 		if e.has("spellbook"):

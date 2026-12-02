@@ -1,0 +1,137 @@
+[
+ {
+  "id": "giant_crab", "name": "Giant Crab", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 15, "ac_note": "natural armor", "hp": 13, "hit_dice": "3d8", "speed": 30, "fly": 0, "swim": 30, "climb": 0,
+  "scores": {"str": 13, "dex": 15, "con": 11, "int": 1, "wis": 9, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {"stealth": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 30 ft., passive Perception 9", "languages": "—",
+  "traits": [
+   {"name": "Amphibious", "desc": "Can breathe air and water.", "tag": "amphibious"}
+  ],
+  "actions": [
+   {"name": "Claw", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1d6+1", "type": "bludgeoning"}],
+    "on_hit": {"condition": "grappled", "escape_dc": 11, "desc": "Target is grappled (escape DC 11). The crab has two claws, each of which can grapple one target."}}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#c0603a"
+ },
+ {
+  "id": "reef_shark", "name": "Reef Shark", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0.5, "xp": 100,
+  "ac": 12, "ac_note": "natural armor", "hp": 22, "hit_dice": "4d8+4", "speed": 0, "fly": 0, "swim": 40, "climb": 0,
+  "scores": {"str": 14, "dex": 13, "con": 13, "int": 1, "wis": 10, "cha": 4},
+  "prof": 2, "saves": {}, "skills": {"perception": 2},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 30 ft., passive Perception 12", "languages": "—",
+  "traits": [
+   {"name": "Pack Tactics", "desc": "Advantage on attacks against a creature if an ally is within 5 ft of it and not incapacitated.", "tag": "pack_tactics"},
+   {"name": "Water Breathing", "desc": "Breathes only underwater: it can't leave the water."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1d8+2", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#6a8090"
+ },
+ {
+  "id": "sahuagin", "name": "Sahuagin", "size": "medium", "type": "humanoid", "alignment": "lawful evil", "cr": 0.5, "xp": 100,
+  "ac": 12, "ac_note": "natural armor", "hp": 22, "hit_dice": "4d8+4", "speed": 30, "fly": 0, "swim": 40, "climb": 0,
+  "scores": {"str": 13, "dex": 11, "con": 12, "int": 12, "wis": 13, "cha": 9},
+  "prof": 2, "saves": {}, "skills": {"perception": 5},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 120 ft., passive Perception 15", "languages": "Sahuagin",
+  "traits": [
+   {"name": "Blood Frenzy", "desc": "Advantage on melee attack rolls against any creature that doesn't have all its hit points.", "tag": "blood_frenzy"},
+   {"name": "Limited Amphibiousness", "desc": "Can breathe air and water, but needs to be submerged at least once every 4 hours to avoid suffocating."},
+   {"name": "Shark Telepathy", "desc": "Can magically command any shark within 120 feet of it, using a limited telepathy."}
+  ],
+  "actions": [
+   {"name": "Multiattack", "kind": "multiattack", "sequence": ["Bite", "Spear"], "desc": "Two melee attacks: one with its bite and one with its claws or spear."},
+   {"name": "Bite", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1d4+1", "type": "piercing"}]},
+   {"name": "Claws", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1d4+1", "type": "slashing"}]},
+   {"name": "Spear", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1d6+1", "type": "piercing"}]},
+   {"name": "Thrown Spear", "kind": "ranged", "to_hit": 3, "range": 20, "long_range": 60, "damage": [{"dice": "1d6+1", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#2f6a5a"
+ },
+ {
+  "id": "swarm_of_quippers", "name": "Swarm of Quippers", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 1, "xp": 200,
+  "ac": 13, "ac_note": "", "hp": 28, "hit_dice": "8d8-8", "speed": 0, "fly": 0, "swim": 40, "climb": 0,
+  "scores": {"str": 13, "dex": 16, "con": 9, "int": 1, "wis": 7, "cha": 2},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": ["bludgeoning", "piercing", "slashing"], "immune": [], "vulnerable": [],
+  "condition_immune": ["charmed", "frightened", "grappled", "paralyzed", "petrified", "prone", "restrained", "stunned"],
+  "senses": "darkvision 60 ft., passive Perception 8", "languages": "—",
+  "traits": [
+   {"name": "Blood Frenzy", "desc": "Advantage on melee attack rolls against any creature that doesn't have all its hit points.", "tag": "blood_frenzy"},
+   {"name": "Swarm", "desc": "Can occupy another creature's space and vice versa, and move through any opening large enough for a Tiny quipper; cannot regain HP or gain temp HP. Bites drop to 2d6 at half HP or less."},
+   {"name": "Water Breathing", "desc": "Breathes only underwater: it can't leave the water."}
+  ],
+  "actions": [
+   {"name": "Bites", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "4d6", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#5a7a9a"
+ },
+ {
+  "id": "hunter_shark", "name": "Hunter Shark", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 2, "xp": 450,
+  "ac": 12, "ac_note": "natural armor", "hp": 45, "hit_dice": "6d10+12", "speed": 0, "fly": 0, "swim": 40, "climb": 0,
+  "scores": {"str": 18, "dex": 13, "con": 15, "int": 1, "wis": 10, "cha": 4},
+  "prof": 2, "saves": {}, "skills": {"perception": 2},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 30 ft., passive Perception 12", "languages": "—",
+  "traits": [
+   {"name": "Blood Frenzy", "desc": "Advantage on melee attack rolls against any creature that doesn't have all its hit points.", "tag": "blood_frenzy"},
+   {"name": "Water Breathing", "desc": "Breathes only underwater: it can't leave the water."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 6, "reach": 5, "damage": [{"dice": "2d8+4", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#4a6070"
+ },
+ {
+  "id": "plesiosaurus", "name": "Plesiosaurus", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 2, "xp": 450,
+  "ac": 13, "ac_note": "natural armor", "hp": 68, "hit_dice": "8d10+24", "speed": 20, "fly": 0, "swim": 40, "climb": 0,
+  "scores": {"str": 18, "dex": 15, "con": 16, "int": 2, "wis": 12, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Hold Breath", "desc": "Can hold its breath for 1 hour."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 6, "reach": 10, "damage": [{"dice": "3d6+4", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#3a6a6a"
+ },
+ {
+  "id": "killer_whale", "name": "Killer Whale", "size": "huge", "type": "beast", "alignment": "unaligned", "cr": 3, "xp": 700,
+  "ac": 12, "ac_note": "natural armor", "hp": 90, "hit_dice": "12d12+12", "speed": 0, "fly": 0, "swim": 60, "climb": 0,
+  "scores": {"str": 19, "dex": 10, "con": 13, "int": 3, "wis": 12, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {"perception": 3},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 120 ft., passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Echolocation", "desc": "Can't use its blindsight while deafened."},
+   {"name": "Hold Breath", "desc": "Can hold its breath for 30 minutes."},
+   {"name": "Keen Hearing", "desc": "Advantage on Perception checks that rely on hearing.", "tag": "keen_senses"}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 6, "reach": 5, "damage": [{"dice": "5d6+4", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#20242a"
+ },
+ {
+  "id": "giant_shark", "name": "Giant Shark", "size": "huge", "type": "beast", "alignment": "unaligned", "cr": 5, "xp": 1800,
+  "ac": 13, "ac_note": "natural armor", "hp": 126, "hit_dice": "11d12+55", "speed": 0, "fly": 0, "swim": 50, "climb": 0,
+  "scores": {"str": 23, "dex": 11, "con": 21, "int": 1, "wis": 10, "cha": 5},
+  "prof": 3, "saves": {}, "skills": {"perception": 3},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "blindsight 60 ft., passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Blood Frenzy", "desc": "Advantage on melee attack rolls against any creature that doesn't have all its hit points.", "tag": "blood_frenzy"},
+   {"name": "Water Breathing", "desc": "Breathes only underwater: it can't leave the water."}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 9, "reach": 5, "damage": [{"dice": "3d10+6", "type": "piercing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#3a4a5a"
+ }
+]

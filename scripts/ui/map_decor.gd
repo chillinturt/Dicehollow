@@ -10,20 +10,23 @@ const WALL_MOUNTED := ["hearth", "keg", "wallshelf", "oven", "rack", "trophy", "
 
 ## Ground codes 20 and up (MapGenerator.G_BIOME + index into MapGenerator.BIOME_THEMES): another terrain's own floor
 ## and walls, for the changing country of an Adventure map (a snowfield or a swamp beyond a forest map's theme).
-## Colours as the battle map's themes: forest, cave, snow, swamp, ruins, badlands, village, stone.
+## Colours as the battle map's themes: forest, cave, snow, swamp, ruins, badlands, village, stone, beach.
 const FLOORS := {
 	1: Color("#6b4a2f"), 2: Color("#5d5a58"), 3: Color("#6e5a3e"), 4: Color("#55525a"), 5: Color("#3f5e34"), 6: Color("#7a2630"),
-	7: Color("#a08a4a"), 8: Color("#4f5a36"),
+	7: Color("#a08a4a"), 8: Color("#4f5a36"), 9: Color("#c4a96e"),
 	20: Color("#2f4a2c"), 21: Color("#3d3328"), 22: Color("#c9d3dc"), 23: Color("#36442c"), 24: Color("#3a4038"), 25: Color("#6b5640"),
-	26: Color("#4a5a36"), 27: Color("#3b3646"),
+	26: Color("#4a5a36"), 27: Color("#3b3646"), 28: Color("#7a7650"),
 }
 const WALLS := {
 	1: [Color("#3d2a1a"), Color("#5a3f27")], 2: [Color("#38363d"), Color("#67636d")], 3: [Color("#3e2c1a"), Color("#6a4c2c")],
 	4: [Color("#2f2d33"), Color("#5b5862")], 5: [Color("#1d2f19"), Color("#33502b")], 8: [Color("#2e3a20"), Color("#5b6b3a")],
 	20: [Color("#16241a"), Color("#3f6b3a")], 21: [Color("#15100c"), Color("#5c4a38")], 22: [Color("#56606e"), Color("#8f9aa8")],
 	23: [Color("#1a2214"), Color("#4d5e34")], 24: [Color("#1b1e1b"), Color("#6a706a")], 25: [Color("#2e2218"), Color("#8f7556")],
-	26: [Color("#1f2a17"), Color("#3f5a30")], 27: [Color("#17141d"), Color("#5a5168")],
+	26: [Color("#1f2a17"), Color("#3f5a30")], 27: [Color("#17141d"), Color("#5a5168")], 9: [Color("#6e5a3a"), Color("#b39a68")],
+	28: [Color("#3a3826"), Color("#8a8460")],
 }
+## Water drawn over ground code 10 (MapGenerator.G_DEEP) is deep: the open sea, the middle of a lake.
+const DEEP_WATER := Color(0.07, 0.19, 0.33)
 const WOOD := Color("#7a5534")
 const WOOD_DARK := Color("#4a321f")
 const STONE := Color("#8a8690")
@@ -95,6 +98,13 @@ static func draw_floor(ci: CanvasItem, r: Rect2, code: int, x: int, y: int, deta
 			for i in 5:
 				var p := o + Vector2(fposmod(n * 41.0 * (i + 1), 0.8) + 0.1, fposmod(n * 29.0 * (i + 2), 0.8) + 0.1) * s
 				ci.draw_line(p, p + Vector2(s * 0.18, s * 0.05 * (1 if i % 2 == 0 else -1)), dk, maxf(1.0, s / 50.0))
+		9:  # sand: wind ripples and a shell or two
+			var dk := Color(base.darkened(0.12), a)
+			for i in 2:
+				var yy := s * (0.3 + i * 0.4 + fposmod(n * 7.0, 0.1))
+				ci.draw_arc(o + Vector2(s * 0.5, yy + s * 0.6), s * 0.62, -PI * 0.68, -PI * 0.32, 8, dk, maxf(1.0, s / 48.0))
+			if n > 0.85:
+				ci.draw_circle(o + Vector2(fposmod(n * 31.0, 0.7) + 0.15, fposmod(n * 17.0, 0.7) + 0.15) * s, s * 0.05, Color("#efe4d0", a))
 		8:  # woven leaf-wood: curved boards
 			var lt := Color(base.lightened(0.12), a)
 			for i in 2:
@@ -366,6 +376,16 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 			ci.draw_circle(c + Vector2(rad * 0.28, rad * 0.1), rad * 0.5, Color("#3a6a32"))
 			if detail:
 				ci.draw_circle(c + Vector2(-rad * 0.3, -rad * 0.3), rad * 0.22, Color("#4f7d40"))
+		"palm":
+			# A palm seen from above: fronds fanning out from the crown.
+			ci.draw_circle(c + Vector2(s * 0.08, s * 0.1), s * 0.36, Color(0, 0, 0, 0.25))
+			for i in 7:
+				var ang := TAU * i / 7.0 + 0.3
+				var tip := c + Vector2(cos(ang), sin(ang)) * s * 0.46
+				ci.draw_line(c, tip, Color("#2f6a2a"), maxf(2.0, s / 9.0))
+				if detail:
+					ci.draw_line(c, c + (tip - c) * 0.7, Color("#4f9a3e"), maxf(1.0, s / 22.0))
+			ci.draw_circle(c, s * 0.1, Color("#6b4a2a"))
 		"plant", "flowers":
 			ci.draw_circle(c, s * 0.18, Color("#2f5a2a"))
 			ci.draw_circle(c + Vector2(-s * 0.08, -s * 0.05), s * 0.1, Color("#4f8a40"))

@@ -1247,7 +1247,8 @@ func _stream_update(events: Array, toward: Array = []) -> Vector2i:
 	for f in res.get("foes", []):
 		var probe := CombatantFactory.from_monster("probe", str(f.mid))
 		var at: Vector2i = f.pos
-		if not _fits(probe, at, "", true):
+		# (A sea creature only in the water.)
+		if not _fits(probe, at, "", true) or not MapStream.medium_ok(engine, probe, at):
 			continue
 		var cid := add_monster(str(f.mid), at)
 		# A wandering group knows its own: when one is seen or attacked, the rest come too (Adventure).
@@ -4989,6 +4990,12 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 		if cost == "action" and not engine.can_pay(c, "action"):
 			_tell(peer, "That takes an action, and %s has none left." % c.name)
 			return
+	# Magical Tinkering in a fight takes an action.
+	if fighting and not dm and op == "tinker" and str(req.get("prop", "")) != "":
+		if not engine.is_turn_of(c) or not engine.can_pay(c, "action"):
+			_tell(peer, "Magical Tinkering takes an action on your turn.")
+			return
+		cost = "action"
 	# Copying a spell takes game time (2 hours per level, 2 minutes with the Wizardly Quill): not if a raid or
 	# the season's boss would arrive before the ink is dry.
 	var copy_time := 0
@@ -5049,6 +5056,11 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 				engine.log_line("[color=#c8a0ff]%s infuses %s with %s.[/color]" % [c.name, Inventory.display_name(e) if not e.is_empty() else "an item", Data.pretty(inf)])
 		"store":
 			engine.log_line("[color=#c8a0ff]%s casts %s into the ring.[/color]" % [c.name, str(Data.spell(str(req.get("spell", ""))).get("name", "a spell"))])
+		"ssi":
+			engine.log_line("[color=#c8a0ff]%s stores %s in %s (Spell-Storing Item).[/color]" % [c.name, str(Data.spell(str(req.get("spell", ""))).get("name", "a spell")), Inventory.display_name(Inventory.find(c, str(req.get("uid", ""))))])
+		"tinker":
+			if str(req.get("prop", "")) != "":
+				engine.log_line("%s tinkers with %s: it now %s (Magical Tinkering)." % [c.name, Inventory.display_name(e) if not e.is_empty() else "an object", str(Inventory.TINKER.get(str(req.prop), ""))])
 		"attune":
 			match str(e.get("pend", "")):
 				"on":
@@ -6105,7 +6117,7 @@ func _spawn_quest(q: Dictionary) -> void:
 			var probe := CombatantFactory.from_monster("probe", str(m[0]))
 			var spot := _fit_near(probe, at + Vector2i((i % 3) * 2 - 2, (i / 3) * 2 - 1))
 			i += 1
-			if not _fits(probe, spot, "", true):
+			if not _fits(probe, spot, "", true) or not MapStream.medium_ok(engine, probe, spot):
 				continue
 			var mc: Dictionary = engine.C(add_monster(str(m[0]), spot))
 			mc.quest = str(q.id)

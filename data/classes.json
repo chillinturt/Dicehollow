@@ -43,7 +43,7 @@
   "cantrips":[2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4],
   "known":[4,5,6,7,8,9,10,11,12,14,15,15,16,18,19,19,20,22,22,22],
   "subclass_level":3,"subclass_label":"Bard College","asi_levels":[4,8,12,16,19],
-  "features":{"1":["spellcasting","bardic_inspiration"],"2":["jack_of_all_trades","song_of_rest","magical_inspiration"],"3":["expertise"],"5":["font_of_inspiration"],"6":["countercharm"],"10":["expertise","magical_secrets"],"20":["superior_inspiration"]},
+  "features":{"1":["spellcasting","bardic_inspiration"],"2":["jack_of_all_trades","song_of_rest","magical_inspiration"],"3":["expertise"],"5":["font_of_inspiration"],"6":["countercharm"],"10":["expertise","magical_secrets"],"14": ["magical_secrets"],"18": ["magical_secrets"],"20":["superior_inspiration"]},
   "default_equipment":{"armor":"leather","shield":false,"weapons":["rapier","dagger"]},
   "subclasses":[
    {"id":"lore","name":"College of Lore","source":"PHB","features":{"3":["cutting_words","bonus_proficiencies"],"6":["additional_magical_secrets"],"14":["peerless_skill"]}},
@@ -229,7 +229,7 @@
   "cantrips":[2,2,2,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4],
   "known":[2,3,4,5,6,7,8,9,10,10,11,11,12,12,13,13,14,14,15,15],
   "subclass_level":1,"subclass_label":"Otherworldly Patron","asi_levels":[4,8,12,16,19],
-  "features":{"1":["pact_magic"],"2":["eldritch_invocations"],"3":["pact_boon"],"11":["mystic_arcanum"],"20":["eldritch_master"]},
+  "features":{"1":["pact_magic"],"2":["eldritch_invocations"],"3":["pact_boon"],"11":["mystic_arcanum"],"13":["mystic_arcanum"],"15":["mystic_arcanum"],"17":["mystic_arcanum"],"20":["eldritch_master"]},
   "default_equipment":{"armor":"leather","shield":false,"weapons":["light_crossbow","dagger"]},
   "subclasses":[
    {"id":"fiend","name":"The Fiend","source":"PHB","features":{"1":["dark_ones_blessing"],"6":["dark_ones_own_luck"],"10":["fiendish_resilience"],"14":["hurl_through_hell"]},

@@ -160,7 +160,8 @@ func _world() -> void:
 	for rx in range(-6, 7):
 		for ry in range(-6, 7):
 			var tr := Adventure.region_terrain(st, Vector2i(rx, ry))
-			if tr in ["arctic", "swamp", "mountain"] and other.x == 999:
+			# (A dry chunk of it: not one the sea covers.)
+			if tr in ["arctic", "swamp", "mountain"] and other.x == 999 and Adventure.chunk_terrain(st, Vector2i(rx * Adventure.REGION + 2, ry * Adventure.REGION)) == tr:
 				other = Vector2i(rx * Adventure.REGION + 2, ry * Adventure.REGION)
 	if other.x != 999:
 		var oc := MapStream.chunk(st, other.x, other.y)

@@ -266,10 +266,17 @@ func _pre_buffs(c: Dictionary) -> void:
 		if not a.enabled or a.cost != "bonus":
 			continue
 		match a.id:
-			"rage", "bladesong", "fighting_spirit", "radiant_soul", "living_legend", "giants_might", "zealous_presence", "astral_arms":
+			"rage", "bladesong", "fighting_spirit", "radiant_soul", "living_legend", "giants_might", "zealous_presence", "astral_arms", "frost_rune", "hill_rune", "storm_rune", "unbreakable_majesty", "trance_of_order", "awakened_astral_self":
 				if close:
 					eng.execute(c.id, a.id, {})
 					return
+			# Echo Knight: an echo beside the nearest enemy, to strike from.
+			"manifest_echo":
+				if eng.echoes_of(c).is_empty() and eng.dist(c, near) <= 20:
+					var spot := _echo_spot(c, near)
+					if spot.x >= 0:
+						eng.execute(c.id, a.id, {"cell": spot})
+						return
 			"vow_of_enmity", "hexblades_curse":
 				if eng.dist(c, near) <= int(a.range):
 					eng.execute(c.id, a.id, {"targets": [near.id]})
@@ -326,9 +333,42 @@ func _candidate_cells(c: Dictionary, t: Dictionary, rng: int, reach: Dictionary,
 	c.pos = saved
 	return best
 
+## An open space within 15 ft of Echo Knight `c` and beside creature `t`, or (-1, -1).
+func _echo_spot(c: Dictionary, t: Dictionary) -> Vector2i:
+	var best := Vector2i(-1, -1)
+	for q in eng.occupied_cells(t):
+		for dx in [-1, 0, 1]:
+			for dy in [-1, 0, 1]:
+				var p: Vector2i = q + Vector2i(dx, dy)
+				if not eng.in_bounds(p) or eng.blocks_move(p) or not eng.creature_at(p).is_empty() or eng.dist_to_cell(c, p) > 15:
+					continue
+				if best.x < 0 or eng.dist_to_cell(c, p) < eng.dist_to_cell(c, best):
+					best = p
+	return best
+
+## An attack made from an Echo Knight's echo: targets in reach of the echo, no moving.
+func _eval_echo_attack(c: Dictionary, a: Dictionary) -> Dictionary:
+	var best = {}
+	for t in eng.enemies_of(c):
+		if not eng._echo_reach_ok(c, t, a.atk):
+			continue
+		var e: Dictionary = eng.echo_of(c, t.pos)
+		var saved: Vector2i = c.pos
+		c.pos = e.pos
+		var adv = eng.attack_advantage(c, t, a.atk.get("melee", true), a.atk)
+		c.pos = saved
+		var ev: float = eng.hit_chance(int(a.atk.get("to_hit", 0)), eng.eff_ac(t), adv) * _avg_parts(a.atk.get("damage", []))
+		# A little less than the same attack from where the fighter stands, so it prefers its own space.
+		ev = _target_value(c, t, ev) - 0.25
+		if best.is_empty() or ev > best.value:
+			best = {"aid": a.id, "value": ev, "targets": [t.id]}
+	return best
+
 func _evaluate(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 	match a.kind:
 		"weapon":
+			if a.get("from_echo", false):
+				return _eval_echo_attack(c, a)
 			return _eval_attack(c, a, reach, [a.atk])
 		"multiattack":
 			var atks: Array = []
@@ -626,6 +666,8 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 		return _eval_repeat(c, a, reach)
 	if a.id == "swift_quiver":
 		return _eval_attack(c, a, reach, [a.atk, a.atk])
+	if a.get("from_echo", false):
+		return _eval_echo_attack(c, a)
 	if a.has("atk"):
 		return _eval_attack(c, a, reach, [a.atk])
 	match a.id:
@@ -697,6 +739,13 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 			if c.temp_hp == 0 and c.hp < c.max_hp:
 				return {"aid": a.id, "value": 4.0}
 		# Subclass actions from the 2026-11 audit.
+		"bulwark_of_force":
+			var under := 0
+			for o in eng.allies_of(c):
+				if eng.dist(c, o) <= 30 and o.hp > 0 and o.hp < o.max_hp * 0.6:
+					under += 1
+			if under >= 2 and not eng.has_tag(c, "bulwark_of_force"):
+				return {"aid": a.id, "value": 3.0 * under}
 		"wholeness_of_body", "unearthly_recovery", "indestructible_life", "empty_body":
 			if c.hp < c.max_hp * 0.4:
 				return {"aid": a.id, "value": 9.0}
@@ -714,6 +763,110 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 				return {"aid": a.id, "value": 5.0, "targets": [nt3.id]}
 		"quivering_palm_end":
 			return {"aid": a.id, "value": 12.0}
+		# Bard colleges and barbarian paths (2026-12 audit).
+		"animating_performance":
+			var nfoe: Dictionary = _nearest_enemy(c)
+			if not nfoe.is_empty() and eng.companions_of(c).filter(func(o): return o.get("dancing", false)).is_empty():
+				var aim: Vector2i = nfoe.pos if eng.dist(c, nfoe) <= 30 else c.pos
+				return {"aid": a.id, "value": 8.0, "aim": aim}
+		"shadow_lore":
+			var big: Dictionary = {}
+			for o in eng.enemies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= 30 and not eng.has_cond(o, "charmed") and (big.is_empty() or int(o.hp) > int(big.hp)):
+					big = o
+			if not big.is_empty() and int(big.hp) >= 30:
+				return {"aid": a.id, "value": 7.0, "targets": [big.id]}
+		# Warlock patrons (2026-12 audit).
+		"dark_delirium":
+			var dd: Dictionary = {}
+			for o in eng.enemies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= 60 and eng.can_see(c, o) and not eng.has_cond(o, "charmed") and not eng.has_cond(o, "frightened") and (dd.is_empty() or int(o.hp) > int(dd.hp)):
+					dd = o
+			if not dd.is_empty() and int(dd.hp) >= 25 and c.conc.is_empty():
+				return {"aid": a.id, "value": 7.0, "targets": [dd.id], "opts": {"mode": "charmed"}}
+		"bolstering_magic":
+			if not eng.has_tag(c, "bolstered") and not _nearest_enemy(c).is_empty():
+				return {"aid": a.id, "value": 2.0, "targets": [c.id], "opts": {"mode": "bolster"}}
+		# Wizard traditions (2026-12 audit).
+		"event_horizon":
+			var held := 0
+			for o in eng.enemies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= 30:
+					held += 1
+			if held >= 2 and c.conc.is_empty():
+				return {"aid": a.id, "value": 5.0 * held}
+		"command_undead":
+			var und: Dictionary = {}
+			for o in eng.enemies_of(c):
+				if o.hp >= 15 and str(o.get("type", "")) == "undead" and eng.dist(c, o) <= 60 and eng.can_see(c, o) and eng.los(c, o) and (und.is_empty() or o.hp > und.hp):
+					und = o
+			if not und.is_empty() and not eng.all_combatants().any(func(o): return o.get("effects", []).any(func(e): return e.get("cmd_undead", false) and str(e.get("src", "")) == c.id)):
+				return {"aid": a.id, "value": 7.0, "targets": [und.id]}
+		"mt_panacea":
+			for o in eng.allies_of(c):
+				if o.hp > 0 and o.hp < o.max_hp * 0.25 and eng.dist(c, o) <= 5:
+					return {"aid": a.id, "value": 12.0, "targets": [o.id]}
+		# Artificer specialists and sorcerous origins (2026-12 audit).
+		"hound_of_ill_omen":
+			if eng.all_combatants().any(func(o): return str(o.get("hound_of", "")) == str(c.id) and not o.dead):
+				return {}
+			var quarry: Dictionary = {}
+			for o in eng.enemies_of(c):
+				if o.hp >= 25 and eng.dist(c, o) <= 120 and eng.can_see(c, o) and (quarry.is_empty() or o.hp > quarry.hp):
+					quarry = o
+			if not quarry.is_empty():
+				return {"aid": a.id, "value": 6.0, "targets": [quarry.id]}
+		"umbral_form":
+			var nu: Dictionary = _nearest_enemy(c)
+			if c.hp < c.max_hp * 0.5 and not nu.is_empty() and eng.dist(c, nu) <= 30:
+				return {"aid": a.id, "value": 8.0}
+		"draconic_presence":
+			var dn := 0
+			for o in eng.enemies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= 60 and not "frightened" in o.get("cond_immune", []):
+					dn += 1
+			if dn >= 2 and c.conc.is_empty():
+				return {"aid": a.id, "value": 4.0 * dn, "opts": {"mode": "fear"}}
+		"bastion_of_law":
+			if eng.all_combatants().any(func(o): return o.get("effects", []).any(func(e): return e.get("tag", "") == "bastion" and str(e.get("src", "")) == str(c.id))):
+				return {}
+			var ward: Dictionary = {}
+			for o in eng.allies_of(c):
+				if o.hp > 0 and eng.dist(c, o) <= 30 and o.hp < o.max_hp * 0.6 and (ward.is_empty() or float(o.hp) / o.max_hp < float(ward.hp) / ward.max_hp):
+					ward = o
+			if not ward.is_empty() and eng.res_left(c, "sorcery_points") >= 2:
+				return {"aid": a.id, "value": 5.0, "targets": [ward.id], "opts": {"dice": str(mini(3, eng.res_left(c, "sorcery_points")))}}
+		"clockwork_cavalcade":
+			var best_aim := Vector2i(-1, -1)
+			var best_need := 0
+			for o in eng.allies_of(c, false):
+				if o.hp >= o.max_hp or eng.dist(c, o) > 30:
+					continue
+				var cells: Array = eng.area_cells(c, {"shape": "cube", "size": 30}, o.pos, true)
+				var need := 0
+				for v in eng.creatures_in_cells(cells, c.id):
+					if not eng.hostile(c, v):
+						need += maxi(0, int(v.max_hp) - maxi(0, int(v.hp)))
+				if need > best_need:
+					best_need = need
+					best_aim = o.pos
+			if best_need >= 40:
+				return {"aid": a.id, "value": 3.0 + best_need / 10.0, "aim": best_aim}
+		"detonate_cannon":
+			for o in eng.companions_of(c):
+				if str(o.get("cannon", "")) == "" or eng.dist(c, o) > 60:
+					continue
+				var foes := 0
+				var friends := 0
+				for v in eng.all_combatants():
+					if v.id == o.id or not eng.alive(v) or not v.has("pos") or eng.dist(v, o) > 20:
+						continue
+					if eng.hostile(c, v):
+						foes += 1
+					else:
+						friends += 1
+				if foes >= 2 and friends == 0:
+					return {"aid": a.id, "value": 5.0 * foes, "aim": o.pos}
 		# Paladin capstones and Sacred Weapon: once a fight is close.
 		"holy_nimbus", "elder_champion", "avenging_angel", "invincible_conqueror", "sacred_weapon":
 			var nt = _nearest_enemy(c)

@@ -4340,17 +4340,20 @@ func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 		"ally_other":
 			if eng.hostile(c, o) or o.id == c.id or o.death.dead: return false
 		"ally_dead":
-			if eng.hostile(c, o) or not eng.revivable(o): return false
+			# Master Transmuter's Restore Life (long_dead) has no one-minute limit.
+			if eng.hostile(c, o) or not (eng.revivable(o) or (a.get("long_dead", false) and o.death.dead)): return false
 		"creature":
 			if not eng.alive(o): return false
 		_:
 			return false
-	if int(a.range) > 0 and eng.dist(c, o) > int(a.range):
+	# Manifest Mind (Order of Scribes): a wizard spell can reach from the spectral mind's space.
+	var via_mind: bool = a.get("kind", "") == "spell" and o.id != c.id and eng._cast_from_mind(c, a, o.pos, o)
+	if int(a.range) > 0 and eng.dist(c, o) > int(a.range) and not via_mind:
 		# A touch spell can go through the caster's familiar, if it is beside the target.
 		return not eng.touch_courier(c, a, o).is_empty()
 	if o.id != c.id and eng.sight_needed(a) and not eng.can_see(c, o):
 		return false
-	return o.id == c.id or eng.los(c, o)
+	return o.id == c.id or eng.los(c, o) or via_mind
 
 func _preview_at(cell: Vector2i) -> void:
 	var eng: CombatEngine = Session.vengine
@@ -4392,7 +4395,7 @@ func _preview_at(cell: Vector2i) -> void:
 				_show_tip(txt, Color("#ff9c8f") if friends > 0 else UIKit.GOLD)
 			else:
 				map_view.area_cells = [cell]
-			if a.target == "point" and int(a.range) > 0 and eng.dist_to_cell(c, cell) > int(a.range):
+			if a.target == "point" and int(a.range) > 0 and eng.dist_to_cell(c, cell) > int(a.range) and not a.get("no_los", false) and not (a.get("kind", "") == "spell" and eng._cast_from_mind(c, a, cell, {})):
 				_show_tip("[color=#ff9c8f]Out of range[/color] (%d ft max)" % int(a.range), UIKit.BAD)
 		elif a.target == "object":
 			var ob: Dictionary = MapObjects.target_at(eng, c, a, cell) if Fog.cell_visible(fog_view, eng, cell) else {}
@@ -4583,7 +4586,13 @@ func _on_action_pressed(a: Dictionary) -> void:
 	if a.kind == "spell" and a.slots.size() > 1 and not pending.has("slot_chosen"):
 		var items: Array = []
 		for L in a.slots:
-			items.append([L, "Cast at level %d%s" % [L, "" if L == a.level else "  (upcast)"]])
+			var free_txt := ""
+			if int(a.get("free_at", 0)) == int(L):
+				free_txt = "  (no slot: %s)" % ("Signature Spell" if str(a.get("free_res", "")) != "" else "Spell Mastery")
+			# A monk's ki spells (Searing Arc Strike): ki instead of a slot.
+			if int(a.get("ki_cost", 0)) > 0:
+				free_txt = "  (%d ki)" % (int(a.ki_cost) + int(L) - int(a.level))
+			items.append([L, "Cast at level %d%s%s" % [L, "" if L == a.level else "  (upcast)", free_txt]])
 		UIKit.popup_choice(ui, a.name, items, func(L): _resume_action(a, {"slot": L, "slot_chosen": true}))
 		return
 	var slot: int = pending.get("slot", a.slots[0] if a.get("slots", []).size() > 0 else 0)
@@ -4716,6 +4725,9 @@ func _dtype_options(c: Dictionary, a: Dictionary, slot: int) -> Array:
 func _max_targets(a: Dictionary) -> int:
 	var n = int(a.get("max_targets", 1)) + int(a.get("targets_per_slot", 0)) * maxi(0, int(pending.get("slot", 0)) - int(a.get("level", 0)))
 	var c = Session.vengine.C(control_cid)
+	# Split Enchantment (Enchantment 10th): a second creature.
+	if a.get("split", false) and n == 1:
+		n = 2
 	if str(c.get("toggles", {}).get("metamagic", "")) == "twinned":
 		n += 1
 	n = maxi(n, _shots(a))

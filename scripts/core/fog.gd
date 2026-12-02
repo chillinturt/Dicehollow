@@ -62,7 +62,7 @@ static func special_sight_ft(c: Dictionary) -> int:
 	re.compile("(darkvision|blindsight|tremorsense|truesight)\\s*(\\d+)")
 	for m in re.search_all(Lighting.senses_text(c)):
 		best = maxi(best, int(m.get_string(2)))
-	if "devils_sight" in c.get("invocations", []):
+	if Lighting.devils_sight(c):
 		best = maxi(best, 120)
 	return best
 

@@ -15,8 +15,8 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 0,
-    "summary": "Raise a Small or Medium corpse or bones as a zombie or skeleton that obeys you for 24 hours; two more undead per slot above 3rd.",
-    "combat": null
+    "summary": "Raise the body of a slain Small or Medium humanoid within 10 ft as a skeleton or zombie that obeys you for 24 hours; two more per slot above 3rd. With no body in reach, the casting instead keeps control of up to four undead you raised (two more per slot above 3rd) for another 24 hours.",
+    "combat": {"special": "raise_undead", "target": "self", "raise": {"tiers": [[3, {"skeleton": 1, "zombie": 1}]], "per_slot": 2, "reassert": 4, "reassert_per_slot": 2}}
   },
   {
     "id": "ashardalons_stride",
@@ -5419,8 +5419,8 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 0,
-    "summary": "Raise up to three ghouls (or ghasts, wights, mummies at higher slots) under your control for 24 hours.",
-    "combat": null
+    "summary": "At night, raise up to three bodies of slain Small or Medium humanoids within 10 ft as ghouls that obey you for 24 hours: four at a 7th-level slot; five ghouls or two ghasts or wights at 8th; six ghouls, three ghasts or wights, or two mummies at 9th. With no body in reach, the casting keeps control of as many undead you made this way.",
+    "combat": {"special": "raise_undead", "target": "self", "raise": {"tiers": [[6, {"ghoul": 3}], [7, {"ghoul": 4}], [8, {"ghoul": 5, "ghast": 2, "wight": 2}], [9, {"ghoul": 6, "ghast": 3, "wight": 3, "mummy": 2}]], "reassert": 3, "reassert_per_slot": 1}}
   },
   {
     "id": "disintegrate",

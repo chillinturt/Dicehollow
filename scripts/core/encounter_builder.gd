@@ -58,7 +58,23 @@ const HABITATS := {
 		"hill_giant", "ogre", "ettin", "orc", "goblin", "hobgoblin", "kobold", "gorgon", "basilisk", "air_elemental", "earth_elemental",
 		"giant_elk", "lion", "giant_hyena", "gnoll", "dire_wolf", "wolf", "scout", "veteran", "bandit", "bandit_captain", "giant_ape", "oni",
 		"red_dragon_wyrmling", "adult_red_dragon", "young_blue_dragon", "blue_dragon_wyrmling", "adult_blue_dragon"],
+	# The open sea of an Adventure map: what lives under the waves.
+	"ocean": ["reef_shark", "hunter_shark", "giant_shark", "killer_whale", "plesiosaurus", "swarm_of_quippers", "giant_octopus", "merrow",
+		"sahuagin", "water_elemental"],
+	# Beaches, shallows and islands: the sea's creatures and the land's, and those at home in both.
+	"coast": ["giant_crab", "sahuagin", "merrow", "reef_shark", "hunter_shark", "giant_octopus", "plesiosaurus", "harpy", "bandit",
+		"bandit_captain", "thug", "scout", "veteran", "giant_eagle", "constrictor_snake", "giant_poisonous_snake", "crocodile", "water_elemental",
+		"swarm_of_quippers"],
+	# Lakes and rivers.
+	"lake": ["quipper", "swarm_of_quippers", "giant_frog", "giant_toad", "crocodile", "constrictor_snake", "giant_constrictor_snake",
+		"giant_poisonous_snake", "lizardfolk", "merrow", "water_elemental", "plesiosaurus", "black_bear", "brown_bear", "giant_elk", "will_o_wisp"],
 }
+## Habitats with water to swim in: where a sea creature without a habitat of its own lives.
+const WATER_HABITATS := ["ocean", "coast", "lake"]
+## Water cells a map needs before sea creatures may be picked for it.
+const WATER_NEEDED := 12
+## Harmless sea life that never makes a wandering monster.
+const NOT_WILD := ["sea_horse"]
 const TYPE_HABITATS := {
 	"aberration": ["dungeon", "cave", "swamp"], "beast": ["forest", "swamp", "mountain", "arctic", "cave"],
 	"construct": ["dungeon", "town"], "dragon": ["mountain", "cave", "forest", "swamp", "arctic"],
@@ -168,12 +184,24 @@ static func party_profile(party: Array) -> Dictionary:
 
 static func habitats_of(m: Dictionary) -> Array:
 	var out: Array = []
+	if str(m.get("id", "")) in NOT_WILD:
+		return out
 	for h in HABITATS:
 		if str(m.get("id", "")) in HABITATS[h]:
 			out.append(h)
 	if out.is_empty():
-		out = TYPE_HABITATS.get(str(m.get("type", "")), [])
+		# A fish isn't a forest beast: a sea creature belongs in the water.
+		out = WATER_HABITATS.duplicate() if aquatic(m) else TYPE_HABITATS.get(str(m.get("type", "")), [])
 	return out
+
+## A sea creature: it swims, and has no land speed worth the name (10 ft or less: a quipper, an octopus, a
+## shark, a merrow). It is only ever placed in water. Works on a monster entry or a combatant.
+static func aquatic(m: Dictionary) -> bool:
+	return int(m.get("swim", 0)) > 0 and int(m.get("speed", 30)) <= 10
+
+## Whether `m` may start in water (it swims or flies).
+static func wets_ok(m: Dictionary) -> bool:
+	return int(m.get("swim", 0)) > 0 or int(m.get("fly", 0)) > 0
 
 ## Monsters allowed by the settings. Falls back to ignoring the habitat when it leaves nothing.
 static func pool(settings: Dictionary, max_xp: int) -> Array:
@@ -182,11 +210,16 @@ static func pool(settings: Dictionary, max_xp: int) -> Array:
 	var habitat: bool = settings.get("match_habitat", true)
 	var allow_custom: bool = settings.get("allow_custom", true)
 	var exclude: Array = settings.get("exclude", [])
+	# "no_aquatic": no water to put a sea creature in. "no_land": nothing but water (only swimmers and fliers).
+	var no_aquatic: bool = settings.get("no_aquatic", false)
+	var no_land: bool = settings.get("no_land", false)
 	var out: Array = []
 	var loose: Array = []
 	for m in Data.monsters_sorted():
 		var mid := str(m.id)
-		if mid in exclude or mid == "commoner" or mid == "cat":
+		if mid in exclude or mid == "commoner" or mid == "cat" or mid in NOT_WILD:
+			continue
+		if (no_aquatic and aquatic(m)) or (no_land and not wets_ok(m)):
 			continue
 		if not allow_custom and Data.custom_monsters.has(mid):
 			continue

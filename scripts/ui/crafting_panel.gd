@@ -228,9 +228,11 @@ func _scroll_sections(c: Dictionary, sh: Dictionary) -> void:
 		return
 	var arcana: bool = "arcana" in Rules.derive(sh).get("skill_prof", [])
 	var scriv: bool = Crafting.is_master_scrivener(sh)
+	var adept: bool = Crafting.is_item_adept(sh)
 	_body.add_child(UIKit.header("📜 Scribe a spell scroll", 16))
 	_body.add_child(_wl("Xanathar's Guide: you need proficiency in Arcana and the spell prepared (or known) on each day of the work. The gold pays for inks and parchment when you start. 1st level: 1 day, 25 gp · 2nd: 3 days, 250 gp · 3rd: 5 days, 500 gp · 4th: 10 days, 2,500 gp · 5th: 20 days, 5,000 gp…" +
-		(" Your Wizardly Quill halves the gold and the time (Master Scrivener)." if scriv else ""), 12))
+		(" Your Wizardly Quill halves the gold and the time (Master Scrivener)." if scriv else "") +
+		(" Magic Item Adept: scrolls up to 3rd level (common and uncommon) take a quarter of the time and half the gold." if adept else ""), 12))
 	if not arcana:
 		_body.add_child(_wl("You aren't proficient in Arcana, so you can't scribe scrolls.", 12, Color("#e8b84a")))
 		return
@@ -247,8 +249,8 @@ func _scroll_sections(c: Dictionary, sh: Dictionary) -> void:
 		var row := UIKit.hbox(6)
 		row.add_child(UIKit.expand(UIKit.lbl("Scroll of %s" % str(sp.name), 14, UIKit.INK)))
 		row.add_child(UIKit.lbl("cantrip" if lv == 0 else "level %d" % lv, 12, UIKit.MUTED))
-		var cost: int = Crafting.scribe_cost(lv, scriv)
-		var h: int = Crafting.scribe_halves(lv, scriv)
+		var cost: int = Crafting.scribe_cost(lv, scriv, adept)
+		var h: int = Crafting.scribe_halves(lv, scriv, adept)
 		row.add_child(UIKit.lbl("%s · %s" % [Inventory.fmt_cp(cost), Crafting.fmt_halves(h)], 12, UIKit.GOLD))
 		var b := UIKit.btn("Scribe", func(): _ask({"op": "scribe", "spell": str(sid)}),
 			"Pay %s for inks and parchment; %s of work." % [Inventory.fmt_cp(cost), Crafting.fmt_halves(h)])

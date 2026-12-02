@@ -255,7 +255,9 @@ static func steel_defender(id: String, owner_c: Dictionary) -> Dictionary:
 	_summon_common(c, owner_c)
 	c.max_hp = 2 + intm + 5 * lv
 	c.hp = c.max_hp
-	c.ac = 15
+	# Improved Defender (Battle Smith 15th): +2 AC. Deflect Attack is its reaction (EngineBase._roll_attack_at).
+	c.ac = 17 if owner_c.get("features", {}).has("improved_defender") else 15
+	c.steel_defender = true
 	c.speed = 40
 	c.scores = {"str": 14, "dex": 12, "con": 14, "int": 4, "wis": 10, "cha": 6}
 	c.mods = {"str": 2, "dex": 1, "con": 2, "int": -3, "wis": 0, "cha": -2}
@@ -268,6 +270,66 @@ static func steel_defender(id: String, owner_c: Dictionary) -> Dictionary:
 	c.attacks = [{"id": "rend", "name": "Force-Empowered Rend", "melee": true, "to_hit": atk_bonus,
 		"damage": [{"dice": "1d8+%d" % pb, "type": "force"}], "reach": 5, "range": 0, "long_range": 0, "magic": true, "props": [], "monster": true}]
 	c.summary = "Construct companion of %s" % owner_c.name
+	return c
+
+## Dancing Item (College of Creation 6th, TCoE p.32): the object Animating Performance brings to life for an hour.
+## Large construct, AC 16, 10 + 5 x bard level HP, speed 30 ft and fly 30 ft, immune to poison and psychic damage
+## and to being charmed, exhausted, poisoned or frightened. Force-Empowered Slam: the bard's spell attack, 1d10 + PB
+## force. It acts right after the bard, as the bard's player directs (the bonus-action command and Irrepressible
+## Dance's speed change are left to the table).
+static func dancing_item(id: String, owner_c: Dictionary, spell_attack: int) -> Dictionary:
+	var c = _base(id, "Dancing Item")
+	_summon_common(c, owner_c)
+	var lv: int = int(owner_c.get("class_levels", {}).get("bard", 6))
+	var pb: int = int(owner_c.get("prof", 2))
+	c.size = "large"
+	c.sz = SIZE_CELLS.get("large", 2)
+	c.max_hp = 10 + 5 * lv
+	c.hp = c.max_hp
+	c.ac = 16
+	c.speed = 30
+	c.fly = 30
+	c.scores = {"str": 18, "dex": 14, "con": 16, "int": 4, "wis": 10, "cha": 6}
+	c.mods = {"str": 4, "dex": 2, "con": 3, "int": -3, "wis": 0, "cha": -2}
+	c.save_bonus = {"str": 4, "dex": 2 + pb, "con": 3, "int": -3, "wis": pb, "cha": -2}
+	c.init_bonus = 2
+	c.immune = ["poison", "psychic"]
+	c.cond_immune = ["charmed", "exhaustion", "poisoned", "frightened"]
+	c.type = "construct"
+	c.color = "#c8a0ff"
+	c.attacks = [{"id": "slam", "name": "Force-Empowered Slam", "melee": true, "to_hit": spell_attack,
+		"damage": [{"dice": "1d10+%d" % pb, "type": "force"}], "reach": 5, "range": 0, "long_range": 0, "magic": true, "props": [], "monster": true}]
+	c.dancing = true
+	c.vanishes = true
+	c.dismissable = true
+	c.summary = "Dancing Item animated by %s (Animating Performance)" % owner_c.name
+	return c
+
+## Manifest Echo (Echo Knight 3rd, EGtW p.183): a translucent gray image of the fighter. AC 14 + proficiency bonus,
+## 1 hit point, immune to all conditions, the fighter's saving throw bonuses. It doesn't act or take turns: the
+## fighter moves it (bonus action) and attacks from its space. Taken off the map when it drops to 0 HP.
+static func echo(id: String, owner_c: Dictionary) -> Dictionary:
+	var c = _base(id, "Echo")
+	_summon_common(c, owner_c)
+	c.max_hp = 1
+	c.hp = 1
+	c.ac = 14 + int(owner_c.prof)
+	c.speed = 30
+	c.size = "medium"
+	c.scores = owner_c.get("scores", {}).duplicate()
+	c.mods = owner_c.get("mods", {}).duplicate()
+	c.save_bonus = owner_c.get("save_bonus", {}).duplicate()
+	c.cond_immune = ["blinded", "charmed", "deafened", "exhaustion", "frightened", "grappled", "incapacitated", "invisible",
+		"paralyzed", "petrified", "poisoned", "prone", "restrained", "stunned", "unconscious"]
+	c.immune = []
+	c.color = "#9aa7c7"
+	c.portrait = owner_c.get("portrait", "")
+	c.type = "construct"
+	c.echo = true
+	c.vanishes = true
+	c.no_attack = true
+	c.dismissable = false
+	c.summary = "Echo of %s (AC %d, 1 HP; immune to conditions)" % [owner_c.name, c.ac]
 	return c
 
 ## Beasts a Beast Master ranger can pick (PHB p.93): challenge rating 1/4 or lower, Medium or smaller, with an

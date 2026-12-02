@@ -5,6 +5,8 @@ extends RefCounted
 ## - The country changes as the party travels: the world is cut into regions of REGION × REGION chunks, and
 ##   each region has its own terrain (forest, mountains, swamp, snow, graveyard, caves). The region the party
 ##   starts in keeps the generator's terrain.
+## - Seas with beaches and islands, lakes and rivers lie over the land (see "the waters"); sea creatures live
+##   there, and are only ever placed in water.
 ## - Towns of 2 × 2 chunks stand here and there (one is always just past the first map), with shops the party
 ##   can walk into (a general store, a smithy, an apothecary, a curio shop) and an inn. No monsters spawn there.
 ## - Danger rises with distance from where the party set out: +1 per DANGER_STEP squares (300 ft). Wandering
@@ -152,6 +154,10 @@ static func town_of(st: Dictionary, ck: Vector2i) -> Vector2i:
 		for dy in 2:
 			if _over_first(st, corner + Vector2i(dx, dy)) or site_of(st, corner + Vector2i(dx, dy)) != "":
 				return NO_TOWN
+	# Towns are built on dry land (a coast town is fine).
+	for d in [Vector2i(0, 0), Vector2i(2, 0), Vector2i(0, 2), Vector2i(2, 2), Vector2i(1, 1)]:
+		if sea_value(st, Vector2((corner + d) * MapStream.CHUNK)) < BEACH_TOP:
+			return NO_TOWN
 	return corner
 
 ## What chunk `ck` is: its terrain id ("town" for a town chunk, "underdark" inside a wild start's caves). The
@@ -165,11 +171,197 @@ static func chunk_terrain(st: Dictionary, ck: Vector2i) -> String:
 	var t := region_terrain(st, _region_of(ck))
 	if site != "" and str(MapGenerator.TERRAINS.get(t, {}).get("layout", "")) != "outdoor":
 		return "forest"
+	if site == "":
+		# The sea and its shores, over whatever land the region has.
+		var wt := water_terrain(st, ck)
+		if wt != "":
+			return wt
 	return t
 
-## A terrain's settings (MapGenerator.TERRAINS, or UNDERDARK).
+## A terrain's settings (MapGenerator.TERRAINS, WATER_TERRAINS or UNDERDARK).
 static func terrain_info(terrain: String) -> Dictionary:
-	return UNDERDARK if terrain == "underdark" else MapGenerator.TERRAINS.get(terrain, MapGenerator.TERRAINS.forest)
+	if terrain == "underdark":
+		return UNDERDARK
+	if WATER_TERRAINS.has(terrain):
+		return WATER_TERRAINS[terrain]
+	return MapGenerator.TERRAINS.get(terrain, MapGenerator.TERRAINS.forest)
+
+## The monster habitat of chunk `ck` (EncounterBuilder.HABITATS): its terrain's, or "lake" where lakes and rivers
+## cover much of a land chunk, so what lives there can swim.
+static func chunk_habitat(st: Dictionary, ck: Vector2i) -> String:
+	var terrain := chunk_terrain(st, ck)
+	var hab := str(terrain_info(terrain).get("habitat", terrain))
+	if terrain in ["town", "underdark"] or WATER_TERRAINS.has(terrain):
+		return hab
+	if site_of(st, ck) == "" and int(water_survey(st, ck).get("fresh", 0)) >= 9:
+		return "lake"
+	return hab
+
+# ================================================================ the waters: seas, beaches, islands, lakes, rivers
+
+## Open water across the world of an Adventure map, laid over the regions' land: seas edged with beaches and
+## shallows, archipelagos of small islands out at sea, lakes, and rivers that wind across the country and run
+## down to the sea. All of it is worked out from the world seed and the world cell (noise fields), so it
+## matches up from chunk to chunk however the map grows. The land around where the party set out stays dry
+## (no sea within about 140 squares, no lake or river within 36), and so do towns, the set pieces of a start
+## and the first map, with a strip of beach where the sea comes close. Water is ordinary water terrain: wading
+## or swimming through it costs double for a creature without a swimming speed.
+## Chunks that are mostly sea are "ocean" (or "islands", with land among the waves), chunks the shore runs
+## through are "coast"; each has its own monsters (EncounterBuilder habitats "ocean", "coast", "lake").
+const WATER_TERRAINS := {
+	"ocean": {"name": "Open sea", "layout": "outdoor", "theme": "beach", "habitat": "ocean", "obstacles": 0.2, "difficult": 0.1, "water": 0.0, "pits": 0.0,
+		"cover": 0.1, "rooms": 0, "river": false},
+	"islands": {"name": "Islands", "layout": "outdoor", "theme": "beach", "habitat": "coast", "obstacles": 0.3, "difficult": 0.15, "water": 0.0, "pits": 0.0,
+		"cover": 0.15, "rooms": 0, "river": false},
+	"coast": {"name": "Coast", "layout": "outdoor", "theme": "beach", "habitat": "coast", "obstacles": 0.18, "difficult": 0.2, "water": 0.0, "pits": 0.0,
+		"cover": 0.15, "rooms": 0, "river": false},
+}
+## What a world cell is (water_kind).
+const W_LAND := 0
+const W_SAND := 1       # beach (or an island's shore)
+const W_SHALLOW := 2    # shallow sea by the shore
+const W_SEA := 3        # deep sea
+const W_LAKE := 4
+const W_RIVER := 5
+const W_ISLE := 6       # dry land of an island out at sea
+const WET := [W_SHALLOW, W_SEA, W_LAKE, W_RIVER]
+const SEA_LEVEL := -0.2   # sea noise below this is sea...
+const BEACH_TOP := -0.15  # ...and up to this, beach
+const DRY_MARGIN := 6.0   # squares of dry land kept around a town or a start's set piece
+const HOME_DRY := 36.0    # no lake or river this close to where the party set out
+
+static var _noise_cache := {}
+static var _survey_cache := {}
+
+## The noise fields of world seed `wseed`: [sea, islands, archipelago, lakes, rivers, river bends].
+static func _noises(wseed: int) -> Array:
+	if _noise_cache.has(wseed):
+		return _noise_cache[wseed]
+	var mk := func(salt: String, freq: float, octaves: int) -> FastNoiseLite:
+		var n := FastNoiseLite.new()
+		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		n.seed = hash([wseed, salt, "waters"]) & 0x7fffffff
+		n.frequency = freq
+		n.fractal_type = FastNoiseLite.FRACTAL_FBM if octaves > 1 else FastNoiseLite.FRACTAL_NONE
+		n.fractal_octaves = maxi(1, octaves)
+		return n
+	var out := [mk.call("sea", 0.0035, 4), mk.call("isle", 0.045, 2), mk.call("arch", 0.008, 1), mk.call("lake", 0.012, 2),
+		mk.call("river", 0.0025, 1), mk.call("bend", 0.02, 1)]
+	if _noise_cache.size() > 16:
+		_noise_cache.clear()
+	_noise_cache[wseed] = out
+	return out
+
+## The sea field at world point p (below SEA_LEVEL is sea), raised to dry land around where the party set out.
+static func sea_value(st: Dictionary, p: Vector2) -> float:
+	var n: Array = _noises(_seed(st))
+	var v: float = n[0].get_noise_2d(p.x, p.y)
+	var dh := p.distance_to(_home(st))
+	return v + 0.8 * clampf((260.0 - dh) / 120.0, 0.0, 1.0)
+
+## World rects (cells) that stay dry near chunk `ck`: towns, a start's set pieces (not the road, which fords
+## any water it meets) and a classic first map.
+static func dry_rects(st: Dictionary, ck: Vector2i) -> Array:
+	var out: Array = []
+	var f = st.get("first", [0, 0])
+	if f is Array and f.size() >= 2 and int(f[0]) > 0 and int(f[1]) > 0:
+		out.append(Rect2i(0, 0, int(f[0]), int(f[1])))
+	var ur := underdark_rect(st)
+	if ur.size != Vector2i.ZERO:
+		out.append(ur)
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			var c := ck + Vector2i(dx, dy)
+			var site := site_of(st, c)
+			if town_of(st, c) != NO_TOWN or site in ["camp", "mouth"]:
+				out.append(Rect2i(c * MapStream.CHUNK, Vector2i(MapStream.CHUNK, MapStream.CHUNK)))
+	return out
+
+static func _dry_dist(p: Vector2, dry: Array) -> float:
+	var best := INF
+	for r in dry:
+		var rr: Rect2i = r
+		var dx := maxf(maxf(float(rr.position.x) - p.x, p.x - float(rr.end.x)), 0.0)
+		var dy := maxf(maxf(float(rr.position.y) - p.y, p.y - float(rr.end.y)), 0.0)
+		best = minf(best, Vector2(dx, dy).length())
+	return best
+
+## Whether a river runs through world point p.
+static func _river_at(n: Array, p: Vector2) -> bool:
+	var q := p + Vector2(n[5].get_noise_2d(p.x, p.y), n[5].get_noise_2d(p.x + 517.0, p.y - 311.0)) * 14.0
+	return absf(n[4].get_noise_2d(q.x, q.y)) < 0.012
+
+## What world cell (wx, wy) is: W_LAND, W_SAND, W_SHALLOW, W_SEA, W_LAKE, W_RIVER or W_ISLE. `dry` is
+## dry_rects() for its chunk.
+static func water_kind(st: Dictionary, wx: int, wy: int, dry: Array) -> int:
+	var n: Array = _noises(_seed(st))
+	var p := Vector2(wx + 0.5, wy + 0.5)
+	var dd := _dry_dist(p, dry)
+	var v := sea_value(st, p)
+	if v < SEA_LEVEL:
+		if dd < DRY_MARGIN:
+			return W_SAND
+		# Islands: a few here and there, many where the archipelago field is high.
+		var arch := clampf(n[2].get_noise_2d(p.x, p.y) * 1.6 + 0.2, 0.0, 1.0)
+		var t := lerpf(0.62, 0.1, arch)
+		var iv: float = n[1].get_noise_2d(p.x, p.y)
+		if iv > t + 0.1:
+			return W_ISLE
+		if iv > t:
+			return W_SAND
+		if iv > t - 0.08 or v > SEA_LEVEL - 0.04:
+			return W_SHALLOW
+		return W_SEA
+	if v < BEACH_TOP:
+		# A river runs on across the beach into the sea.
+		if dd >= DRY_MARGIN and _river_at(n, p):
+			return W_RIVER
+		return W_SAND
+	if dd < DRY_MARGIN or p.distance_to(_home(st)) < HOME_DRY:
+		return W_LAND
+	var lv: float = n[3].get_noise_2d(p.x, p.y)
+	if v < BEACH_TOP + 0.1:
+		lv -= 0.3   # no lakes right behind a beach
+	if lv > 0.46:
+		return W_LAKE
+	if _river_at(n, p):
+		return W_RIVER
+	return W_LAND
+
+## How much of chunk `ck` is water, from a 5 × 5 sample of its cells: {"sea" (shallow or deep), "sand",
+## "isle", "fresh" (lake or river)}, each out of 25.
+static func water_survey(st: Dictionary, ck: Vector2i) -> Dictionary:
+	var key := hash([_seed(st), st.get("home", null), st.get("first", null), st.get("start", null), ck])
+	if _survey_cache.has(key):
+		return _survey_cache[key]
+	var out := {"sea": 0, "sand": 0, "isle": 0, "fresh": 0}
+	var dry := dry_rects(st, ck)
+	for sy in 5:
+		for sx in 5:
+			var k := water_kind(st, ck.x * MapStream.CHUNK + 2 + sx * 4, ck.y * MapStream.CHUNK + 2 + sy * 4, dry)
+			match k:
+				W_SHALLOW, W_SEA: out.sea += 1
+				W_SAND: out.sand += 1
+				W_ISLE: out.isle += 1
+				W_LAKE, W_RIVER: out.fresh += 1
+	if _survey_cache.size() > 8192:
+		_survey_cache.clear()
+	_survey_cache[key] = out
+	return out
+
+## The sea terrain of chunk `ck` ("ocean", "islands", "coast"), or "" for dry land.
+static func water_terrain(st: Dictionary, ck: Vector2i) -> String:
+	var w := water_survey(st, ck)
+	if int(w.sea) >= 15:
+		return "islands" if int(w.isle) + int(w.sand) >= 3 else "ocean"
+	if int(w.sea) >= 3 or int(w.sand) >= 5:
+		return "coast"
+	return ""
+
+## Whether world cell wp is water (sea, lake or river).
+static func wet_at(st: Dictionary, wp: Vector2i) -> bool:
+	var ck := _chunk_of(Vector2(wp))
+	return water_kind(st, wp.x, wp.y, dry_rects(st, ck)) in WET
 
 # ================================================================ where the party sets out
 
@@ -482,8 +674,7 @@ static func foe_config(st: Dictionary, ck: Vector2i, rng: RandomNumberGenerator)
 		p.level = lvl
 		party.append(p)
 	cfg.party = party
-	var terrain := chunk_terrain(st, ck)
-	cfg.habitat = str(MapGenerator.TERRAINS.get(terrain, {}).get("habitat", terrain))
+	cfg.habitat = chunk_habitat(st, ck)
 	var r := rng.randf()
 	cfg.difficulty = 0 if r < 0.35 else (1 if r < 0.85 else 2)
 	cfg.max_monsters = mini(int(cfg.get("max_monsters", 6)), 6)

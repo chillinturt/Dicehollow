@@ -25,9 +25,11 @@ const G_GRASS := 5     # floor: grass           wall: hedge
 const G_RUG := 6       # floor: rug / carpet
 const G_STRAW := 7     # floor: straw / hay
 const G_LEAF := 8      # floor: woven leaf-wood (elven)  wall: living wood
+const G_SAND := 9      # floor: beach sand      wall: sandstone / dune rock
+const G_DEEP := 10     # under water: deep water (drawn darker), the open sea and the middle of a lake
 ## 20 and up: another terrain's own floor and walls (the changing country of an Adventure map), by theme.
 const G_BIOME := 20
-const BIOME_THEMES := ["forest", "cave", "snow", "swamp", "ruins", "badlands", "village", "stone"]
+const BIOME_THEMES := ["forest", "cave", "snow", "swamp", "ruins", "badlands", "village", "stone", "beach"]
 
 ## Each terrain: how it is laid out, its colour theme and the default environment sliders.
 ## "habitat" is the monster habitat it draws from (defaults to the terrain's own id), "structures" its default
@@ -168,7 +170,11 @@ func _run(settings: Dictionary) -> Dictionary:
 	if s.include_monsters:
 		var erng := RandomNumberGenerator.new()
 		erng.seed = hash([int(s.seed), int(s.get("enc_seed", 0)), "encounter"])
-		enc = EncounterBuilder.build(s, erng)
+		# Sea creatures only where there is water enough to put them in.
+		var ecfg: Dictionary = s.duplicate()
+		if Array(cells).count(WATER) < EncounterBuilder.WATER_NEEDED:
+			ecfg.no_aquatic = true
+		enc = EncounterBuilder.build(ecfg, erng)
 		monsters = _place_monsters(enc.get("picks", []))
 	# Monsters first, so the treasure can be laid near them: the reward comes after the fight.
 	foes = []
@@ -670,12 +676,16 @@ func _fits(m: Dictionary, p: Vector2i, taken: Dictionary) -> bool:
 	var sz: int = CombatantFactory.SIZE_CELLS.get(str(m.get("size", "medium")), 1)
 	var flies: bool = int(m.get("fly", 0)) > 0
 	var swims: bool = int(m.get("swim", 0)) > 0
+	# A sea creature (no real land speed) starts in the water.
+	var aquatic := EncounterBuilder.aquatic(m)
 	for dx in sz:
 		for dy in sz:
 			var q := p + Vector2i(dx, dy)
 			if not _in(q) or not _passable(q) or taken.has(q) or q in spawns or dist[_i(q)] < 3:
 				return false
 			if _at(q) == WATER and not (swims or flies):
+				return false
+			if aquatic and _at(q) != WATER:
 				return false
 	return true
 

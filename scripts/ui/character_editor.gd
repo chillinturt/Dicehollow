@@ -638,7 +638,7 @@ func _tab_classes() -> void:
 	var st = Rules.derive(ch)
 	for o in Progression.option_limits(ch):
 		_multi_pick(v, str(o.title), o.options, str(o.key), int(o.limit))
-	for fc in Progression.feature_choices(st.features.keys() + st.tags.keys()):
+	for fc in Progression.feature_choices(st.features.keys() + st.tags.keys(), ch):
 		var key := str(fc.key)
 		_row(v, str(fc.title), UIKit.option(fc.items, ch.choices.get(key, fc.default), func(id): ch.choices[key] = id; _changed()))
 	if "elemental_adept" in st.feats:
