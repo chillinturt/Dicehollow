@@ -1469,25 +1469,50 @@ func free_cast_level(c: Dictionary, sid: String) -> int:
 	return 0
 
 ## Pay for reaction spell `sid` (Shield, Counterspell...) cast at slot level `lv` (0: the lowest slot of `min_lv`
-## or higher): nothing when Spell Mastery or a Signature Spell covers that level, otherwise the slot. Returns the
-## level it is cast at, 0 if it can't be paid.
-func pay_reaction_spell(c: Dictionary, sid: String, min_lv := 1, lv := 0) -> int:
-	var free: int = free_cast_level(c, sid)
-	if free >= min_lv and free > 0 and (lv == 0 or lv == free):
-		var how := "Spell Mastery"
-		for e in c.get("casting", []):
-			if str(e.get("class", "")) == "wizard" and not sid in e.get("mastery", []):
-				var i: int = (e.get("signature", []) as Array).find(sid)
-				if i >= 0:
-					spend_res(c, "signature_%d" % (i + 1))
-					how = "Signature Spell"
-		log_line("  (%s: no spell slot.)" % how)
-		return free
-	if lv == 0:
-		lv = lowest_slot(c, min_lv)
-	if lv <= 0 or not spend_slot(c, lv):
+## or higher): nothing when Spell Mastery or a Signature Spell covers that level, otherwise the slot; with no slot
+## (or for a spell that isn't the caster's own), a scroll of it is read (reaction_scroll), at the scroll's level.
+## `scroll`: read the scroll even when a slot is free. Returns the level it is cast at, 0 if it can't be paid.
+func pay_reaction_spell(c: Dictionary, sid: String, min_lv := 1, lv := 0, scroll := false) -> int:
+	if knows_spell(c, sid) and not scroll:
+		var free: int = free_cast_level(c, sid)
+		if free >= min_lv and free > 0 and (lv == 0 or lv == free):
+			var how := "Spell Mastery"
+			for e in c.get("casting", []):
+				if str(e.get("class", "")) == "wizard" and not sid in e.get("mastery", []):
+					var i: int = (e.get("signature", []) as Array).find(sid)
+					if i >= 0:
+						spend_res(c, "signature_%d" % (i + 1))
+						how = "Signature Spell"
+			log_line("  (%s: no spell slot.)" % how)
+			return free
+		var sl: int = lv if lv > 0 else lowest_slot(c, min_lv)
+		if sl > 0 and spend_slot(c, sl):
+			return sl
+	var sc: Dictionary = reaction_scroll(c, sid)
+	if sc.is_empty() or not Inventory.read_scroll(self, c, sc):
 		return 0
-	return lv
+	return maxi(min_lv, int(Inventory.def(sc).get("scroll", {}).get("level", min_lv)))
+
+## A spell scroll of reaction spell `sid` that `c` carries and can read at once ({} when none): the spell is on
+## one of its classes' lists (or Use Magic Device), and no higher than it can cast, so no check is needed (a
+## scrivener's scroll: only its scribe).
+func reaction_scroll(c: Dictionary, sid: String) -> Dictionary:
+	var inv = c.get("inventory", [])
+	if not inv is Array:
+		return {}
+	for e in inv:
+		if not e is Dictionary or str(e.get("spell", "")) != sid:
+			continue
+		var d: Dictionary = Inventory.def(e)
+		if not d.has("scroll"):
+			continue
+		if str(e.get("scriv", "")) != "":
+			if str(e.scriv) == str(c.get("id", "")):
+				return e
+			continue
+		if Inventory._on_class_list(c, Data.spell(sid)) and int(d.scroll.level) <= Inventory._max_castable(c):
+			return e
+	return {}
 
 func spend_slot(c: Dictionary, lv: int) -> bool:
 	if lv <= 0:
@@ -1633,10 +1658,13 @@ static func fix_owned(c: Dictionary) -> Array:
 	var res: Dictionary = c.get("resources", {})
 	var feats: Dictionary = c.get("features", {})
 	for sid in FIX_SPELLS:
+		var has_it := false
 		for e in c.get("casting", []):
 			if sid in e.get("spells", []) or sid in e.get("at_will", []):
-				out.append(sid)
-				break
+				has_it = true
+		# A carried scroll of a reaction spell asks too.
+		if has_it or (c.get("inventory", null) is Array and c.inventory.any(func(e): return e is Dictionary and str(e.get("spell", "")) == sid)):
+			out.append(sid)
 	if res.has("lucky"): out.append("lucky")
 	if res.has("indomitable"): out.append("indomitable")
 	if res.has("flash_of_genius"): out.append("flash_of_genius")
@@ -1704,8 +1732,12 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 		"portent":
 			return c.features.has(id) and not c.get("portent", []).is_empty()
 	if FIX_SPELLS.has(id):
-		return knows_spell(c, id) and can_react_spell(c) and c.get("form", {}).is_empty() and not (c.get("word_lost", null) is Dictionary and c.word_lost.has(id)) \
+		if not can_react_spell(c) or not c.get("form", {}).is_empty():
+			return false
+		var own: bool = knows_spell(c, id) and not (c.get("word_lost", null) is Dictionary and c.word_lost.has(id)) \
 			and (lowest_slot(c, int(FIX_SPELLS[id])) > 0 or (id == "hellish_rebuke" and res_left(c, "innate_hellish_rebuke") > 0) or free_cast_level(c, id) > 0)
+		# Or a scroll of it, read as the reaction (pay_reaction_spell).
+		return own or not reaction_scroll(c, id).is_empty()
 	var fr: Dictionary = FIX_RULES.get(id, {})
 	if fr.is_empty():
 		return false
@@ -2077,10 +2109,16 @@ func temporal_shunt(actor: Dictionary, victim: Dictionary, spell_level: int) -> 
 		var doing: String = "%s is casting a spell." % actor.name if spell_level > 0 else "%s is attacking %s." % [actor.name, victim.get("name", "someone")]
 		if not fix_use(p, "temporal_shunt", worth, doing + " Cast Temporal Shunt (5th-level slot)? On a failed WIS save it vanishes and the effort is wasted."):
 			continue
-		spend_slot(p, lowest_slot(p, 5))
+		var by_scroll: bool = not knows_spell(p, "temporal_shunt") or lowest_slot(p, 5) <= 0
+		var dc: int = best_spell_dc(p)
+		if by_scroll:
+			var sc: Dictionary = reaction_scroll(p, "temporal_shunt")
+			dc = int(Inventory.def(sc).get("scroll", {}).get("dc", dc))
+			Inventory.read_scroll(self, p, sc)
+		else:
+			spend_slot(p, lowest_slot(p, 5))
 		use_reaction(p)
 		log_line("  %s casts [b]Temporal Shunt[/b] at %s!" % [nm(p), nm(actor)])
-		var dc: int = best_spell_dc(p)
 		if saving_throw(actor, "wis", dc, p, {"spell": true}):
 			return false
 		add_effect(actor, {"name": "Shunted", "cond": "banished", "src": p.id, "spell": "temporal_shunt", "rounds": 1, "tick_cid": p.id, "tick_on": "end"})
@@ -3967,8 +4005,14 @@ func _damage_reactions(t: Dictionary, src: Dictionary, opts: Dictionary) -> void
 			spend_res(t, "innate_hellish_rebuke")
 			e = caster_entry(t, "race")
 			lv = int(e.get("innate_slot", {}).get("hellish_rebuke", 2))
-		else:
+		elif knows_spell(t, "hellish_rebuke") and lv > 0:
 			spend_slot(t, lv)
+		else:
+			# A scroll of it: the scroll's level, save DC and all.
+			var sc: Dictionary = reaction_scroll(t, "hellish_rebuke")
+			e = Inventory.def(sc).get("scroll", {})
+			lv = int(e.get("level", 1))
+			Inventory.read_scroll(self, t, sc)
 		use_reaction(t)
 		log_line("%s casts [b]Hellish Rebuke[/b] at %s!" % [nm(t), nm(src)])
 		fx("bolt", t.pos, src.pos, "#ff6a2a")

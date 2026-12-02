@@ -12,6 +12,10 @@ const FILTERS := [["all", "Everything"], ["weapon", "Weapons"], ["armor", "Armor
 
 var holder_fn: Callable
 var shop_fn: Callable
+## Optional: (spell id) -> what the shopkeeper says about where to buy a scroll of it (Adventure towns).
+var rumour_fn: Callable
+var _ask_text := ""
+var _ask_answer := ""
 var _mode := "buy"
 var _filter := "all"
 var _search := ""
@@ -155,8 +159,88 @@ func _fill_buy(h: Dictionary, shop: Dictionary) -> void:
 			b.tooltip_text = "You can't afford it (%s)." % Inventory.fmt_cp(each)
 		row.add_child(b)
 		_list.add_child(row)
+	n += _fill_scrolls(h, shop, wealth)
 	if n == 0:
 		_list.add_child(UIKit.lbl("Nothing like that in stock.", 14, UIKit.MUTED))
+	if rumour_fn.is_valid():
+		_add_rumour_box()
+
+## The shop's own named scrolls (shop.scrolls), each marked with whether the buyer could read it.
+func _fill_scrolls(h: Dictionary, shop: Dictionary, wealth: int) -> int:
+	var n := 0
+	for pair in Inventory.shop_scrolls(shop):
+		var sid: String = pair[0]
+		var sp := Data.spell(sid)
+		var iid: String = Inventory.scroll_id_for(sid)
+		var d := Data.item(iid)
+		var probe := {"id": iid, "spell": sid}
+		var nm_txt := Inventory.display_name(probe)
+		if d.is_empty() or not _match(d, nm_txt + " " + str(sp.get("name", ""))):
+			continue
+		n += 1
+		var fit: Dictionary = Inventory.scroll_fit(h, sid)
+		var row := UIKit.hbox(4)
+		var lv := int(sp.get("level", 0))
+		var nm := UIKit.lbl("%s (%s)  · %d left" % [nm_txt, "cantrip" if lv == 0 else "level %d" % lv, int(pair[1])], 14, Color(Inventory.rarity_color(probe)))
+		nm.tooltip_text = Inventory.plain(Inventory.describe(probe)) + "\n\n" + str(sp.get("desc", "")).left(400)
+		nm.mouse_filter = Control.MOUSE_FILTER_STOP
+		nm.clip_text = true
+		nm.custom_minimum_size = Vector2(140, 0)
+		UIKit.expand(nm)
+		row.add_child(nm)
+		if str(fit.text) != "":
+			var tag := UIKit.lbl(("✓ copy" if fit.get("copy", false) else "✓ usable") if fit.ok else "✗ not your list", 12, UIKit.GOOD if fit.ok else UIKit.BAD)
+			tag.tooltip_text = str(fit.text)
+			tag.mouse_filter = Control.MOUSE_FILTER_STOP
+			tag.custom_minimum_size = Vector2(92, 0)
+			row.add_child(tag)
+		var each := Inventory.shop_price(probe, shop)
+		var pl := UIKit.lbl(Inventory.fmt_cp(each), 13, UIKit.GOLD if each <= wealth else UIKit.BAD)
+		pl.custom_minimum_size = Vector2(96, 0)
+		pl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		row.add_child(pl)
+		var b := UIKit.btn("Buy", func(): op_requested.emit({"op": "buy", "id": iid, "qty": 1, "spell": sid}), "Buy for %s" % Inventory.fmt_cp(each))
+		b.disabled = each > wealth
+		if b.disabled:
+			b.tooltip_text = "You can't afford it (%s)." % Inventory.fmt_cp(each)
+		row.add_child(b)
+		_list.add_child(row)
+	return n
+
+## Ask the shopkeeper where a scroll of some spell is sold (Adventure towns).
+func _add_rumour_box() -> void:
+	_list.add_child(HSeparator.new())
+	var r := UIKit.hbox(4)
+	var hint := UIKit.lbl("Looking for a scroll?", 13, UIKit.MUTED)
+	r.add_child(hint)
+	var ed := UIKit.line(_ask_text, "Spell name, e.g. Healing Word", func(t): _ask_text = str(t))
+	UIKit.expand(ed)
+	r.add_child(ed)
+	var out := UIKit.lbl(_ask_answer, 13, UIKit.INK)
+	out.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	var ask := func():
+		var sid := spell_named(_ask_text)
+		_ask_answer = "Nobody here knows a spell called \"%s\"." % _ask_text.strip_edges() if sid == "" else str(rumour_fn.call(sid))
+		out.text = _ask_answer
+	ed.text_submitted.connect(func(_t): ask.call())
+	r.add_child(UIKit.btn("Ask", ask, "Ask the shopkeeper which nearby town sells a scroll of that spell."))
+	_list.add_child(r)
+	_list.add_child(out)
+
+## The spell called `txt` (exact name first, then the first name that starts with it, then contains it).
+static func spell_named(txt: String) -> String:
+	var q := txt.strip_edges().to_lower()
+	if q == "":
+		return ""
+	var best := ""
+	var rank := 9
+	for sp in Data.spells.values():
+		var nm := str(sp.get("name", "")).to_lower()
+		var r := 0 if nm == q else (1 if nm.begins_with(q) else (2 if nm.contains(q) else 9))
+		if r < rank or (r == rank and r < 9 and str(sp.id) < best):
+			rank = r
+			best = str(sp.id)
+	return best if rank < 9 else ""
 
 func _fill_sell(h: Dictionary, shop: Dictionary) -> void:
 	var any := false

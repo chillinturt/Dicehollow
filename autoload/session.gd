@@ -1866,6 +1866,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm: _dm_give(_pc_targets(req), req)
 		"dm_shop_stock":
 			if dm: _shop_stock(req)
+		"dm_shop_scrolls":
+			if dm: _shop_scrolls(req)
 		"dm_split_coins":
 			if dm: _split_coins(_pc_targets(req))
 		"dm_treasure":
@@ -5351,6 +5353,13 @@ func _set_shop(req: Dictionary) -> void:
 		"magic_buyback": clampi(int(req.get("magic_buyback", 25)), 0, 100),
 		"magic_max": magic_max, "stock": old.stock.duplicate() if same else Inventory.shop_stock(kind, magic_max),
 		"qty": old.get("qty", {}).duplicate() if same else {}}
+	# A magic shop starts with its own list of named scrolls; the DM can change it in Shop stock.
+	if same and old.get("scrolls", null) is Dictionary:
+		state.shop.scrolls = old.scrolls.duplicate()
+	elif kind == "magic":
+		var rng := RandomNumberGenerator.new()
+		rng.randomize()
+		state.shop.scrolls = Inventory.roll_scrolls(rng, magic_max, rng.randi_range(6, 10))
 	if not was_open:
 		engine.log_line("[color=#ffd166]🛒 %s is open for business. Click 🛒 Shop under your portrait to buy and sell.[/color]" % state.shop.name)
 
@@ -5364,6 +5373,10 @@ func _shop_stock(req: Dictionary) -> void:
 		return
 	if not sh.get("qty", null) is Dictionary:
 		sh.qty = {}
+	# A spell scroll goes on the shop's list of named scrolls ("Random spell": one of that level picked for it).
+	if Data.item(id).has("scroll"):
+		_shop_scroll_stock(sh, id, req)
+		return
 	var nm := str(Data.item(id).get("name", id))
 	if str(req.get("op", "add")) == "remove":
 		sh.stock.erase(id)
@@ -5378,6 +5391,65 @@ func _shop_stock(req: Dictionary) -> void:
 	else:
 		sh.qty.erase(id)
 	engine.log_line("[color=#ffd166]%s now sells %s%s.[/color]" % [str(sh.name), nm, (" (%d in stock)" % n) if n > 0 else ""])
+
+## The DM adds a named scroll to the open shop's list (spell "": a random one of the item's level; qty 0: one)
+## or takes it off (spell "": every scroll of that level).
+func _shop_scroll_stock(sh: Dictionary, id: String, req: Dictionary) -> void:
+	if not sh.get("scrolls", null) is Dictionary:
+		sh.scrolls = {}
+	# Old shops sold blank scrolls by level: those rows go once the shop has a named list.
+	for i in 6:
+		sh.stock.erase("spell_scroll_%d" % i)
+	var lv := int(Data.item(id).scroll.level)
+	var sid := str(req.get("spell", ""))
+	if sid != "" and (Data.spell(sid).is_empty() or Inventory.scroll_id_for(sid) != id):
+		status.emit("That spell isn't of the scroll's level.")
+		return
+	if str(req.get("op", "add")) == "remove":
+		var gone: Array = []
+		for k in sh.scrolls.keys():
+			if k == sid or (sid == "" and int(Data.spell(k).get("level", -1)) == lv):
+				gone.append(Data.spell(k).get("name", k))
+				sh.scrolls.erase(k)
+		if not gone.is_empty():
+			engine.log_line("[color=#a59cb5]%s no longer sells scrolls of %s.[/color]" % [str(sh.name), ", ".join(gone)])
+		return
+	if sid == "":
+		var pool: Array = Inventory.scroll_spell_pool(lv).filter(func(x): return not sh.scrolls.has(x))
+		if pool.is_empty():
+			status.emit("No more spells of that level to put on scrolls.")
+			return
+		sid = str(pool[randi() % pool.size()])
+	sh.scrolls[sid] = clampi(int(req.get("qty", 0)), 1, 99) if int(req.get("qty", 0)) > 0 else 1
+	engine.log_line("[color=#ffd166]%s now sells scrolls of %s (%d).[/color]" % [str(sh.name), str(Data.spell(sid).name), int(sh.scrolls[sid])])
+
+## The DM rolls a new random list of scrolls for the open shop (req.n of them, up to the shop's magic rarity)
+## or clears the list.
+func _shop_scrolls(req: Dictionary) -> void:
+	var sh: Dictionary = shop()
+	if sh.is_empty():
+		status.emit("Open a shop first.")
+		return
+	for i in 6:
+		sh.stock.erase("spell_scroll_%d" % i)
+	if str(req.get("op", "roll")) == "clear":
+		sh.scrolls = {}
+		engine.log_line("[color=#a59cb5]%s has no scrolls for sale now.[/color]" % str(sh.name))
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	sh.scrolls = Inventory.roll_scrolls(rng, str(sh.get("magic_max", "uncommon")), clampi(int(req.get("n", 8)), 1, 30))
+	var names: PackedStringArray = []
+	for pair in Inventory.shop_scrolls(sh):
+		names.append(str(Data.spell(pair[0]).name))
+	engine.log_line("[color=#ffd166]%s has new scrolls: %s.[/color]" % [str(sh.name), ", ".join(names)])
+
+## What the shopkeeper where character `cid` stands says about where to buy a scroll of `sid` (Adventure mode).
+func scroll_rumour(cid: String, sid: String) -> String:
+	var c: Dictionary = state.combatants.get(cid, {})
+	if c.is_empty() or not c.get("pos", null) is Vector2i:
+		return ""
+	return Adventure.scroll_rumour(state, c.pos, sid)
 
 ## The DM shares out the coins the chosen characters (or the whole party) carry, evenly, coin by coin.
 func _split_coins(targets: Array) -> void:

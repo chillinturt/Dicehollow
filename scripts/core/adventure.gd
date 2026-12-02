@@ -38,8 +38,26 @@ const TOWN_KINDS := {
 	Vector2i(0, 1): ["house", "chapel", "house", "magic"],
 	Vector2i(1, 1): ["house", "house", "stable", "house"],
 }
-## Site kind -> Inventory.SHOPS kind.
-const SHOP_OF := {"shop": "general", "smithy": "smith", "apothecary": "alchemist", "magic": "magic"}
+## Towns come in three sizes (town_size): what stands in each block, as TOWN_KINDS. A village has fewer shops
+## (a smithy or an apothecary, a curio shop only sometimes; see town_blocks) and open yards; a city has everything
+## a town has and a grand bazaar, which deals in rarer magic and far more scrolls.
+const TOWN_LAYOUTS := {
+	"village": {
+		Vector2i(0, 0): ["shop", "inn", "yard", "house"],
+		Vector2i(1, 0): ["smithy", "yard", "house", "yard"],
+		Vector2i(0, 1): ["house", "chapel", "yard", "magic"],
+		Vector2i(1, 1): ["yard", "house", "stable", "yard"],
+	},
+	"town": TOWN_KINDS,
+	"city": {
+		Vector2i(0, 0): ["shop", "inn", "house", "house"],
+		Vector2i(1, 0): ["smithy", "house", "apothecary", "house"],
+		Vector2i(0, 1): ["house", "chapel", "house", "magic"],
+		Vector2i(1, 1): ["bazaar", "house", "stable", "house"],
+	},
+}
+## Site kind -> Inventory.SHOPS kind (a grand bazaar is a magic shop with the shop record's "bazaar" flag).
+const SHOP_OF := {"shop": "general", "smithy": "smith", "apothecary": "alchemist", "magic": "magic", "bazaar": "magic"}
 const RESTS := ["safe", "inn"]
 
 ## Where an adventure begins (generator setting "adventure_start"). Every start but "classic" builds the first
@@ -696,7 +714,10 @@ static func site_at(s: Dictionary, p: Vector2i) -> Dictionary:
 	return {}
 
 ## The shop creature `c` is standing in ({} when none). Its stock is made the first time someone walks in
-## (server), so it can come from the shop's own kind and the danger nearby.
+## (server). Every town's shops are its own: what they carry is worked out from the world seed and the town
+## (some goods missing, rarer magic in towns further out, magic gear and potions under the counter of smithies and
+## apothecaries in dangerous towns), and its curio shop and grand bazaar have their own lists of named scrolls
+## (town_scrolls), so a player can learn where a scroll is sold before ever getting there.
 static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 	if c.is_empty() or not c.get("pos", null) is Vector2i:
 		return {}
@@ -708,13 +729,191 @@ static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 	if not shops.has(key):
 		if not make:
 			return {}
+		var st: Dictionary = s.stream
 		var kind := str(site.shop)
-		# Deeper towns sell rarer magic.
-		var mm := "uncommon" if danger_at(s, c.pos) < 5 else "rare"
-		shops[key] = {"open": true, "kind": kind, "name": str(site.name), "markup": 100, "buyback": 50, "magic_buyback": 25,
-			"magic_max": mm, "stock": Inventory.shop_stock(kind, mm), "qty": {}, "town": str(site.get("town", ""))}
+		var bazaar := str(site.get("kind", "")) == "bazaar"
+		var t := _site_town(st, site)
+		var mm := town_magic_max(st, t, bazaar)
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([_seed(st), t.x, t.y, kind, "stock"] + (["bazaar"] if bazaar else []))
+		var v: Dictionary = Inventory.vary_stock(Inventory.shop_stock(kind, mm), rng, kind, mm, bazaar)
+		for pair in Inventory.town_extras(kind, mm, rng):
+			if not pair[0] in v.stock:
+				v.stock.append(pair[0])
+			v.qty[pair[0]] = int(v.qty.get(pair[0], 0)) + int(pair[1])
+		var sh := {"open": true, "kind": kind, "name": str(site.name), "markup": 100, "buyback": 50, "magic_buyback": 25,
+			"magic_max": mm, "stock": v.stock, "qty": v.qty, "town": str(site.get("town", "")), "tc": [t.x, t.y]}
+		if bazaar:
+			sh.bazaar = true
+		if kind == "magic":
+			sh.scrolls = town_scrolls(st, t, bazaar)
+		shops[key] = sh
 		s.stream.shops = shops
+	elif make and str(shops[key].get("kind", "")) == "magic" and not shops[key].has("scrolls"):
+		# A curio shop from before scrolls were sold by name: give it its town's list.
+		var t := _site_town(s.stream, site)
+		shops[key].tc = [t.x, t.y]
+		shops[key].scrolls = town_scrolls(s.stream, t)
+		for i in 10:
+			shops[key].stock.erase("spell_scroll_%d" % i)
 	return shops[key]
+
+## The town chunk (north-west corner) site `site` stands in, from its key "cx,cy,i".
+static func _site_town(st: Dictionary, site: Dictionary) -> Vector2i:
+	var parts := str(site.get("key", "")).split(",")
+	if parts.size() >= 2:
+		var t := town_of(st, Vector2i(int(parts[0]), int(parts[1])))
+		if t != NO_TOWN:
+			return t
+		return Vector2i(int(parts[0]), int(parts[1]))
+	return first_town(st)
+
+## How big town `t` is: "village", "town" or "city" (the same every time for a world). The first town is a town;
+## further out cities grow likelier (10% plus 2.5% a danger level, at most 40%) and villages rarer.
+static func town_size(st: Dictionary, t: Vector2i) -> String:
+	if t == first_town(st):
+		return "town"
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([_seed(st), t.x, t.y, "size"])
+	var d := _town_danger(st, t)
+	var city := clampf(0.1 + 0.025 * d, 0.1, 0.4)
+	var village := clampf(0.4 - 0.02 * d, 0.1, 0.4)
+	var r := rng.randf()
+	return "city" if r < city else ("village" if r < city + village else "town")
+
+## What stands in each block (NW, NE, SW, SE) of town chunk `rel` (0..1, 0..1 from the town's corner) of town
+## `t`: TOWN_LAYOUTS for its size; a village has a smithy (3 in 5) or an apothecary, and a curio shop half the time.
+static func town_blocks(st: Dictionary, t: Vector2i, rel: Vector2i) -> Array:
+	var size := town_size(st, t)
+	var out: Array = (TOWN_LAYOUTS[size].get(rel, []) as Array).duplicate()
+	if size == "village":
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([_seed(st), t.x, t.y, "village"])
+		var smith := "smithy" if rng.randf() < 0.6 else "apothecary"
+		var curio := rng.randf() < 0.5
+		for i in out.size():
+			if out[i] == "smithy":
+				out[i] = smith
+			elif out[i] == "magic" and not curio:
+				out[i] = "house"
+	return out
+
+## Whether town `t` has a building of kind `kind` ("magic", "bazaar", "smithy"...).
+static func town_has(st: Dictionary, t: Vector2i, kind: String) -> bool:
+	for rel in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)]:
+		if kind in town_blocks(st, t, rel):
+			return true
+	return false
+
+## The rarest magic town `t` sells: uncommon near the start, rare from danger 5, very rare from danger 10; a
+## village one step lower, a grand bazaar (`bazaar`) one step higher (legendary at danger 10 and beyond).
+static func town_magic_max(st: Dictionary, t: Vector2i, bazaar := false) -> String:
+	var d := _town_danger(st, t)
+	var i := 1 if d < 5 else (2 if d < 10 else 3)
+	if bazaar:
+		i += 1
+	elif town_size(st, t) == "village":
+		i -= 1
+	return Inventory.RARITIES[clampi(i, 0, Inventory.RARITIES.size() - 1)]
+
+## The highest scroll level town `t`'s curio shop (or grand bazaar) sells: Inventory.SCROLL_TOP for its magic,
+## and 7th level at a very-rare grand bazaar or a curio shop from danger 15 on. 9th-level scrolls are never sold.
+static func town_scroll_top(st: Dictionary, t: Vector2i, bazaar := false) -> int:
+	var mm := town_magic_max(st, t, bazaar)
+	var top := int(Inventory.SCROLL_TOP.get(mm, 3))
+	if mm == "very_rare" and (bazaar or _town_danger(st, t) >= 15):
+		top = 7
+	return mini(top, 8)
+
+static func _town_danger(st: Dictionary, t: Vector2i) -> int:
+	return danger_world(st, _town_centre(st, t))
+
+static func _town_centre(st: Dictionary, t: Vector2i) -> Vector2:
+	return Vector2(t * MapStream.CHUNK) + Vector2(MapStream.CHUNK, MapStream.CHUNK)
+
+## Town `t`'s list of scrolls as its curio shop (or, `bazaar`, its grand bazaar) opens, {spell id: how many}
+## (the same every time for a world; {} when the town has no such shop). A curio shop lists 6 to 10 spells (a
+## village's 4 to 7), a grand bazaar 14 to 20, leaning to the highest levels it sells.
+static func town_scrolls(st: Dictionary, t: Vector2i, bazaar := false) -> Dictionary:
+	if not town_has(st, t, "bazaar" if bazaar else "magic"):
+		return {}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([_seed(st), t.x, t.y, "bazaar_scrolls" if bazaar else "scrolls"])
+	var n := rng.randi_range(14, 20) if bazaar else (rng.randi_range(4, 7) if town_size(st, t) == "village" else rng.randi_range(6, 10))
+	return Inventory.roll_scrolls(rng, town_magic_max(st, t, bazaar), n, town_scroll_top(st, t, bazaar), bazaar)
+
+## How far (in regions) a shopkeeper's knowledge of other towns reaches.
+const RUMOUR_REGIONS := 5
+
+## Towns within RUMOUR_REGIONS regions of world cell `wp`: [town chunk, ...], nearest first.
+static func towns_near(st: Dictionary, wp: Vector2) -> Array:
+	var out: Array = []
+	var t0 := first_town(st)
+	out.append(t0)
+	var r0 := _region_of(_chunk_of(wp))
+	for dx in range(-RUMOUR_REGIONS, RUMOUR_REGIONS + 1):
+		for dy in range(-RUMOUR_REGIONS, RUMOUR_REGIONS + 1):
+			var corner := (r0 + Vector2i(dx, dy)) * REGION + Vector2i(1, 1)
+			if corner != t0 and town_of(st, corner) == corner:
+				out.append(corner)
+	out.sort_custom(func(a, b): return _town_centre(st, a).distance_to(wp) < _town_centre(st, b).distance_to(wp))
+	return out
+
+## Town `t`'s curio shop (or grand bazaar) scrolls as they are now: its shelves if someone has been in, else its
+## opening list.
+static func shop_scrolls_in_town(st: Dictionary, t: Vector2i, bazaar := false) -> Dictionary:
+	for sh in st.get("shops", {}).values():
+		if sh is Dictionary and str(sh.get("kind", "")) == "magic" and bool(sh.get("bazaar", false)) == bazaar and sh.get("tc", null) is Array \
+				and sh.tc.size() >= 2 and Vector2i(int(sh.tc[0]), int(sh.tc[1])) == t:
+			return sh.get("scrolls", {})
+	return town_scrolls(st, t, bazaar)
+
+## Every scroll town `t` sells now, curio shop and grand bazaar together: {spell id: how many}.
+static func scrolls_in_town(st: Dictionary, t: Vector2i) -> Dictionary:
+	var out: Dictionary = shop_scrolls_in_town(st, t).duplicate()
+	var bz := shop_scrolls_in_town(st, t, true)
+	for sid in bz:
+		out[sid] = int(out.get(sid, 0)) + int(bz[sid])
+	return out
+
+## What a shopkeeper at cell `p` says when asked where to buy a scroll of `sid`: the nearest town whose curio
+## shop or grand bazaar sells one, how far and which way, or that nobody has heard of one.
+static func scroll_rumour(s: Dictionary, p: Vector2i, sid: String) -> String:
+	var sp := Data.spell(sid)
+	if sp.is_empty() or not on(s):
+		return "Nobody here knows that spell."
+	var nm := str(sp.get("name", sid))
+	var lv := int(sp.get("level", 0))
+	if lv >= 9:
+		return "\"A scroll of %s? Magic that strong is never for sale. You'd have to find one.\"" % nm
+	if not Inventory.is_scroll_spell(sp):
+		return "\"Scrolls of %s? Nobody around here sells those.\"" % nm
+	var st: Dictionary = s.stream
+	var wp := Vector2(p.x + int(st.ox), p.y + int(st.oy))
+	var here := town_of(st, _chunk_of(wp))
+	for t in towns_near(st, wp):
+		var shop_nm := ""
+		if int(shop_scrolls_in_town(st, t).get(sid, 0)) > 0:
+			shop_nm = "curio shop"
+		elif int(shop_scrolls_in_town(st, t, true).get(sid, 0)) > 0:
+			shop_nm = "grand bazaar"
+		if shop_nm == "":
+			continue
+		var tn := town_name(st, t)
+		if t == here:
+			return "\"A scroll of %s? The %s here in %s has one.\"" % [nm, shop_nm, tn]
+		var d := _town_centre(st, t) - wp
+		var feet := int(round(d.length() * 5.0 / 50.0)) * 50
+		return "\"A scroll of %s? Try the %s in %s, about %s ft to the %s.\"" % [nm, shop_nm, tn, Inventory._thousands(feet), _compass(d)]
+	if lv >= 6:
+		return "\"A scroll of %s? Only the grand bazaars of the far cities deal in magic like that, and none near here has one. Look in old hoards, or in the packs of the casters who know it.\"" % nm
+	return "\"A scroll of %s? Nobody sells one for miles around. Look in old chests, or in the packs of the casters who know it.\"" % nm
+
+## "north-east" and the like for a direction on the map (y grows southwards).
+static func _compass(d: Vector2) -> String:
+	var names := ["east", "south-east", "south", "south-west", "west", "north-west", "north", "north-east"]
+	var a := fposmod(atan2(d.y, d.x), TAU)
+	return names[int(round(a / (TAU / 8.0))) % 8]
 
 static func at_inn(s: Dictionary, c: Dictionary) -> bool:
 	return c.get("pos", null) is Vector2i and str(site_at(s, c.pos).get("kind", "")) == "inn"
@@ -924,7 +1123,9 @@ static func notes(eng: EngineBase) -> Array:
 			for site in st.get("sites", []):
 				if str(site.get("town", "")) == town_name(st, t) and not str(site.name) in names:
 					names.append(str(site.name))
-			out.append("[color=#ffd166][b]🏘 %s.[/b] No monsters walk these streets.%s[/color]" % [town_name(st, t),
+			var size := town_size(st, t)
+			var head: String = {"village": "🏘 The village of %s.", "city": "🏙 The city of %s, with a grand bazaar.", "town": "🏘 %s."}.get(size, "🏘 %s.") % town_name(st, t)
+			out.append("[color=#ffd166][b]%s[/b] No monsters walk these streets.%s[/color]" % [head,
 				(" Here: %s. Walk inside a shop to trade; rest at the inn." % ", ".join(names)) if not names.is_empty() else ""])
 	var dl := danger_world(st, wp)
 	var was := int(st.get("seen_danger", 1))

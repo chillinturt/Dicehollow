@@ -11,6 +11,8 @@ const DISEASE_SPELLS := ["contagion"]
 const NO_UNDEAD_HEALING := ["cure_wounds", "healing_word", "mass_cure_wounds", "mass_healing_word", "prayer_of_healing", "mass_heal"]
 ## The words a Command spell can give.
 const COMMAND_WORDS := ["approach", "drop", "flee", "grovel", "halt"]
+## Counterspell's choice "read the scroll" (fix_pick values are slot levels otherwise).
+const SCROLL_PICK := 100
 
 ## Set by the session while it runs a request from a player who is playing the actor themselves.
 ## Only then does a weapon hit stop to ask about choices made after a hit (Divine Smite, Stunning
@@ -6573,11 +6575,20 @@ func _try_counterspell(caster: Dictionary, sp: Dictionary, slot: int) -> bool:
 		for l in range(3, 10):
 			if l == 3 and free3:
 				choices.append(["Level 3 (Signature Spell: no slot)", 3])
-			elif slots_free(o, l) > 0:
+			elif slots_free(o, l) > 0 and knows_spell(o, "counterspell"):
 				choices.append(["Level %d slot" % l, l])
+		# A scroll of Counterspell: read at the scroll's level (3rd), answered with the value SCROLL_PICK.
+		var csc: Dictionary = reaction_scroll(o, "counterspell")
+		if not csc.is_empty():
+			choices.append(["Read your scroll of Counterspell (level 3)", SCROLL_PICK])
+			if auto_lv == 0 or not knows_spell(o, "counterspell"):
+				auto_lv = SCROLL_PICK
 		var lv: int = fix_pick(o, "counterspell", choices, auto_lv,
 			"%s is casting a spell. Counterspell it? A slot of the spell's level or higher stops it; a lower one needs an ability check (DC 10 + the spell's level). You can't tell which spell it is." % caster.name)
-		if lv <= 0 or pay_reaction_spell(o, "counterspell", 3, lv) <= 0:
+		var by_scroll: bool = lv == SCROLL_PICK
+		if by_scroll:
+			lv = 3
+		if lv <= 0 or pay_reaction_spell(o, "counterspell", 3, 0 if by_scroll else lv, by_scroll) <= 0:
 			continue
 		use_reaction(o)
 		log_line("%s casts [b]Counterspell[/b] (level %d)!" % [nm(o), lv])
@@ -6590,7 +6601,8 @@ func _try_counterspell(caster: Dictionary, sp: Dictionary, slot: int) -> bool:
 			if "counterspell" in ce.get("spells", []):
 				e = ce
 				break
-		var roll: int = int(Dice.roll_d20(0, o.tags.has("halfling_lucky")).roll) + int(e.get("mod", 0))
+		var cmod: int = int(o.get("mods", {}).get(Inventory._casting_ability(o), 0)) if e.is_empty() else int(e.get("mod", 0))
+		var roll: int = int(Dice.roll_d20(0, o.tags.has("halfling_lucky")).roll) + cmod
 		if roll >= 10 + slot:
 			log_line("  Ability check %d vs DC %d — [color=#7ad0ff]countered![/color]" % [roll, 10 + slot])
 			return true

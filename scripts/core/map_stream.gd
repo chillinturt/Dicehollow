@@ -1128,7 +1128,7 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 		"town":
 			if adv:
 				var town := Adventure.town_of(st, Vector2i(cx, cy))
-				sites = _town_chunk(g, Adventure.TOWN_KINDS.get(Vector2i(cx, cy) - town, []), Adventure.town_name(st, town))
+				sites = _town_chunk(g, Adventure.town_blocks(st, town, Vector2i(cx, cy) - town), Adventure.town_name(st, town))
 			else:
 				_town_chunk(g)
 		_: _outdoor_chunk(g)
@@ -1465,7 +1465,7 @@ static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
 		var r: Rect2i = bl[0]
 		var side: String = bl[1][g.rng.randi() % 2]
 		var want := str(fixed[bi]) if bi < fixed.size() else ""
-		if want == "" and g.rng.randf() > 0.25 + built * 0.7:
+		if want == "yard" or (want == "" and g.rng.randf() > 0.25 + built * 0.7):
 			_yard(g, r)
 			continue
 		var kinds := ["house", "house", "house", "shop", "smithy", "apothecary", "stable"]
@@ -1474,8 +1474,10 @@ static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
 		var kind: String = kinds[g.rng.randi() % kinds.size()]
 		if want != "":
 			# An inn is a house with beds to let; a curio shop is built like any shop.
-			kind = {"inn": "house", "magic": "shop"}.get(want, want)
+			kind = {"inn": "house", "magic": "shop", "bazaar": "shop"}.get(want, want)
 		var sz: Array = StructureBuilder.SIZES.get(kind, [5, 7, 5, 6])
+		if want == "bazaar":
+			sz = [8, 12, 7, 10]   # a grand bazaar fills its block (along, depth: clipped to the block below)
 		var along := mini(g.rng.randi_range(int(sz[0]), int(sz[1])), (r.size.x if side in ["north", "south"] else r.size.y) - 1)
 		var depth := mini(g.rng.randi_range(int(sz[2]), int(sz[3])), (r.size.y if side in ["north", "south"] else r.size.x) - 1)
 		if along < 5 or depth < 5:
@@ -1499,6 +1501,8 @@ static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
 				nm = str(TavernGenerator.make_info(g.rng, style).name)
 			elif want == "magic":
 				nm = "%s's Curios" % NameGen.first_name(g.rng, NameGen.race_for(g.rng, style))
+			elif want == "bazaar":
+				nm = "Grand Bazaar of %s" % town if town != "" else "Grand Bazaar"
 			if g.labels.size() > nl:
 				g.labels[nl].text = nm
 			else:

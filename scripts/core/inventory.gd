@@ -1028,21 +1028,40 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 			var d := Data.item(id)
 			if d.is_empty():
 				return "Unknown item."
-			if not free and not id in shop.get("stock", []):
+			# A scroll comes off the shop's own list of named scrolls (shop.scrolls); old shops that still sell
+			# blank "Spell Scroll (1st level)" rows hand over a random spell.
+			var sp_id := str(op.get("spell", ""))
+			var listed: bool = d.has("scroll") and shop.get("scrolls", null) is Dictionary and sp_id != ""
+			if listed:
+				if scroll_id_for(sp_id) != id or Data.spell(sp_id).is_empty():
+					return "That isn't a scroll of that level."
+				if int(shop.scrolls.get(sp_id, 0)) < qty and not free:
+					return "The shop has no scroll of %s." % str(Data.spell(sp_id).get("name", sp_id)) if int(shop.scrolls.get(sp_id, 0)) <= 0 \
+						else "The shop only has %d scrolls of %s." % [int(shop.scrolls[sp_id]), str(Data.spell(sp_id).name)]
+			elif not free and not id in shop.get("stock", []):
 				return "The shop doesn't sell that."
+			elif d.has("scroll") and not free:
+				sp_id = ""
 			var probe := {"id": id, "base": str(op.get("base", ""))}
 			var why := _base_problem(probe)
 			if why != "":
 				return why
 			var each := shop_price(probe, shop)
-			if not _in_stock(shop, id, qty):
+			if not listed and not _in_stock(shop, id, qty):
 				return "The shop only has %d of those left." % int(shop.get("qty", {}).get(id, 0))
 			if not pay(h, each * qty):
 				return "Not enough money: %s costs %s." % [display_name(probe), fmt_cp(each * qty)]
 			# Ammunition is sold by the bundle (qty bundles of 20 arrows) and carried by the piece.
-			_receive(h, id, qty * bundle_of(d), {"base": probe.base, "spell": str(op.get("spell", "")), "dtype": str(op.get("dtype", ""))})
+			_receive(h, id, qty * bundle_of(d), {"base": probe.base, "spell": sp_id, "dtype": str(op.get("dtype", ""))})
 			# Limited stock counts down for whoever buys (the DM in a solo game too).
-			_take_stock(shop, id, qty)
+			if listed:
+				var left := int(shop.scrolls.get(sp_id, 0)) - qty
+				if left > 0:
+					shop.scrolls[sp_id] = left
+				else:
+					shop.scrolls.erase(sp_id)
+			else:
+				_take_stock(shop, id, qty)
 			return ""
 		"sell":
 			var shop: Dictionary = ctx.get("shop", {})
@@ -1173,7 +1192,8 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 				ok = id in ["acid_vial", "alchemists_fire", "antitoxin", "holy_water", "healers_kit", "oil", "vial", "bottle_glass",
 					"herbalism_kit", "alchemists_supplies", "poisoners_kit", "potion_healing", "potion_greater_healing", "poison_basic"]
 			"magic":
-				ok = k == "magic" and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0
+				# Scrolls aren't sold blank: each shop has its own named scrolls (shop.scrolls, roll_scrolls).
+				ok = k == "magic" and not d.has("scroll") and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0
 			"everything":
 				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest", "elixir"]) or id == "potion_healing"
 		if ok:
@@ -1342,7 +1362,8 @@ static func _pick_rarity(rng: RandomNumberGenerator, tier: int) -> String:
 	match tier:
 		0: return "common" if r < 0.55 else ("uncommon" if r < 0.97 else "rare")
 		1: return "common" if r < 0.15 else ("uncommon" if r < 0.7 else ("rare" if r < 0.97 else "very_rare"))
-	return "uncommon" if r < 0.3 else ("rare" if r < 0.8 else "very_rare")
+	# From 11th level a hoard now and then holds a legendary treasure (a 9th-level spell scroll among them).
+	return "uncommon" if r < 0.25 else ("rare" if r < 0.72 else ("very_rare" if r < 0.96 else "legendary"))
 
 ## A loose entry for magic item `id`, with a base weapon or armor, damage type or scroll spell chosen at random.
 static func make_magic(rng: RandomNumberGenerator, id: String) -> Dictionary:
@@ -1362,14 +1383,182 @@ static func make_magic(rng: RandomNumberGenerator, id: String) -> Dictionary:
 		e.charges = int(d.charges)
 	return e
 
-## A spell of `level` the engine runs in combat, for a scroll.
+## A spell of `level` for a scroll (any spell of that level: see is_scroll_spell).
 static func random_scroll_spell(rng: RandomNumberGenerator, level: int) -> String:
+	var pool := scroll_spell_pool(level)
+	return pool[rng.randi() % pool.size()] if not pool.is_empty() else ""
+
+static var _scroll_pools := {}
+static var _scroll_pools_n := -1
+
+## Spells of `level` that can be written on a scroll (sorted ids).
+static func scroll_spell_pool(level: int) -> Array:
+	if _scroll_pools_n != Data.spells.size():
+		_scroll_pools = {}
+		_scroll_pools_n = Data.spells.size()
+	if _scroll_pools.has(level):
+		return _scroll_pools[level]
 	var pool: Array = []
 	for sp in Data.spells.values():
-		if int(sp.get("level", -1)) == level and sp.get("combat", null) is Dictionary and str(sp.get("casting_time", "action")) in ["action", "bonus"]:
+		if int(sp.get("level", -1)) == level and is_scroll_spell(sp):
 			pool.append(str(sp.id))
 	pool.sort()
-	return pool[rng.randi() % pool.size()] if not pool.is_empty() else ""
+	_scroll_pools[level] = pool
+	return pool
+
+## Every spell, cantrip to 9th level, can be found on a scroll (DMG p.200). A scroll is read like casting the
+## spell: one the game doesn't run in a fight is narrated, as when a caster casts it; a reaction spell (Shield,
+## Counterspell...) is read when its moment comes (EngineBase.reaction_scroll); a spell with a casting time of a
+## minute or more is read outside fights.
+static func is_scroll_spell(sp: Dictionary) -> bool:
+	return int(sp.get("level", -1)) in range(0, 10) and str(sp.get("id", "")) != ""
+
+# ================================================================ scroll shelves
+
+## The highest scroll level a shop selling magic up to `magic_max` carries (9th-level scrolls are never sold).
+const SCROLL_TOP := {"common": 1, "uncommon": 3, "rare": 5, "very_rare": 6, "legendary": 8}
+## How often each scroll level turns up on a shelf, cantrip to 9th.
+const SCROLL_WEIGHTS := [2.0, 4.0, 3.0, 2.0, 1.2, 0.8, 0.6, 0.45, 0.3, 0.2]
+
+## A shop's own list of scrolls, {spell id: how many}: `n` named spells (low levels more often), one or two of
+## each, up to the level its rarity allows (`top` >= 0 overrides it). Every town has its own list, so a player
+## hunts for the scroll they want instead of buying a random one. `rich` (a grand bazaar): the top three levels
+## turn up three times as often.
+static func roll_scrolls(rng: RandomNumberGenerator, magic_max := "uncommon", n := 8, top := -1, rich := false) -> Dictionary:
+	if top < 0:
+		top = int(SCROLL_TOP.get(magic_max, 3))
+	top = clampi(top, 0, 9)
+	# Level weights: cantrips and 1st level most often, then fewer at each level.
+	var w: Array = []
+	var tot := 0.0
+	for L in top + 1:
+		var x: float = float(SCROLL_WEIGHTS[L]) * (3.0 if rich and L > top - 3 and L > 0 else 1.0)
+		w.append(x)
+		tot += x
+	var out := {}
+	var tries := 0
+	while out.size() < n and tries < n * 6:
+		tries += 1
+		var roll := rng.randf() * tot
+		var lv := 0
+		for L in top + 1:
+			roll -= float(w[L])
+			if roll <= 0.0:
+				lv = L
+				break
+		var sid := random_scroll_spell(rng, lv)
+		if sid != "" and not out.has(sid):
+			out[sid] = rng.randi_range(1, 3 if rich and lv <= 3 else 2)
+	return out
+
+## The item id of a scroll of spell `sid` ("spell_scroll_3").
+static func scroll_id_for(sid: String) -> String:
+	return "spell_scroll_%d" % clampi(int(Data.spell(sid).get("level", 1)), 0, 9)
+
+## A shop's scrolls in shelf order: by level, then name. [[spell id, how many], ...]
+static func shop_scrolls(shop: Dictionary) -> Array:
+	var out: Array = []
+	var sc = shop.get("scrolls", {})
+	if not sc is Dictionary:
+		return out
+	for sid in sc:
+		if not Data.spell(str(sid)).is_empty() and int(sc[sid]) > 0:
+			out.append([str(sid), int(sc[sid])])
+	out.sort_custom(func(a, b):
+		var sa := Data.spell(a[0])
+		var sb := Data.spell(b[0])
+		return [int(sa.get("level", 0)), str(sa.get("name", ""))] < [int(sb.get("level", 0)), str(sb.get("name", ""))])
+	return out
+
+## Whether `h` (a combatant or a sheet with class levels) could read a scroll of `sid`: "" if so, else why not.
+## Wizards also learn whether they could copy it into their spellbook.
+static func scroll_fit(h: Dictionary, sid: String) -> Dictionary:
+	var sp := Data.spell(sid)
+	var cls: Dictionary = h.get("class_levels", {}) if h.get("class_levels", null) is Dictionary else {}
+	if sp.is_empty() or cls.is_empty():
+		return {"ok": true, "text": ""}
+	var names: PackedStringArray = []
+	for c in sp.get("classes", []):
+		names.append(str(c).capitalize())
+	var lists := ", ".join(names)
+	var copy: bool = int(cls.get("wizard", 0)) > 0 and "wizard" in sp.get("classes", []) and int(sp.get("level", 0)) > 0
+	if _on_class_list(h, sp):
+		return {"ok": true, "copy": copy, "text": "On your spell list (%s)%s." % [lists, ": a wizard can also copy it into the spellbook" if copy else ""]}
+	return {"ok": false, "text": "Not on your class's spell list (it's a %s spell): you couldn't read it. You could still sell it." % lists}
+
+## A town shop's goods: the shop's kind, with some of it missing and a few of the rest in short supply, so
+## each town is worth a look. Cheap basics (up to 5 gp) are always there; the rest is there about 3 times in 5.
+## Magic items come in ones and twos; given the town's `magic_max`, its rarest kinds turn up most often, and a
+## grand bazaar (`bazaar`) has far more of everything, in ones to threes. Returns {"stock", "qty"}.
+static func vary_stock(stock: Array, rng: RandomNumberGenerator, kind: String, magic_max := "", bazaar := false) -> Dictionary:
+	var out: Array = []
+	var qty := {}
+	var top := RARITIES.find(magic_max)
+	for id in stock:
+		var d := Data.item(str(id))
+		var basic := (int(d.get("price", 0)) <= 500 and not is_magic(d)) or str(id) in ["potion_healing", "healers_kit", "spellbook", "component_pouch"]
+		if kind == "magic":
+			# A town's magic leans to the best it can get: the rarest items are there most often, trinkets less.
+			var ch := 0.35
+			if top >= 0:
+				var gap := maxi(0, top - RARITIES.find(str(d.get("rarity", "common"))))
+				ch = ([0.65, 0.6, 0.45, 0.3] if bazaar else [0.4, 0.35, 0.25, 0.15])[mini(gap, 3)]
+			if bazaar and str(id) == "potion_healing":
+				ch = 1.0
+			if rng.randf() < ch:
+				out.append(id)
+				qty[id] = rng.randi_range(1, 3 if bazaar else 2)
+		elif basic or rng.randf() < 0.6:
+			out.append(id)
+			if not basic and rng.randf() < 0.2:
+				qty[id] = rng.randi_range(1, 3)
+	# A grand bazaar always has a few of the rarest things it deals in.
+	if kind == "magic" and bazaar and top >= 0:
+		var best: Array = stock.filter(func(i): return RARITIES.find(str(Data.item(str(i)).get("rarity", ""))) == top and not i in out)
+		while not best.is_empty() and out.filter(func(i): return RARITIES.find(str(Data.item(str(i)).get("rarity", ""))) == top).size() < 3:
+			var id = best.pop_at(rng.randi() % best.size())
+			out.append(id)
+			qty[id] = 1
+	# A magic shop always has something on its shelves.
+	if kind == "magic" and out.is_empty() and not stock.is_empty():
+		var id = stock[rng.randi() % stock.size()]
+		out.append(id)
+		qty[id] = 1
+	return {"stock": out, "qty": qty}
+
+## What a smithy or an apothecary in a dangerous town keeps under the counter for adventurers who can pay:
+## [[item id, how many], ...]. A smithy (from rare towns on) has a few magic weapons and armour a rarity below
+## the town's best; an apothecary has stronger healing potions and a few magic potions.
+static func town_extras(kind: String, magic_max: String, rng: RandomNumberGenerator) -> Array:
+	var top := RARITIES.find(magic_max)
+	var out: Array = []
+	if top < RARITIES.find("rare"):
+		return out
+	var pool: Array = []
+	for d in Data.items.values():
+		if not is_magic(d) or d.has("scroll"):
+			continue
+		var r := RARITIES.find(str(d.get("rarity", "")))
+		if r < 0:
+			continue
+		match kind:
+			"smith":
+				if str(d.get("base_kind", "")) in ["weapon", "armor", "shield"] or str(d.get("type", "")) in ["weapon", "armor", "shield", "ammunition"]:
+					if r <= top - 1:
+						pool.append(str(d.id))
+			"alchemist":
+				if str(d.get("type", "")) == "potion" and not str(d.id).ends_with("_healing") and r <= top - 1:
+					pool.append(str(d.id))
+	pool.sort()
+	if kind == "alchemist":
+		out.append(["potion_superior_healing", rng.randi_range(1, 3)])
+		if top >= RARITIES.find("very_rare"):
+			out.append(["potion_supreme_healing", rng.randi_range(1, 2)])
+	for i in rng.randi_range(2, 4):
+		if pool.is_empty():
+			break
+		out.append([pool.pop_at(rng.randi() % pool.size()), 1])
+	return out
 
 # ================================================================ treasure (DMG chapter 7)
 
@@ -1812,6 +2001,31 @@ static func random_book(rng: RandomNumberGenerator, max_level: int, n: int) -> A
 
 ## The spellbook a slain monster carries: the wizard spells it casts with Intelligence spell slots (a mage, an
 ## archmage). Empty for any other creature.
+## Chance a slain spellcaster carries a scroll of one of its own spells.
+const CASTER_SCROLL_CHANCE := 0.35
+
+## The scroll a slain monster spellcaster carries ({} most of the time): one of the spells it casts that fits
+## on a scroll (cantrip to 5th level), decided by the creature itself so searching twice changes nothing.
+static func caster_scroll(c: Dictionary) -> Dictionary:
+	if str(c.get("kind", "")) != "monster":
+		return {}
+	var pool: Array = []
+	for e in c.get("casting", []):
+		if not e is Dictionary:
+			continue
+		for sid in e.get("spells", []):
+			if is_scroll_spell(Data.spell(str(sid))) and not str(sid) in pool:
+				pool.append(str(sid))
+	if pool.is_empty():
+		return {}
+	pool.sort()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([str(c.get("id", "")), str(c.get("name", "")), "scroll"])
+	if rng.randf() >= CASTER_SCROLL_CHANCE:
+		return {}
+	var sid: String = pool[rng.randi() % pool.size()]
+	return {"id": scroll_id_for(sid), "qty": 1, "spell": sid}
+
 static func monster_book(c: Dictionary) -> Array:
 	if str(c.get("kind", "")) != "monster":
 		return []
@@ -2427,22 +2641,7 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 		return false
 	var d := def(e)
 	if d.has("scroll"):
-		var lv := int(d.scroll.level)
-		take(c, str(e.uid), 1)
-		if str(e.get("scriv", "")) != "":
-			eng.log_line("%s reads a scrivener's scroll; the spell vanishes from it." % eng.nm(c))
-			return true
-		if lv > int(_max_castable(c)):
-			var ab := _casting_ability(c)
-			var r: Dictionary = Dice.roll_d20(0, c.get("tags", {}).has("halfling_lucky"))
-			var b := int(c.mods.get(ab, 0))
-			var total := int(r.roll) + b
-			eng.dice_event(c.id, "Read scroll (%s)" % ab.to_upper(), EngineBase.d20_faces(r), b, total, "SUCCESS" if total >= 10 + lv else "FAIL")
-			if total < 10 + lv:
-				eng.log_line("%s tries to read a scroll of %s (%s check %d vs DC %d) and fails: the magic fizzles and the scroll crumbles." % [eng.nm(c), str(Data.spell(str(e.spell)).get("name", "")), ab.to_upper(), total, 10 + lv])
-				return false
-		eng.log_line("%s reads a scroll; it crumbles to dust." % eng.nm(c))
-		return true
+		return read_scroll(eng, c, e)
 	# Spell-Storing Item: one use gone; with none left the spell is gone from the item.
 	if a.get("ssi", false):
 		if not e.get("ssi", null) is Dictionary or int(e.ssi.get("uses", 0)) <= 0:
@@ -2483,6 +2682,26 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 		if r == 1:
 			eng.log_line("[color=#ff9c8f]The %s's last charge is spent and it crumbles to ash.[/color]" % display_name(e))
 			take(c, str(e.uid), 1)
+	return true
+
+## `c` reads scroll `e` (used up either way). A scroll of a higher level than the reader can cast needs a check
+## with the casting ability (DC 10 + level) or the magic fizzles: returns false then.
+static func read_scroll(eng: EngineBase, c: Dictionary, e: Dictionary) -> bool:
+	var lv := int(def(e).get("scroll", {}).get("level", 1))
+	take(c, str(e.uid), 1)
+	if str(e.get("scriv", "")) != "":
+		eng.log_line("%s reads a scrivener's scroll; the spell vanishes from it." % eng.nm(c))
+		return true
+	if lv > int(_max_castable(c)):
+		var ab := _casting_ability(c)
+		var r: Dictionary = Dice.roll_d20(0, c.get("tags", {}).has("halfling_lucky"))
+		var b := int(c.get("mods", {}).get(ab, 0))
+		var total := int(r.roll) + b
+		eng.dice_event(c.id, "Read scroll (%s)" % ab.to_upper(), EngineBase.d20_faces(r), b, total, "SUCCESS" if total >= 10 + lv else "FAIL")
+		if total < 10 + lv:
+			eng.log_line("%s tries to read a scroll of %s (%s check %d vs DC %d) and fails: the magic fizzles and the scroll crumbles." % [eng.nm(c), str(Data.spell(str(e.spell)).get("name", "")), ab.to_upper(), total, 10 + lv])
+			return false
+	eng.log_line("%s reads a scroll; it crumbles to dust." % eng.nm(c))
 	return true
 
 static func _max_castable(c: Dictionary) -> int:

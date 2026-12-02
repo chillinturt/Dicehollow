@@ -912,6 +912,12 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			var purse: Dictionary = {}
 			if Inventory.carries_treasure(body, str(eng.s.get("treasure", "mindless"))):
 				purse = Inventory.roll_individual(float(body.get("cr", 0)))
+			# A spellcaster now and then carries a scroll of one of its own spells.
+			if str(eng.s.get("treasure", "mindless")) != "off":
+				var sc: Dictionary = Inventory.caster_scroll(body)
+				if not sc.is_empty():
+					purse = purse.duplicate()
+					purse.gear = purse.get("gear", []) + [sc]
 			var got := Inventory.receive_loot(eng, c, purse) if not purse.is_empty() else ""
 			# A wizard-type caster's spellbook, only when the DM ticks "Spellcasters carry spellbooks" (not a 5e rule).
 			var book: Array = Inventory.monster_book(body) if eng.s.get("loot_spellbooks", false) else []

@@ -210,6 +210,7 @@ var loot_picker: ItemPicker
 var loot_shop := {"kind": "general", "name": "", "markup": 100, "buyback": 50, "magic_buyback": 25, "magic_max": "uncommon"}
 var stock_picker: ItemPicker
 var stock_qty := 0
+var stock_scrolls_n := 8
 var loot_coins := 50
 var loot_coin := "gp"
 var dm_xp_amount := 100
@@ -5537,6 +5538,10 @@ func _open_shop(cid: String) -> DialogPanel:
 	shop_cid = cid
 	shop_win = DialogPanel.new("🛒 %s — %s" % [str(Session.shop(cid).get("name", "Shop")), c.name], Vector2(720, 660))
 	shop_panel = ShopPanel.new(func(): return Session.vengine.C(shop_cid), func(): return Session.shop(shop_cid))
+	# In an Adventure town, the shopkeeper knows which nearby town sells a scroll.
+	if Adventure.on(Session.state) and Session.shop(cid).has("tc"):
+		shop_panel.rumour_fn = func(sid: String) -> String: return Session.scroll_rumour(shop_cid, sid)
+		shop_panel.refresh()
 	shop_panel.op_requested.connect(func(op: Dictionary):
 		var r: Dictionary = op.duplicate()
 		r.type = "inv"
@@ -5962,8 +5967,23 @@ func _build_loot(ltab: VBoxContainer) -> void:
 		var r: Dictionary = stock_picker.current()
 		Session.request({"type": "dm_shop_stock", "op": "add", "id": str(r.id), "qty": stock_qty}), "Put the item on sale in the open shop (or change how many it has).")))
 	skr.add_child(UIKit.expand(UIKit.btn("Remove", func():
-		Session.request({"type": "dm_shop_stock", "op": "remove", "id": str(stock_picker.current().id)}), "Take the item off sale.")))
+		var r: Dictionary = stock_picker.current()
+		Session.request({"type": "dm_shop_stock", "op": "remove", "id": str(r.id), "spell": str(r.get("spell", ""))}), "Take the item off sale (a spell scroll: that spell, or with Random spell every scroll of its level).")))
 	lv.add_child(skr)
+	# Spell scrolls are sold by name: pick a Spell Scroll above with a spell (or Random spell) and Stock it,
+	# or roll a fresh random list here.
+	var scr = UIKit.hbox(4)
+	var sn = UIKit.spin(1, 30, 8, func(v): stock_scrolls_n = int(v))
+	sn.prefix = "Scrolls"
+	sn.tooltip_text = "How many different scrolls a random list holds (one or two of each, up to the level the shop's magic rarity allows)."
+	scr.add_child(sn)
+	scr.add_child(UIKit.expand(UIKit.btn("Roll scrolls", func():
+		Session.request({"type": "dm_shop_scrolls", "op": "roll", "n": stock_scrolls_n}), "Replace the open shop's scrolls with a new random list of named spells.")))
+	lv.add_child(scr)
+	lv.add_child(UIKit.btn("No scrolls", func(): Session.request({"type": "dm_shop_scrolls", "op": "clear"}), "Take every scroll off sale."))
+	var sh_l := UIKit.lbl("Scrolls are sold by spell: pick a Spell Scroll above, choose its spell (or Random spell) and Stock it.", 12, UIKit.MUTED)
+	sh_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lv.add_child(sh_l)
 	# Give treasure first: it's what the DM reaches for mid-game; the house rules below rarely change.
 	lv = UIKit.section(ltab, "Give treasure", "dm.loot.give", true)
 	var sel_l := UIKit.lbl("To the selected characters (none selected: the whole party)", 12, UIKit.MUTED)
