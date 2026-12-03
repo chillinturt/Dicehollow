@@ -1740,7 +1740,9 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			_stash(peer, c, req)
 		"adv_rest":
 			# Adventure mode: anyone may call a rest for the party, where no enemy is near (long rests at an inn
-			# under the "inn" rule). No restcasting window: the rest is over at once.
+			# under the "inn" rule). {"window": true} stops before the end for restcasting, like the DM's rests,
+			# and any player with a resting character then finishes it (dm_finish_rest). Without it the rest is
+			# over at once.
 			if not Adventure.on(state) or (not dm and not can_control(peer, c)):
 				return
 			var long_r := bool(req.get("long", false))
@@ -1758,6 +1760,12 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				engine.pass_time(cut)
 				engine.log_line("[color=#ff9c8f][b]Your rest is cut short%s![/b] Something is coming.[/color]" % (
 					(" after %s" % GameCalendar.span_text(cut)) if cut > 0 else ""))
+			elif bool(req.get("window", false)):
+				if long_r:
+					engine.begin_long_rest()
+				else:
+					engine.begin_short_rest()
+				_restcast_note(true)
 			elif long_r:
 				engine.long_rest()
 			else:
@@ -1769,6 +1777,9 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				return
 			if state.in_combat:
 				_tell(peer, "Not in the middle of a fight.")
+				return
+			if not engine.resting().is_empty():
+				_tell(peer, "Finish the rest first (🌙 Restcasting).")
 				return
 			if Adventure.on(state):
 				var wwhy: String = Adventure.rest_problem(engine, false)
@@ -2104,7 +2115,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 						engine.begin_long_rest()
 					else:
 						engine.begin_short_rest()
-					engine.log_line("[color=#c8a0ff]🌙 Before the rest ends, casters may cast spells (restcasting): the slots come back when it ends, and spells cast now last from now. Each resting character has 59:59 for casting (rituals take 10 minutes longer), downtime tasks and fighting: a full hour spoils the rest. Open the 🌙 Restcasting window. The DM finishes the rest.[/color]")
+					_restcast_note(false)
 				elif is_long:
 					engine.long_rest()
 				else:
@@ -2117,6 +2128,18 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					engine.finish_rest()
 		"dm_interrupt_rest":
 			if dm: engine.interrupt_rest()
+		"rest_end":
+			# Adventure mode has no DM: a player with a resting character ends the rest ({"interrupt": true}
+			# calls it off instead). The DM can too, in any game.
+			if dm or _rests_here(peer, c):
+				if bool(req.get("interrupt", false)):
+					engine.interrupt_rest()
+				elif state.in_combat:
+					_tell(peer, "End the fight first.")
+				elif not engine.resting().is_empty():
+					var who_end: String = str(c.get("name", "")) if c is Dictionary and not c.is_empty() else "The DM"
+					engine.log_line("[color=#8fd0ff]%s calls an end to the rest.[/color]" % who_end)
+					engine.finish_rest()
 		"dm_auto_monsters":
 			if dm: auto_monsters = req.on
 		"dm_clear_dead":
@@ -4482,7 +4505,7 @@ const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remov
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
 	"dm_background", "dm_bg_layer", "dm_bg_rect", "dm_grid_style", "dm_door", "dm_trap", "dm_lamp", "dm_npc", "draw", "draw_erase", "draw_clear"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
-	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "dm_place_character", "dm_owner", "dm_init",
+	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "rest_end", "adv_rest", "dm_place_character", "dm_owner", "dm_init",
 	"dm_fall", "prepare", "dm_prepare", "dm_mount_mode", "dm_call_check", "call_roll", "dm_call_close", "dm_contest"]
 
 func is_backstage() -> bool:
@@ -5001,11 +5024,19 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 	# Copying a spell takes game time (2 hours per level, 2 minutes with the Wizardly Quill): not if a raid or
 	# the season's boss would arrive before the ink is dry.
 	var copy_time := 0
+	var copy_rest := false   # copied in a rest's restcasting pause: the time comes out of the 59:59
 	if op == "copy" and not fighting and not e.is_empty():
 		var csid := str(req.get("spell", "")) if e.get("book", null) is Array else str(e.get("spell", ""))
 		copy_time = Inventory.copy_rounds(sheets[c.id], csid)
 		GameCalendar.ensure(state)
 		var due: int = GameCalendar.due_within(state, copy_time)
+		if c.id in engine.resting().get("who", []):
+			copy_rest = true
+			due = -1
+			if engine.rest_spent(c.id) + copy_time * 6 >= CombatEngine.REST_CAST_CAP:
+				_tell(peer, "Copying that takes %s: only %s of the rest is left (an hour of activity interrupts it). Copy it after the rest." % [
+					Inventory.copy_time_text(copy_time), CombatEngine.fmt_mmss(engine.rest_time_left(c.id))])
+				return
 		if due >= 0:
 			_tell(peer, "No time to copy that (%s): something is coming in %s." % [GameCalendar.span_text(copy_time), GameCalendar.span_text(due)])
 			return
@@ -5044,7 +5075,9 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 			engine.log_line("%s swaps weapons: now holding %s." % [c.name, Inventory.set_text(Inventory.held(c, false))])
 		"copy":
 			engine.log_line("[color=#c8a0ff]%s copies a spell: %s[/color]" % [c.name, str(ctx.get("result", ""))])
-			if copy_time > 0:
+			if copy_rest:
+				engine._rest_spend(c, copy_time * 6, "copying a spell")
+			elif copy_time > 0:
 				var from: String = GameCalendar.time_text(state)
 				engine.pass_time(copy_time)
 				engine.log_line("[color=#a59cb5]🕰 %s of copying (%s → %s, day %d).[/color]" % [GameCalendar.span_text(copy_time), from, GameCalendar.time_text(state), GameCalendar.day(state)])
@@ -5129,10 +5162,22 @@ func _give(peer: int, c: Dictionary, to: Dictionary, req: Dictionary) -> void:
 	_commit_gear(c)
 	_commit_gear(to)
 
+## The log's note when a rest pauses for restcasting. `adventure`: no DM, the players finish it.
+func _restcast_note(adventure: bool) -> void:
+	engine.log_line("[color=#c8a0ff]🌙 Before the rest ends, each resting character has 59:59 for spells (Goodberry, Mage Armor, Longstrider...: the slots come back when it ends and the spells last from now; rituals take 10 minutes longer), downtime (crafting, copying spells, Fabricate...) and fighting: a full hour spoils the rest. Use the 🌙 Restcasting window (button at the top). %s[/color]" % (
+		"Press ✔ Finish the rest there when everyone is done." if adventure else "The DM finishes the rest."))
+
+## In Adventure mode, may `peer` end the rest in progress (it controls `c`, one of the resters)?
+func _rests_here(peer: int, c) -> bool:
+	return c is Dictionary and Adventure.on(state) and can_control(peer, c) and str(c.get("id", "")) in engine.resting().get("who", [])
+
 ## Downtime crafting (PHB p.187, see Crafting), outside a fight:
 ##   {"op": "start", "id", "qty"}   pay half the price in raw materials and start a project;
 ##   {"op": "work", "pid", "days", "owner"}   spend your downtime days on a project, yours or (owner: their
 ##                                  combatant id) a party member's: helping needs the same tool proficiency;
+##   {"op": "rest_work", "pid", "owner", "minutes", "seconds"}   during a rest's restcasting pause: work on a
+##                                  project for that long out of the character's 59:59 (8 hours = a day's work;
+##                                  no downtime days spent, see Crafting.rest_work);
 ##   {"op": "abandon", "pid"}       give it up: the unused materials are sold back;
 ##   {"op": "fabricate", "id"}      cast Fabricate (lowest free slot of 4th level or higher) to make one item
 ##                                  or lot at once, without downtime (see Crafting.fab_problem).
@@ -5188,6 +5233,33 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			_commit_gear(c)
 			if helping:
 				_commit_gear(owner_c)
+		"rest_work":
+			var rowner: Dictionary = engine.C(str(req.get("owner", c.id)))
+			if rowner.is_empty() or rowner.kind != "pc" or not sheets.has(rowner.id):
+				return
+			var rp := Crafting.project(sheets[rowner.id], str(req.get("pid", "")))
+			var secs := int(req.get("minutes", 0)) * 60 + int(req.get("seconds", 0))
+			var rwhy: String = Crafting.rest_work_problem(c, c.get("tools", []), rp)
+			if rwhy == "" and Crafting.is_scroll(rp):
+				if rowner.id != c.id:
+					rwhy = "Only its scribe can write a spell scroll."
+				elif not engine.knows_spell(c, str(rp.spell)):
+					rwhy = "You must have %s prepared to work on the scroll." % str(Data.spell(str(rp.spell)).get("name", rp.spell))
+			if rwhy == "":
+				rwhy = engine.rest_task(c.id, secs, Crafting.describe(rp).get_slice(":", 0))
+			if rwhy != "":
+				_tell(peer, rwhy)
+				return
+			var gained := Crafting.rest_work(rp, secs)
+			engine.log_line("[color=#ffd166]🔨 %s works on %s%s: %s.[/color]" % [c.name, Crafting.describe(rp),
+				(" for %s" % rowner.name) if rowner.id != c.id else "", gained])
+			if Crafting.finished(rp):
+				var rmade := Crafting.complete(sheets[rowner.id], rowner, str(rp.pid))
+				engine.log_line("[color=#7fdc7f][b]%s finishes %s %s.[/b][/color]" % [rowner.name, "scribing" if Crafting.is_scroll(rp) else "crafting", rmade])
+				engine.sfx("pickup", rowner.id)
+			_commit_gear(c)
+			if rowner.id != c.id:
+				_commit_gear(rowner)
 		"scribe":
 			var sid := str(req.get("spell", ""))
 			var why: String = Crafting.scribe_problem(sh, c, sid, engine.knows_spell(c, sid), "arcana" in Rules.derive(sh).get("skill_prof", []))
@@ -5226,6 +5298,9 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 		"artisans_blessing":
 			var aid := str(req.get("id", ""))
 			var awhy := Crafting.artisan_problem(c, aid, bool(state.get("in_combat", false)))
+			# An hour-long ritual (Forge domain): a full hour of activity spoils a rest.
+			if awhy == "" and c.id in engine.resting().get("who", []):
+				awhy = "The Artisan's Blessing is an hour-long ritual: it would interrupt the rest. Do it after the rest ends."
 			if awhy != "":
 				_tell(peer, awhy)
 				return
@@ -5242,9 +5317,13 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			var free := bool(state.get("fabricate_free", false))
 			var slot := engine.lowest_slot(c, Crafting.FAB_LEVEL)
 			var why := Crafting.fab_problem(c, c.get("tools", []), id, engine.knows_spell(c, Crafting.FAB_SPELL), slot, free, false)
+			# During a rest's pause Fabricate's 10 minutes come out of the caster's 59:59.
+			if why == "":
+				why = engine.restcast_block(c, Data.spell(Crafting.FAB_SPELL))
 			if why != "":
 				_tell(peer, why)
 				return
+			engine._rest_spend(c, CombatEngine.cast_seconds(Data.spell(Crafting.FAB_SPELL)), "Fabricate")
 			var cost := Crafting.fab_cost(id, free)
 			var fsp := Crafting.split_cost(c, id, cost)
 			var made := Crafting.fabricate(c, id, free)

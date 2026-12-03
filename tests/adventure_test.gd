@@ -278,6 +278,21 @@ func _rests_and_shops() -> void:
 	_clear_monsters()
 	Session.request({"type": "adv_rest", "cid": hero.id, "long": true})
 	check(int(hero.hp) == int(hero.max_hp), "a long rest anywhere safe (hp %d/%d)" % [int(hero.hp), int(hero.max_hp)])
+	# Restcasting in Adventure mode: the rest pauses, the party casts, and a player ends it.
+	hero.hp = 1
+	Session.request({"type": "adv_rest", "cid": hero.id, "long": true, "window": true})
+	check(str(Session.engine.resting().get("kind", "")) == "long" and int(hero.hp) == 1, "a long rest with the restcasting pause: the hours pass, no benefit yet")
+	check(Session.engine.rest_time_left(hero.id) == 3599, "59:59 to spend before it ends")
+	Session.request({"type": "adv_wait", "cid": hero.id, "what": "hour"})
+	check(not Session.engine.resting().is_empty(), "no waiting in the middle of a rest")
+	Session.request({"type": "rest_task", "cid": hero.id, "minutes": 20, "what": "keeping watch"})
+	check(Session.engine.rest_spent(hero.id) == 1200, "a downtime task in the pause")
+	check(not Session.request_problem({"type": "rest_end", "cid": hero.id}, 2).begins_with("only the DM"), "a player may send rest_end")
+	Session.request({"type": "rest_end", "cid": hero.id})
+	check(Session.engine.resting().is_empty() and int(hero.hp) == int(hero.max_hp), "the player finishes the rest and the party recovers")
+	Session.request({"type": "adv_rest", "cid": hero.id, "long": false, "window": true})
+	Session.request({"type": "rest_end", "cid": hero.id, "interrupt": true})
+	check(Session.engine.resting().is_empty(), "or calls it off")
 	# The inn rule.
 	_adventure_session(1, "inn")
 	st = Session.state

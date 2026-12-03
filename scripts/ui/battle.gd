@@ -155,6 +155,7 @@ var hidden_lbl: Label
 var rest_lbl: Label
 var rest_btns: Array = []   # [finish, interrupt] buttons on the DM's Combat tab
 var dm_restcast := true     # rests pause before the end so casters can restcast
+var adv_restcast := true    # the same for Adventure mode's 🏕 Rest
 var labels_box: VBoxContainer   # DM map tab: the map's place names
 var _ending := false
 var top_bar: PanelContainer
@@ -274,6 +275,8 @@ var rest_log: Label
 var rest_task_what: LineEdit
 var rest_task_min: SpinBox
 var rest_task_sec: SpinBox
+var rest_task_pick: OptionButton   # what the downtime is spent on: a task typed in, or a crafting project
+var rest_end_row: HBoxContainer    # ✔ Finish the rest / ✖ Interrupt (the DM, or anyone in Adventure mode)
 var rest_was_on := false
 const FOG_REVEAL := 10     # paint_value for the DM's reveal / re-fog brushes
 const FOG_HIDE := 11
@@ -4406,7 +4409,8 @@ func _preview_at(cell: Vector2i) -> void:
 			elif map_view.object_cells.has(cell):
 				var txt := "[b]%s[/b] → %s" % [_bb(a.name), MapObjects.tip(ob, _dm())]
 				if a.has("atk"):
-					var p := eng.hit_chance(int(a.atk.to_hit), MapObjects.ac_of(ob), 0)
+					var pw: int = 5 if eng.power_attack_on(c, a.atk, a.atk.get("melee", true)) else 0
+					var p := eng.hit_chance(int(a.atk.to_hit) - pw, MapObjects.ac_of(ob), 0)
 					txt += "\n%s%s" % [_odds("Hit chance", p), _odds_word(p)]
 				_show_tip(txt)
 			else:
@@ -4462,20 +4466,22 @@ func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
 	var eng: CombatEngine = Session.vengine
 	if a.kind == "weapon" or a.has("atk"):
 		var atk: Dictionary = a.atk
-		var adv = eng.attack_advantage(c, o, atk.get("melee", true), atk)
-		var p = eng.hit_chance(int(atk.to_hit), eng.eff_ac(o), adv)
+		var od: Dictionary = eng.attack_odds(c, o, atk)
+		var p: float = od.p
 		var dmg = 0.0
 		for d in atk.damage:
 			dmg += Dice.average(d.dice)
-		return "[b]%s[/b] → %s\n%s%s   ·   ~%d damage%s" % [_bb(atk.name), _bb(o.name), _odds("Hit chance", p), _adv_txt(adv), int(dmg), _odds_word(p)] + _light_note(c, o)
+		if od.power:
+			dmg += 10
+		return "[b]%s[/b] → %s\n%s%s   ·   ~%d damage%s%s" % [_bb(atk.name), _bb(o.name), _odds("Hit chance", p), _adv_txt(od.adv), int(dmg), _odds_notes(od), _odds_word(p)] + _light_note(c, o)
 	if a.kind == "spell":
 		var sp = Data.spell(a.spell)
 		var cb = sp.get("combat", null)
 		if cb is Dictionary:
 			if cb.get("attack", null) != null:
-				var adv2 = eng.attack_advantage(c, o, cb.attack == "melee", {"range": int(sp.range)})
-				var p2 := eng.hit_chance(int(a.spell_attack), eng.eff_ac(o), adv2)
-				return "[b]%s[/b] → %s\n%s%s%s" % [_bb(sp.name), _bb(o.name), _odds("Hit chance", p2), _adv_txt(adv2), _odds_word(p2)] + _light_note(c, o)
+				var od2: Dictionary = eng.attack_odds(c, o, {"to_hit": int(a.spell_attack), "melee": cb.attack == "melee", "range": int(sp.range)}, {"spell": true})
+				var p2: float = od2.p
+				return "[b]%s[/b] → %s\n%s%s%s%s" % [_bb(sp.name), _bb(o.name), _odds("Hit chance", p2), _adv_txt(od2.adv), _odds_notes(od2), _odds_word(p2)] + _light_note(c, o)
 			if cb.get("save", null) != null:
 				var fail = 1.0 - eng.save_chance(o, cb.save, int(a.dc))
 				var how := ""
@@ -4510,6 +4516,15 @@ func _odds_word(p: float) -> String:
 	if not _tips_on():
 		return ""
 	return "\n[color=%s]%s[/color]" % [_odds_color(p), "Good odds" if p >= 0.65 else ("About even" if p >= 0.4 else "Long shot")]
+
+## What went into a hit chance beyond advantage: the final bonus against the final AC, then any Sharpshooter,
+## Bless, cover, Halfling Lucky... that changed it.
+func _odds_notes(od: Dictionary) -> String:
+	var bits: PackedStringArray = od.get("notes", PackedStringArray())
+	var line := "%+d vs AC %d" % [int(od.to_hit), int(od.ac)]
+	if not bits.is_empty():
+		line += "  ·  " + ", ".join(bits)
+	return "\n[color=#a59cb5]%s[/color]" % line
 
 func _adv_txt(adv: int) -> String:
 	if adv > 0:
@@ -5660,6 +5675,9 @@ func _adventure_rest_menu(cid: String) -> void:
 	var pm := PopupMenu.new()
 	pm.add_item("🏕 Short rest (1 hour)", 0)
 	pm.add_item("🌙 Long rest (8 hours)", 1)
+	pm.add_check_item("Pause before the rest ends (restcasting)", 5)
+	pm.set_item_checked(pm.get_item_index(5), adv_restcast)
+	pm.set_item_tooltip(pm.get_item_index(5), "The hours pass, then the rest waits: cast spells (Goodberry, Mage Armor...) and spend downtime in the 🌙 Restcasting window, less than an hour each. The slots come back and the spells last from then on. Press ✔ Finish the rest there when done.")
 	pm.add_separator()
 	pm.add_item("⏳ Wait an hour", 10)
 	pm.add_item("⏳ Wait until dawn", 11)
@@ -5672,7 +5690,9 @@ func _adventure_rest_menu(cid: String) -> void:
 
 func _on_rest_menu(id: int, cid: String) -> void:
 	if id <= 1:
-		Session.request({"type": "adv_rest", "cid": cid, "long": id == 1})
+		Session.request({"type": "adv_rest", "cid": cid, "long": id == 1, "window": adv_restcast})
+	elif id == 5:
+		adv_restcast = not adv_restcast
 	elif id >= 10 and id <= 12:
 		Session.request({"type": "adv_wait", "cid": cid, "what": ["hour", "dawn", "dusk"][id - 10]})
 	elif id == 20:
@@ -6372,7 +6392,7 @@ func _open_restcast() -> void:
 	var v = UIKit.vbox(8)
 	UIKit.expand(v, true, true)
 	rest_win.body.add_child(v)
-	var intro = UIKit.lbl("The hours of the rest have passed. Before it ends, each resting character may spend up to 59:59 on strenuous activity: casting spells, downtime tasks, fighting. A full hour interrupts the rest (PHB p.186). Slots spent now come back when the DM finishes the rest, and spells cast now last from now (Mage Armor, Aid...). Rituals need no slot but take 10 minutes longer.", 13, UIKit.MUTED)
+	var intro = UIKit.lbl("The hours of the rest have passed. Before it ends, each resting character may spend up to 59:59 on strenuous activity: casting spells, downtime, fighting. A full hour interrupts the rest (PHB p.186). Slots spent now come back when the rest is finished, and spells cast now last from now (Goodberry's berries keep 24 hours, Mage Armor's 8 hours and Longstrider's hour start now, Aid...). Rituals need no slot but take 10 minutes longer.", 13, UIKit.MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(intro)
 	var wr = UIKit.hbox(6)
@@ -6395,7 +6415,19 @@ func _open_restcast() -> void:
 	sc.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	sc.custom_minimum_size = Vector2(0, 200)
 	v.add_child(sc)
-	v.add_child(UIKit.lbl("Downtime task", 14))
+	v.add_child(UIKit.lbl("Downtime (less than an hour)", 14))
+	var pr = UIKit.hbox(6)
+	rest_task_pick = OptionButton.new()
+	rest_task_pick.tooltip_text = "Work on a crafting project or scroll (8 hours make a day's work; no downtime days spent), or describe any other task"
+	rest_task_pick.item_selected.connect(func(_i): rest_task_what.editable = str(rest_task_pick.get_item_metadata(rest_task_pick.selected)) == "")
+	pr.add_child(UIKit.expand(rest_task_pick))
+	pr.add_child(UIKit.btn("🔨 Crafting…", func():
+		if _rest_sel() != "":
+			_open_crafting(_rest_sel()), "Start a project or scroll, or cast Fabricate (its 10 minutes come out of the rest's time)"))
+	pr.add_child(UIKit.btn("🎒 Inventory…", func():
+		if _rest_sel() != "":
+			_open_inventory(_rest_sel()), "Copy a spell into your spellbook (with the Wizardly Quill it fits in the rest), and the rest of your gear"))
+	v.add_child(pr)
 	var tr = UIKit.hbox(6)
 	rest_task_what = LineEdit.new()
 	rest_task_what.placeholder_text = "What (walk the perimeter, study a map...)"
@@ -6417,14 +6449,32 @@ func _open_restcast() -> void:
 		var cid := _rest_sel()
 		if cid == "":
 			return
-		Session.request({"type": "rest_task", "cid": cid, "minutes": int(rest_task_min.value), "seconds": int(rest_task_sec.value), "what": rest_task_what.text})
+		var job = rest_task_pick.get_item_metadata(rest_task_pick.selected) if rest_task_pick.item_count > 0 and rest_task_pick.selected >= 0 else ""
+		if job is Array:
+			Session.request({"type": "craft", "op": "rest_work", "cid": cid, "owner": str(job[0]), "pid": str(job[1]),
+				"minutes": int(rest_task_min.value), "seconds": int(rest_task_sec.value)})
+		else:
+			Session.request({"type": "rest_task", "cid": cid, "minutes": int(rest_task_min.value), "seconds": int(rest_task_sec.value), "what": rest_task_what.text})
 		rest_task_what.text = "", "Book this much activity against the character's hour")))
 	v.add_child(tb)
 	rest_log = UIKit.lbl("", 12, UIKit.MUTED)
 	rest_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(rest_log)
+	rest_end_row = UIKit.hbox(6)
+	rest_end_row.add_child(UIKit.expand(UIKit.btn("✔ Finish the rest", func():
+		Session.request({"type": "rest_end", "cid": _rest_end_cid()}), "End the rest now: everyone who rested gets its benefits (slots, hit points, features). Do this when every caster is done.")))
+	rest_end_row.add_child(UIKit.expand(UIKit.btn("✖ Interrupt", func():
+		Session.request({"type": "rest_end", "cid": _rest_end_cid(), "interrupt": true}), "Call the rest off: the hours are gone and nobody recovers anything.")))
+	v.add_child(rest_end_row)
 	ui.add_child(rest_win)
 	_fill_restcast()
+
+## Who asks to end the rest: the picked character, else any resting one this player controls ("" for the DM).
+func _rest_end_cid() -> String:
+	if _rest_sel() != "":
+		return _rest_sel()
+	var mine := _rest_mine()
+	return str(mine[0].id) if not mine.is_empty() else ""
 
 ## The character picked in the window ("" if none).
 func _rest_sel() -> String:
@@ -6448,6 +6498,8 @@ func _fill_restcast() -> void:
 			rest_who.select(rest_who.item_count - 1)
 	for ch in rest_spells.get_children():
 		ch.queue_free()
+	rest_end_row.visible = _dm() or (Adventure.on(Session.vstate) and not mine.is_empty())
+	_fill_rest_jobs(want)
 	var rs = Session.vstate.get("resting", {})
 	if not rs is Dictionary or rs.is_empty():
 		rest_status.text = "No rest under way."
@@ -6492,6 +6544,33 @@ func _fill_restcast() -> void:
 		if str(tk.get("cid", "")) == want:
 			lines.append("%s  %s" % [CombatEngine.fmt_mmss(int(tk.s)), str(tk.what)])
 	rest_log.text = ("Done so far: " + ", ".join(lines)) if not lines.is_empty() else "Nothing done yet this rest."
+
+## The downtime picker: a task typed in, then the character's own crafting projects and scrolls, then party
+## members' projects it could help with (not scrolls: only the scribe writes one). Keeps the pick if it's still there.
+func _fill_rest_jobs(cid: String) -> void:
+	var keep = rest_task_pick.get_item_metadata(rest_task_pick.selected) if rest_task_pick.item_count > 0 and rest_task_pick.selected >= 0 else ""
+	rest_task_pick.clear()
+	rest_task_pick.add_item("Another task (describe it below)")
+	rest_task_pick.set_item_metadata(0, "")
+	if cid != "":
+		var jobs: Array = []
+		for p in Crafting.projects(Session.sheets.get(cid, {})):
+			jobs.append([cid, p, ""])
+		for o in Session.vengine.all_combatants():
+			if o.get("kind", "") == "pc" and str(o.id) != cid and Session.sheets.has(o.id):
+				for p in Crafting.projects(Session.sheets[o.id]):
+					if not Crafting.is_scroll(p):
+						jobs.append([str(o.id), p, str(o.name)])
+		for j in jobs:
+			var p: Dictionary = j[1]
+			var label: String = Crafting.describe(p)
+			rest_task_pick.add_item(("🔨 Help %s: %s" % [j[2], label]) if str(j[2]) != "" else ("🔨 " + label))
+			rest_task_pick.set_item_metadata(rest_task_pick.item_count - 1, [str(j[0]), str(p.pid)])
+	rest_task_pick.select(0)
+	for i in rest_task_pick.item_count:
+		if str(rest_task_pick.get_item_metadata(i)) == str(keep):
+			rest_task_pick.select(i)
+	rest_task_what.editable = str(rest_task_pick.get_item_metadata(rest_task_pick.selected)) == ""
 
 ## Keep the window and its button in step with the game; it opens when a rest window starts.
 func _refresh_restcast() -> void:

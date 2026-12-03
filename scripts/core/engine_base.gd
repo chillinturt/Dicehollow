@@ -1344,6 +1344,115 @@ func hit_chance(to_hit: int, ac: int, adv: int) -> float:
 	elif adv < 0: p = p * p
 	return clampf(p, 0.05, 0.95)
 
+## Whether `a`'s Great Weapon Master or Sharpshooter switch applies to this attack (-5 to hit, +10 damage).
+## Mirrors CombatEngine._attack_with.
+func power_attack_on(a: Dictionary, atk: Dictionary, melee: bool) -> bool:
+	if atk.get("spell_attack", false):
+		return false
+	var tg: Dictionary = a.get("toggles", {})
+	if tg.get("gwm", false) and melee and atk.get("heavy", false) and a.get("feats", []).has("great_weapon_master"):
+		return true
+	return tg.get("sharpshooter", false) and not melee and a.get("feats", []).has("sharpshooter")
+
+## The chance `a`'s attack hits `t`, worked out the way _roll_attack_at rolls it, for the targeting tooltip:
+## advantage/disadvantage (with Inspiration switched on, Trance of Order, a Perfected Armor glow), Great Weapon
+## Master / Sharpshooter, bonus or penalty dice (Bless, Bane, Bardic-style boosts), Sacred Weapon, wall cover,
+## Multiattack Defense, an Arrow-Catching Shield, the attacker's critical range, a natural 1 and Halfling Lucky.
+## Reactions nobody has chosen yet (Shield, Warding Flare, Silvery Barbs...) are left out.
+## opts: "spell" (a spell attack), "melee" (overrides atk.melee), "bonus" (an extra flat bonus).
+## Returns {p, adv, to_hit, ac, power, notes: PackedStringArray}.
+func attack_odds(a: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> Dictionary:
+	var melee: bool = opts.get("melee", atk.get("melee", true))
+	var spell: bool = opts.get("spell", false) or atk.get("spell_attack", false)
+	var notes: PackedStringArray = []
+	var adv: int = attack_advantage(a, t, melee, atk) + int(opts.get("adv", 0))
+	if a.get("inspiration", false) and a.get("toggles", {}).get("use_insp", false):
+		adv = 1 if adv >= 0 else 0
+		notes.append("Inspiration")
+	if hostile(a, t):
+		for ge in t.get("effects", []):
+			if ge.get("tag", "") == "infil_glow":
+				adv += 1
+				break
+	adv = clampi(adv, -1, 1)
+	if has_tag(t, "trance_of_order") and adv > 0:
+		adv = 0
+	var bonus: int = int(atk.get("to_hit", 0)) + int(opts.get("bonus", 0))
+	var power: bool = not spell and power_attack_on(a, atk, melee)
+	if power:
+		bonus -= 5
+		notes.append("%s -5" % ("Great Weapon Master" if melee else "Sharpshooter"))
+	var weapon_atk: bool = is_weapon_attack(atk) and not spell
+	if has_tag(a, "sacred_weapon") and weapon_atk:
+		var sw: int = maxi(1, int(a.get("mods", {}).get("cha", 0)))
+		bonus += sw
+		notes.append("Sacred Weapon +%d" % sw)
+	# Bonus and penalty dice as one distribution of extra points: {total: probability}.
+	var extra: Dictionary = {0: 1.0}
+	for pair in [["attack_dice", 1], ["attack_penalty_dice", -1]]:
+		for dexp in mod_list(a, pair[0]):
+			notes.append(("+" if pair[1] > 0 else "-") + str(dexp))
+			for term in Dice.parse(str(dexp)):
+				if term.has("flat"):
+					bonus += int(term.flat) * pair[1]
+					continue
+				var sides: int = maxi(1, int(term.s))
+				for _i in absi(int(term.n)):
+					var sgn: int = pair[1] * (1 if int(term.n) > 0 else -1)
+					var nx: Dictionary = {}
+					for k in extra:
+						for f in range(1, sides + 1):
+							var key: int = int(k) + f * sgn
+							nx[key] = float(nx.get(key, 0.0)) + float(extra[k]) / sides
+					extra = nx
+	var ac: int = eff_ac(t)
+	var wc: int = wall_cover(a, t) if a.has("pos") and t.has("pos") else 0
+	if wc > cover_bonus(t):
+		ac += wc - cover_bonus(t)
+		notes.append("%s cover" % ("half" if wc == 2 else "three-quarters"))
+	if str(t.get("mad", "")) == "%s:%d" % [str(a.get("id", "")), int(s.get("turn_serial", 0))]:
+		ac += 4
+		notes.append("Multiattack Defense +4 AC")
+	if not melee and t.get("tags", {}).has("arrow_catching"):
+		ac += 2
+		notes.append("Arrow-Catching Shield +2 AC")
+	var crit_range: int = 20 if spell else int(a.get("vals", {}).get("crit_range", 20))
+	for e in t.get("effects", []):
+		if e.get("tag", "") == "hexblade_curse" and e.get("src", "") == a.get("id", ""):
+			crit_range = mini(crit_range, 19)
+	if has_tag(a, "invincible_conqueror") and melee and weapon_atk:
+		crit_range = mini(crit_range, 19)
+	if crit_range < 20:
+		notes.append("crits on %d-20" % crit_range)
+	# The kept d20: one die (Halfling Lucky rerolls a 1 once), then the higher or lower of two.
+	var lucky: bool = a.get("tags", {}).has("halfling_lucky")
+	if lucky:
+		notes.append("Halfling Lucky")
+	var one: Array = [0.0]
+	for v in range(1, 21):
+		one.append((1.0 / 400.0) if (lucky and v == 1) else ((21.0 / 400.0) if lucky else 0.05))
+	var cdf: Array = [0.0]
+	for v in range(1, 21):
+		cdf.append(float(cdf[v - 1]) + float(one[v]))
+	var trance: bool = has_tag(a, "trance_of_order")
+	var p := 0.0
+	for v in range(1, 21):
+		var pv: float = float(one[v])
+		if adv > 0:
+			pv = float(cdf[v]) * float(cdf[v]) - float(cdf[v - 1]) * float(cdf[v - 1])
+		elif adv < 0:
+			pv = (1.0 - float(cdf[v - 1])) * (1.0 - float(cdf[v - 1])) - (1.0 - float(cdf[v])) * (1.0 - float(cdf[v]))
+		var nat: int = 10 if trance and v < 10 else v
+		if nat == 1:
+			continue
+		if nat >= crit_range:
+			p += pv
+			continue
+		for k in extra:
+			if nat + bonus + int(k) >= ac:
+				p += pv * float(extra[k])
+	return {"p": clampf(p, 0.0, 1.0), "adv": adv, "to_hit": bonus, "ac": ac, "power": power, "notes": notes}
+
 func save_chance(c: Dictionary, ability: String, dc: int) -> float:
 	var need = dc - int(c.save_bonus.get(ability, 0))
 	return clampf((21.0 - need) / 20.0, 0.05, 0.95)
@@ -1573,6 +1682,7 @@ const FIX_NAMES := {
 	"fungal_infestation": "Fungal Infestation", "cauterizing_flames": "Cauterizing Flames", "blazing_revival": "Blazing Revival",
 	"opportunist": "Opportunist", "tipsy_sway": "Tipsy Sway (Redirect Attack)", "drunkards_luck": "Drunkard's Luck",
 	"accursed_specter": "Accursed Specter", "master_of_hexes": "Master of Hexes", "guardian_coil": "Guardian Coil",
+	"readied": "Readied action",
 }
 
 ## Reaction spells that ask first, and the lowest slot each needs. A character's own slot and reaction are
@@ -1615,6 +1725,8 @@ const FIX_RULES := {
 	"tipsy_sway": {"feat": "tipsy_sway", "res": "ki", "react": true}, "drunkards_luck": {"feat": "drunkards_luck", "res": "ki", "n": 2},
 	"accursed_specter": {"res": "accursed_specter"}, "master_of_hexes": {"feat": "master_of_hexes"},
 	"guardian_coil": {"feat": "guardian_coil", "react": true},
+	# The Ready action (PHB p.193): the trigger came, and the reaction is free to answer it.
+	"readied": {"tag": "readied", "react": true},
 }
 
 ## The Session turns this on while it resolves a request, so questions can be asked. Off (the default),
@@ -1686,6 +1798,8 @@ static func fix_owned(c: Dictionary) -> Array:
 	out.append("emboldening_bond")
 	out.append("protective_bond")
 	out.append("guidance")
+	# Anyone can take the Ready action.
+	out.append("readied")
 	return out
 
 ## Does `c` have this ability ready to use right now?

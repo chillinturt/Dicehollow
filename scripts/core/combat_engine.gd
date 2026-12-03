@@ -1836,6 +1836,8 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 		_leave_cover(rider0)
 	var walked: Array = [c.pos]
 	var prev: Vector2i = c.pos
+	# Readied actions waiting for a creature to come into view or range (the Ready action).
+	var watching: bool = enforce and _any_readied()
 	for step in path:
 		var step_cost: int = int(reach[step].cost) - int(reach[prev].cost)
 		# A trap spotted on the way: stop short of it rather than walk across (it can still be the destination).
@@ -1861,6 +1863,7 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 			# The rider was knocked out of the saddle: the mount stops.
 			if not rider0.is_empty() and rider_of(c).is_empty():
 				break
+		var seen_before: Dictionary = readied_watch() if watching else {}
 		c.pos = step
 		_carry_rider(c)
 		walked.append(step)
@@ -1880,6 +1883,9 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 		# Ashardalon's Stride: creatures the caster passes within 5 ft of take fire (once a turn each).
 		if enforce:
 			_trail_damage(c)
+		# A readied attack or spell whose trigger this step just set off goes off now, interrupting the move.
+		if watching and alive(c) and c.hp > 0:
+			readied_check(seen_before, c)
 		# Booming Blade detonates when the target willingly moves.
 		for e in c.effects.duplicate():
 			if e.get("tag", "") == "booming_blade":
@@ -2649,6 +2655,8 @@ func get_actions(c: Dictionary) -> Array:
 	out.append(_act("help_check", "Help (check)", "basic", "action", "ally_other", 5,
 		"Help an ally within 5 ft with a task: its next ability check has advantage%s." % (" (made before your next turn)" if s.in_combat else ""), {"cat": "basic"}))
 	out.append(_act("hide", "Hide", "basic", lim, "self", 0, "Make a Stealth check against enemies' passive Perception to become hidden.", {"cat": "basic"}))
+	# Ready (PHB p.193): an attack or a spell held back until a trigger, answered with the reaction.
+	out.append(_ready_action(c, out))
 	# Guidance added by hand to the check just made (with the question switched off, roll until a good one).
 	if can_guide_last(c):
 		out.append(_act("use_guidance", "Use Guidance", "basic", "free", "self", 0,
@@ -4388,6 +4396,8 @@ func _execute(c: Dictionary, aid: String, params: Dictionary) -> bool:
 	if not a.enabled:
 		log_line("[color=#888]%s can't use %s: %s[/color]" % [c.name, a.name, a.reason])
 		return false
+	if a.id == "ready":
+		return _take_ready(c, a, params)
 	# Use Guidance only reaches back to the check just made, not past another action.
 	if aid != "use_guidance":
 		c.erase("last_check")
@@ -6036,8 +6046,12 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 	if meta != "" and res_left(c, "sorcery_points") < mm_cost:
 		meta = ""
 		cost = a.get("base_cost", a.cost)
+	# A readied spell is released with the reaction: its action and slot were spent when it was readied.
+	if a.get("readied", false):
+		meta = ""
+		cost = "free"
 	# Validate the economy before spending anything.
-	if not can_pay(c, cost):
+	if not a.get("readied", false) and not can_pay(c, cost):
 		log_line("[color=#888]%s has no %s left for %s.[/color]" % [c.name, cost, sp.name])
 		return false
 	# Releasing an Arcane Abeyance bead takes an action; it isn't casting a spell.
@@ -6092,7 +6106,9 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		log_line("%s speaks with the Embodiment of the Law." % nm(c))
 	var slot_spent := false
 	var free_note := ""
-	if a.has("bead"):
+	if a.get("readied", false):
+		pass   # the Ready action already spent the slot
+	elif a.has("bead"):
 		# Arcane Abeyance: the spell frozen in the bead is let go; the bead is gone.
 		var bead: Dictionary = {}
 		for be in c.effects:
@@ -6144,7 +6160,7 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 		if a.spell in caster_entry(c, str(a.get("class", ""))).get("thief", []):
 			spend_res(c, "thief_of_five_fates")
 	# (Releasing an Arcane Abeyance bead isn't casting: it doesn't count for the bonus-action spell rule.)
-	if s.in_combat and not a.has("bead"):
+	if s.in_combat and not a.has("bead") and not a.get("readied", false):
 		if cost == "bonus": c.turn.cast_bonus = true
 		elif cost == "action" and int(a.level) > 0: c.turn.cast_leveled_action = true
 		if int(a.level) == 0: c.turn.cantrip = true
@@ -6352,6 +6368,8 @@ func _after_cast(c: Dictionary, sp: Dictionary, ctx: Dictionary) -> void:
 #   same_turn: usable on the turn it's cast (otherwise from the next turn)
 #   range, label, origin: "cell" (the area starts from the point picked at casting: Illusory Dragon)
 #   ends_spell: using it ends the spell (Holy Weapon's burst, Delayed Blast Fireball's detonation)
+#   stack: casting it again adds a second batch instead of replacing the first (Goodberry: each batch of ten
+#     berries keeps its own count and its own 24 hours)
 # While it lasts the caster carries a "repeat" marker effect; concentration spells lose it with
 # concentration, the others when their duration runs out.
 
@@ -6362,8 +6380,16 @@ func _start_repeat(c: Dictionary, sp: Dictionary, cbd: Dictionary, ctx: Dictiona
 	var uses: int = int(rp.get("uses", 0))
 	if uses > 0:
 		uses += int(rp.get("uses_per_slot", 0)) * int(ctx.upl)
-	remove_effects_where(c, func(e): return e.get("tag", "") == "repeat" and e.get("spell", "") == sp.id)
-	add_effect(c, {"name": "%s (active)" % sp.name, "tag": "repeat", "spell": sp.id, "src": c.id, "uses": uses,
+	var ename := "%s (active)" % sp.name
+	if not rp.get("stack", false):
+		remove_effects_where(c, func(e): return e.get("tag", "") == "repeat" and e.get("spell", "") == sp.id)
+	else:
+		# Each batch needs a name of its own (add_effect refreshes a same-named effect instead of adding one).
+		var nb := 1
+		while c.effects.any(func(e): return str(e.get("name", "")) == "%s (batch %d)" % [sp.name, nb]):
+			nb += 1
+		ename = "%s (batch %d)" % [sp.name, nb]
+	add_effect(c, {"name": ename, "tag": "repeat", "spell": sp.id, "src": c.id, "uses": uses,
 		"upl": int(ctx.upl), "slot": int(ctx.slot), "dc": int(ctx.dc), "attack": int(ctx.attack), "class": str(ctx.entry.get("class", "")),
 		"conc": sp.get("concentration", false), "rounds": maxi(1, int(rp.get("rounds", sp.get("duration_rounds", 10)))), "tick_cid": c.id, "tick_on": "start",
 		"cast_serial": int(c.get("turn", {}).get("serial", -1)), "origin": ctx.cell})
@@ -6386,6 +6412,8 @@ func _repeat_actions(c: Dictionary) -> Array:
 		var desc: String = str(rp.get("desc", "Use %s again." % sp.name))
 		if int(e.get("uses", 0)) > 0:
 			desc += " (%d left)" % int(e.uses)
+		if rp.get("stack", false) and int(e.get("rounds", 0)) > 600:
+			desc += " Spoils in about %d hours." % (int(e.rounds) / 600)
 		var a = _act("rp:" + str(e.eid), str(rp.get("label", sp.name)), "feature", str(rp.get("cost", "action")), tgt, rng, desc,
 			{"cat": "spell", "eid": e.eid, "area": sub.get("area", {}), "max_targets": int(sub.get("max_targets", 1)), "repeat": true, "spell": sp.id})
 		if tgt == "self" and sub.get("area", {}).is_empty():
@@ -13706,3 +13734,269 @@ func _accursed_specter(c: Dictionary, t: Dictionary) -> void:
 	enter_initiative(c, [o])
 	fx("burst", o.pos, o.pos, "#9fa8c8", [], "buff")
 	log_line("  [color=#9fa8c8]%s's spirit tears free of its body as a specter bound to %s (Accursed Specter).[/color]" % [nm(t), nm(c)])
+
+
+# ================================================================ readied actions (the Ready action, PHB p.193)
+# On its turn a creature picks a trigger it can perceive and an attack or a spell to answer it with. Until the
+# start of its next turn, when the trigger happens it can use its reaction: one weapon attack (Extra Attack is for
+# the Attack action on your own turn), or the spell it cast earlier and held. A held spell spends its slot when it
+# is readied and needs concentration until it is released: if the concentration breaks, the spell is lost.
+# The record is an effect with tag "readied" on the creature (it ends at the start of its next turn by itself):
+#   with:  the action answering the trigger ("atk:..." a weapon attack, "sp:..." a spell)
+#   label: what it is, for messages; range: how far it reaches (feet); slot / spell: a held spell
+#   when:  "sees" (an enemy it can see comes within range), "who" (that one creature, e.who, does), or
+#          "door" (door object e.door opens: then the creature that opened it, or the first enemy seen after)
+# A player's character is asked before it fires (ask-first ability "readied"), since ignoring the trigger is
+# allowed; monsters and AI-played characters always take the shot.
+
+## The Ready action for `c`, built from the attacks and spells already in `out`: choices = what to ready,
+## choices2 = the trigger. Taken with opts {ready_with, ready_when}.
+func _ready_action(c: Dictionary, out: Array) -> Dictionary:
+	var a := _act("ready", "Ready", "basic", "action", "self", 0,
+		"Hold an attack or a spell until something you choose happens (an enemy comes into view or range, a door opens). " +
+		"Until the start of your next turn, when it does you use your reaction: one weapon attack, or the spell. " +
+		"A readied spell spends its slot now and needs concentration until it is released. Hiding while you wait keeps you hidden.",
+		{"cat": "basic", "choice_key": "ready_with", "choice_title": "Ready what?", "choice_key2": "ready_when", "choice_title2": "When does it go off?"})
+	if not s.in_combat:
+		a.enabled = false
+		a.reason = "Only in a fight (it waits for your next turn)"
+		return a
+	if not is_turn_of(c):
+		return a   # can't be taken anyway; the lists are built on its own turn
+	var info := {}
+	var picks: Array = []
+	for w in out:
+		if not w.get("enabled", true):
+			continue
+		if w.kind == "weapon" and str(w.cost) == "attack" and not w.get("from_echo", false):
+			var atk: Dictionary = w.atk
+			var melee: bool = atk.get("melee", true)
+			var rng: int = int(atk.get("reach", 5)) if melee else (int(atk.get("range", 0)) if int(atk.get("range", 0)) > 0 else int(atk.get("long_range", 0)))
+			if rng <= 0:
+				continue
+			var lbl: String = "Attack: %s (%s %d ft)" % [str(w.name), "reach" if melee else "range", rng]
+			info[str(w.id)] = {"label": "attack with %s" % str(w.name), "range": rng, "slot": 0, "spell": ""}
+			picks.append([str(w.id), lbl])
+		elif w.kind == "spell" and _readiable_spell(c, w):
+			var lv: int = int(w.slots[0])
+			var rng2: int = int(w.range)
+			var conc_now: String = str(c.get("conc", {}).get("name", "")) if c.get("conc", null) is Dictionary else ""
+			var lbl2: String = "Cast: %s (range %d ft%s, held with concentration%s)" % [str(w.name), rng2,
+				", level %d slot spent now" % lv if lv > 0 else "", ": ends %s" % conc_now if conc_now != "" else ""]
+			info[str(w.id)] = {"label": str(Data.spell(str(w.spell)).get("name", w.name)), "range": rng2, "slot": lv, "spell": str(w.spell)}
+			picks.append([str(w.id), lbl2])
+	a.choices = picks
+	a.ready_info = info
+	if picks.is_empty():
+		a.enabled = false
+		a.reason = "No attack or spell to ready"
+		return a
+	var whens: Array = [["sees", "An enemy you can see comes within range (steps into view, rounds a corner, comes through a door)"]]
+	for d in MapObjects.list(s):
+		if not MapObjects.is_door(d) or d.get("open", false) or MapObjects.hidden(d) or not d.has("id"):
+			continue
+		var ft: int = cheb(c.pos, d.pos) * 5
+		if ft > 120:
+			continue
+		whens.append(["door:" + str(d.id), "The %s %d ft %s opens: shoot whoever opened it (or the first enemy to show)" % [MapObjects.name_of(d).to_lower(), ft, _compass(c.pos, d.pos)]])
+	for o in all_combatants():
+		if o.id == c.id or not alive(o) or int(o.hp) <= 0 or not hostile(c, o) or not same_space(c, o) or not los(c, o) or not can_see(c, o) or dist(c, o) > 240:
+			continue
+		whens.append(["who:" + str(o.id), "%s comes within range" % str(o.name)])
+	a.choices2 = whens
+	return a
+
+## Spell handlers that need more than "this creature" (a destination, a word, extra points, a weapon swing, a summon).
+const READY_NO_SPECIALS := ["tasha_spirit", "conjure", "polymorph", "summon", "summon_beast", "raise_undead", "misty_step", "thunder_step",
+	"dimension_door", "spiritual_weapon", "animate_objects", "delayed_blast_fireball", "meteor_swarm", "vortex_warp", "command",
+	"booming_blade", "green_flame_blade", "true_strike", "eyebite", "gravity_fissure"]
+
+## A spell that can be readied against a creature that sets off the trigger: cast with an action, aimed at a
+## creature or a point, harmful, paid with a slot (or a cantrip), not something that needs other choices.
+func _readiable_spell(c: Dictionary, w: Dictionary) -> bool:
+	var sp: Dictionary = Data.spell(str(w.get("spell", "")))
+	if sp.is_empty() or str(sp.get("casting_time", "")) != "action" or not str(w.target) in ["enemy", "creature", "point"]:
+		return false
+	if w.get("slots", []).is_empty() or str(w.get("item_uid", "")) != "" or w.get("psi", false) or int(w.get("ki_cost", 0)) > 0 \
+			or int(w.get("ritual", 0)) > 0 or w.get("innate", false) or w.get("choices", []).size() > 0 or str(w.id).get_slice(":", 0) != "sp":
+		return false
+	var cb = sp.get("combat", null)
+	if not cb is Dictionary or str(cb.get("special", "")) in READY_NO_SPECIALS:
+		return false
+	var harmful: bool = cb.get("save", null) != null or cb.has("damage") or cb.get("attack", null) != null or int(cb.get("darts", 0)) > 0
+	if not harmful:
+		return false
+	var lv: int = int(w.slots[0])
+	return lv == 0 or slots_free(c, lv) > 0
+
+## "north", "south-east"... from cell `a` toward cell `b`.
+func _compass(a: Vector2i, b: Vector2i) -> String:
+	var d: Vector2i = b - a
+	var ns: String = "north" if d.y < 0 else ("south" if d.y > 0 else "")
+	var ew: String = "west" if d.x < 0 else ("east" if d.x > 0 else "")
+	if absi(d.y) * 2 < absi(d.x):
+		ns = ""
+	if absi(d.x) * 2 < absi(d.y):
+		ew = ""
+	if ns != "" and ew != "":
+		return ns + "-" + ew
+	return ns + ew if ns + ew != "" else "here"
+
+## Take the Ready action: opts.ready_with (one of a.choices) and opts.ready_when (one of a.choices2).
+func _take_ready(c: Dictionary, a: Dictionary, params: Dictionary) -> bool:
+	var opts: Dictionary = params.get("opts", {})
+	var with: String = str(opts.get("ready_with", ""))
+	var when: String = str(opts.get("ready_when", ""))
+	var info: Dictionary = a.get("ready_info", {})
+	if not info.has(with) or not a.get("choices2", []).any(func(x): return str(x[0]) == when):
+		log_line("[color=#888]%s: pick what to ready and when it goes off.[/color]" % c.name)
+		return false
+	var inf: Dictionary = info[with]
+	var lv: int = int(inf.slot)
+	if lv > 0 and slots_free(c, lv) <= 0:
+		log_line("[color=#888]%s has no level %d slot left to hold %s.[/color]" % [c.name, lv, str(inf.label)])
+		return false
+	pay(c, "action")
+	# One readied action at a time (a second Ready, after Action Surge, replaces the first).
+	for old in c.effects.duplicate():
+		if old.get("tag", "") == "readied":
+			_drop_readied(c, old)
+	var e := {"eid": new_id("e"), "name": "Readied: %s" % str(inf.label), "tag": "readied", "src": c.id, "rounds": 1, "tick_cid": c.id, "tick_on": "start",
+		"with": with, "label": str(inf.label), "range": int(inf.range), "slot": lv, "mods": {}}
+	var trig: String = "an enemy comes within range"
+	if when.begins_with("who:"):
+		e.when = "who"
+		e.who = when.get_slice(":", 1)
+		trig = "%s comes within range" % str(C(str(e.who)).get("name", "that creature"))
+	elif when.begins_with("door:"):
+		e.when = "door"
+		e.door = when.get_slice(":", 1)
+		trig = "the door opens"
+	else:
+		e.when = "sees"
+	if str(inf.spell) != "":
+		if lv > 0:
+			spend_slot(c, lv)
+		e.spell = "readied:" + str(inf.spell)
+		e.conc = true
+		start_concentration(c, str(e.spell), "a readied %s" % str(inf.label))
+	c.effects.append(e)
+	log_line("%s readies an action: [b]%s[/b] when %s.%s" % [nm(c), str(inf.label) if str(inf.spell) != "" else str(inf.label).capitalize(), trig,
+		" (The spell is cast now and held: %s.)" % ("level %d slot spent, concentrating" % lv if lv > 0 else "concentrating") if str(inf.spell) != "" else ""])
+	return true
+
+## Take a readied action away without firing it (and let go of a held spell's concentration, quietly).
+func _drop_readied(c: Dictionary, e: Dictionary) -> void:
+	c.effects.erase(e)
+	if e.get("conc", false) and c.get("conc", null) is Dictionary and str(c.conc.get("spell", "")) == str(e.get("spell", "")):
+		c.conc = {}
+
+func _readied_of(c: Dictionary) -> Dictionary:
+	for e in c.get("effects", []):
+		if e.get("tag", "") == "readied":
+			return e
+	return {}
+
+## Whether anyone has an action readied (so a move only does the extra work when it matters).
+func _any_readied() -> bool:
+	for c in all_combatants():
+		if not _readied_of(c).is_empty():
+			return true
+	return false
+
+## Whether readied creature `r` (record `e`) has `t` in its sights: an enemy it can see, within the reach or
+## range of what it readied (and the very creature named, for a "who" trigger).
+func _ready_sees(r: Dictionary, e: Dictionary, t: Dictionary) -> bool:
+	if t.id == r.id or not alive(t) or int(t.hp) <= 0 or not hostile(r, t) or not same_space(r, t):
+		return false
+	if str(e.get("when", "")) == "who" and str(e.get("who", "")) != str(t.id):
+		return false
+	if dist(r, t) > int(e.get("range", 5)) or not los(r, t):
+		return false
+	return can_see(r, t)
+
+## For every creature with a readied action: the enemies it has in its sights right now {rid: {tid: true}}.
+## Taken just before something changes, so readied_check can tell who has only just come into view.
+func readied_watch() -> Dictionary:
+	var out := {}
+	for r in all_combatants():
+		var e: Dictionary = _readied_of(r)
+		if e.is_empty():
+			continue
+		var seen := {}
+		for t in all_combatants():
+			if _ready_sees(r, e, t):
+				seen[t.id] = true
+		out[r.id] = seen
+	return out
+
+## Something changed (a creature took a step, a door opened). Readied actions whose trigger just happened go
+## off: an enemy newly in sight and in range ("sees" / "who"), or the door that was readied for. `before` is
+## readied_watch() from just before the change; `mover` is the creature that caused it (the first choice of
+## target); `door` the door that just opened ({} if none).
+func readied_check(before: Dictionary, mover: Dictionary = {}, door: Dictionary = {}) -> void:
+	if not s.get("in_combat", false):
+		return
+	for rid in before:
+		var r: Dictionary = C(str(rid))
+		if r.is_empty() or not alive(r) or int(r.hp) <= 0:
+			continue
+		var e: Dictionary = _readied_of(r)
+		if e.is_empty() or not can_react(r) or is_incapacitated(r):
+			continue
+		var kind: String = str(e.get("when", "sees"))
+		var opened: bool = kind == "door" and not door.is_empty() and str(door.get("id", "")) == str(e.get("door", ""))
+		if kind == "door" and not opened:
+			continue
+		var cands: Array = []
+		for t in all_combatants():
+			if not _ready_sees(r, e, t):
+				continue
+			if not opened and (before[rid] as Dictionary).has(t.id):
+				continue   # already in its sights: it didn't just come into view
+			cands.append(t)
+		if cands.is_empty():
+			if opened:
+				# The door opened but nobody shows yet: the first enemy that comes into view gets it.
+				e.when = "sees"
+				log_line("  The door opens. %s holds steady, waiting for the first enemy to show." % nm(r))
+			continue
+		var pick: Dictionary = {}
+		if not mover.is_empty() and cands.any(func(q): return q.id == mover.id):
+			pick = mover
+		else:
+			var from: Vector2i = door.pos if opened else r.pos
+			var best: int = 1 << 30
+			for t in cands:
+				var d: int = cheb(from, t.pos)
+				if d < best:
+					best = d
+					pick = t
+		_fire_readied(r, e, pick, "opens the door" if opened and not mover.is_empty() and pick.id == mover.id else ("is there as the door opens" if opened else "comes into your sights"))
+
+## Readied creature `r` answers its trigger at `t` (a player's character is asked first; saying no keeps it ready).
+func _fire_readied(r: Dictionary, e: Dictionary, t: Dictionary, how: String) -> void:
+	if not fix_use(r, "readied", true, "%s %s, %d ft away. Use your readied action (%s) now, with your reaction?" % [str(t.name), how, dist(r, t), str(e.get("label", "action"))]):
+		return
+	_drop_readied(r, e)
+	use_reaction(r)
+	log_line("%s's [b]readied action[/b] goes off: %s %s!" % [nm(r), nm(t), how])
+	var a: Dictionary = find_action(r, str(e.get("with", "")))
+	if a.is_empty():
+		log_line("[color=#888]  ...but %s can't do it any more.[/color]" % nm(r))
+		return
+	if str(e.get("spell", "")) != "":
+		var sa: Dictionary = a.duplicate(true)
+		sa.slots = [int(e.get("slot", 0))]
+		sa.readied = true
+		_cast(r, sa, [] if str(sa.target) == "point" else [t], t.pos, {"slot": int(e.get("slot", 0))})
+		return
+	if a.kind != "weapon":
+		return
+	var piece: Dictionary = Inventory.spend_ammo(r, a)
+	if piece.get("none", false):
+		log_line("[color=#888]  ...but %s has nothing left to shoot.[/color]" % nm(r))
+		return
+	var res: Dictionary = _attack_with(r, t, Inventory.boost_attack(r, a.atk), {"opportunity": true})
+	Inventory.note_spent(r, piece, res.get("hit", false))
+	MapObjects.after_attack(self, r, a.atk, res.get("target", t))

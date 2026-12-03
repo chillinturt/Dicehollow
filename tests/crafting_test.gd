@@ -31,6 +31,7 @@ func _ready() -> void:
 	_fabricate()
 	_scrolls()
 	_restcasting()
+	_rest_downtime()
 	_rituals()
 	print("CRAFTING DONE passed=%d failed=%d" % [passes, fails])
 	get_tree().quit(1 if fails > 0 else 0)
@@ -442,6 +443,62 @@ func _restcasting() -> void:
 	Session.request({"type": "dm_remove", "cid": gob})
 	Session.request({"type": "dm_finish_rest"})
 	check(eng.resting().is_empty(), "finished after the fight")
+
+func _rest_downtime() -> void:
+	print("== restcasting: goodberries, 8-hour spells, downtime work")
+	var eng: CombatEngine = Session.engine
+	var ch := Rules.new_character()
+	ch.name = "Berry Ranger"
+	ch.id = "craft_test_berry_ranger"
+	ch.classes = [{"id": "ranger", "level": 3, "subclass": "hunter"}]
+	ch.spells = {"ranger": ["goodberry", "longstrider"]}
+	ch.tools = ["herbalism_kit"]
+	var cid := Session.add_character(ch, 1, Vector2i(12, 3))
+	var c: Dictionary = eng.C(cid)
+	check(eng.knows_spell(c, "goodberry") and eng.knows_spell(c, "longstrider"), "the ranger knows Goodberry and Longstrider")
+	var batches := func(): return c.effects.filter(func(e): return e.get("tag", "") == "repeat" and e.get("spell", "") == "goodberry")
+	Session.request({"type": "dm_long_rest", "window": true})
+	var hp0 := int(c.hp)
+	eng.execute(cid, "sp:goodberry", {"targets": [cid], "slot": 1})
+	eng.execute(cid, "sp:goodberry", {"targets": [cid], "slot": 1})
+	eng.execute(cid, "sp:longstrider", {"targets": [cid], "slot": 1})
+	check(int(c.slots_used[0]) == 3, "three 1st-level slots spent at the end of the rest")
+	check(batches.call().size() == 2 and batches.call().all(func(e): return int(e.uses) == 10), "two castings: two batches of ten berries (none eaten on casting)")
+	check(int(c.hp) == hp0, "casting Goodberry heals no one by itself")
+	check(eng.rest_spent(cid) == 18, "three actions of casting: 18 seconds of the rest")
+	Session.request({"type": "dm_finish_rest"})
+	check(int(c.slots_used[0]) == 0, "the slots come back when the rest ends")
+	check(batches.call().size() == 2, "the berries keep after the rest")
+	check(c.effects.any(func(e): return str(e.get("spell", "")) == "longstrider" or "Longstrider" in str(e.get("name", ""))), "Longstrider lasts from the end of the rest")
+	var feeds: Array = eng.get_actions(c).filter(func(a): return str(a.id).begins_with("rp:") and a.name == "Feed a Goodberry")
+	check(feeds.size() == 2 and feeds.all(func(a): return a.enabled), "a Feed a Goodberry action for each batch, out of a fight")
+	c.hp = int(c.hp) - 2
+	eng.execute(cid, str(feeds[0].id), {"targets": [cid]})
+	check(int(batches.call()[0].uses) + int(batches.call()[1].uses) == 19, "eating a berry uses one up")
+	Session.request({"type": "dm_time", "rounds": 14400})
+	check(batches.call().is_empty(), "the berries spoil after 24 hours")
+	# Downtime work in the rest: clock time, not downtime days.
+	Inventory.add(c, "herbalism_kit", 1)
+	c.coins = {"pp": 0, "gp": 100, "ep": 0, "sp": 0, "cp": 0}
+	Session.request({"type": "craft", "cid": cid, "op": "start", "id": "potion_healing", "qty": 1})
+	var projs := Crafting.projects(Session.sheets[cid])
+	check(projs.size() == 1, "the ranger starts a potion of healing")
+	var pid := str(projs[0].pid)
+	Session.request({"type": "craft", "cid": cid, "op": "rest_work", "pid": pid, "minutes": 30})
+	check(int(Crafting.project(Session.sheets[cid], pid).done) == 0, "no work-in-rest without a rest")
+	Session.request({"type": "dm_long_rest", "window": true})
+	Session.request({"type": "craft", "cid": cid, "op": "rest_work", "pid": pid, "minutes": 48})
+	var p: Dictionary = Crafting.project(Session.sheets[cid], pid)
+	check(int(p.done) == 50 and eng.rest_spent(cid) == 48 * 60, "48 minutes of work: a tenth of a day (50 cp), out of the rest's hour (done %d)" % int(p.done))
+	check(Crafting.downtime(Session.sheets[cid]) == 0, "no downtime days needed or spent")
+	Session.request({"type": "craft", "cid": cid, "op": "rest_work", "pid": pid, "minutes": 12})
+	check(int(p.done) == 50 and eng.rest_spent(cid) == 48 * 60, "work that would make an hour is refused")
+	Session.request({"type": "craft", "cid": cid, "op": "rest_work", "pid": pid, "minutes": 11, "seconds": 59})
+	check(eng.rest_time_left(cid) == 0 and int(p.done) == 62, "up to 59:59 in all (done %d)" % int(p.done))
+	Session.request({"type": "dm_finish_rest"})
+	# Helping needs the tool proficiency too.
+	check(Crafting.rest_work_problem(c, [], p) != "", "work needs the tool proficiency")
+	Session.request({"type": "craft", "cid": cid, "op": "abandon", "pid": pid})
 
 func _act_of(c: Dictionary, aid: String) -> Dictionary:
 	return Session.engine.find_action(c, aid)

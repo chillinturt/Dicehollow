@@ -2201,13 +2201,14 @@
   "duration_rounds": 0,
   "summary": "Create ten berries that last 24 hours; eating one restores 1 HP and a day's nourishment.",
   "combat": {
-   "target": "ally",
-   "heal": "1",
+   "target": "self",
    "repeat": {
     "cost": "action",
-    "uses": 9,
+    "uses": 10,
     "rounds": 14400,
     "range": 5,
+    "same_turn": true,
+    "stack": true,
     "label": "Feed a Goodberry",
     "desc": "A creature eats a berry and regains 1 HP.",
     "combat": {

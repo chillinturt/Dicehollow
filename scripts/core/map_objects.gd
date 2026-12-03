@@ -363,10 +363,16 @@ static func door_at(s: Dictionary, p: Vector2i) -> Dictionary:
 	return {}
 
 ## Open or close door `o`: its square becomes floor or wall again.
-static func set_door(eng: EngineBase, o: Dictionary, open: bool) -> void:
+## `who`: the creature opening it, if any (a readied action aimed at whoever opens the door shoots it first).
+static func set_door(eng: EngineBase, o: Dictionary, open: bool, who: Dictionary = {}) -> void:
+	# Readied actions (the Ready action) that wait for this door, or for an enemy to come into view through it.
+	var ce: CombatEngine = eng as CombatEngine
+	var watch: Dictionary = ce.readied_watch() if open and not o.get("open", false) and ce != null and ce._any_readied() else {}
 	o.open = open
 	o.cell = FLOOR if open else WALL
 	eng.set_cell(o.pos, int(o.cell))
+	if not watch.is_empty():
+		ce.readied_check(watch, who, o)
 
 ## Why door `o` can't be closed now ("" when it can): someone or something is in the doorway.
 static func close_blocked(eng: EngineBase, o: Dictionary) -> String:
@@ -399,9 +405,9 @@ static func open_on_the_way(eng: CombatEngine, c: Dictionary, d: Dictionary) -> 
 		if c.get("turn", {}).get("obj_used", false):
 			return false
 		c.turn.obj_used = true
-	set_door(eng, d, true)
 	eng.log_line("%s opens the %s." % [eng.nm(c), name_of(d).to_lower()])
 	eng.sfx("door", c.id)
+	set_door(eng, d, true, c)
 	return true
 
 # ================================================================ traps
@@ -947,9 +953,9 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 					eng.log_line("[color=#888]Can't close the %s: %s.[/color]" % [name_of(o).to_lower(), why])
 					return false
 			_pay_interaction(eng, c, a)
-			set_door(eng, o, opening)
 			eng.log_line("%s %s the %s." % [eng.nm(c), "opens" if opening else "closes", name_of(o).to_lower()])
 			eng.sfx("door", c.id)
+			set_door(eng, o, opening, c)
 		"obj_disarm":
 			if not _carries_thieves_tools(c):
 				eng.log_line("[color=#888]%s has no thieves' tools.[/color]" % c.name)
@@ -1047,7 +1053,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				if is_door(o):
 					# A picked lock leaves the door shut but unlocked; forcing it bursts it open.
 					if aid == "obj_force":
-						set_door(eng, o, true)
+						set_door(eng, o, true, c)
 				else:
 					_open(eng, c, o)
 			else:

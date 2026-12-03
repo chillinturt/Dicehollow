@@ -574,6 +574,42 @@ static func work(wsh: Dictionary, p: Dictionary, days: int) -> int:
 	p.done = mini(int(p.need), int(p.done) + used * CP_PER_DAY)
 	return used
 
+## Work done in a rest's restcasting pause (less than an hour, out of the character's 59:59): clock time, not
+## the DM's downtime days. Eight hours make a day's work (5 gp of a project's price; a scroll's half day is 4
+## hours). The seconds add up on the project across rests (`rs`), and what they have earned so far is kept in
+## `rs_got` (cp, or half days for a scroll), so short stints aren't lost to rounding.
+const WORK_DAY_S := 28800
+
+## Why a worker (tool proficiencies `profs`, gear `wh`) can't work on project `p` in a rest ("" if they can).
+## A scroll's scribe and prepared spell are the caller's checks.
+static func rest_work_problem(wh: Dictionary, profs: Array, p: Dictionary) -> String:
+	if p.is_empty():
+		return "That project is gone."
+	if is_scroll(p):
+		return ""
+	if not str(p.tool) in profs:
+		return "Working on it takes proficiency with %s." % tool_name(str(p.tool))
+	if not Inventory.has_item(wh, str(p.tool)):
+		return "You need %s with you." % tool_name(str(p.tool))
+	return ""
+
+## Book `secs` of work on `p`. Returns what it gained ("+31 cp of work", "3:20:00 more to the next half day").
+static func rest_work(p: Dictionary, secs: int) -> String:
+	p.rs = int(p.get("rs", 0)) + maxi(0, secs)
+	if is_scroll(p):
+		var halves := int(p.rs) / (WORK_DAY_S / 2)
+		var add := maxi(0, halves - int(p.get("rs_got", 0)))
+		p.rs_got = halves
+		p.done = mini(int(p.need), int(p.done) + add)
+		if add > 0:
+			return "%s more done" % fmt_halves(add)
+		return "%s more work makes another half day" % CombatEngine.fmt_mmss(WORK_DAY_S / 2 - int(p.rs) % (WORK_DAY_S / 2))
+	var cp := int(p.rs) * CP_PER_DAY / WORK_DAY_S
+	var gain := maxi(0, cp - int(p.get("rs_got", 0)))
+	p.rs_got = cp
+	p.done = mini(int(p.need), int(p.done) + gain)
+	return "+%s of work (%s of %s done)" % [Inventory.fmt_cp(gain), Inventory.fmt_cp(int(p.done)), Inventory.fmt_cp(int(p.need))]
+
 static func finished(p: Dictionary) -> bool:
 	return int(p.done) >= int(p.need)
 
