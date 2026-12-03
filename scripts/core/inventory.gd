@@ -209,6 +209,9 @@ static func unit_lb(entry: Dictionary) -> float:
 static func unit_price(entry: Dictionary) -> int:
 	var d := def(entry)
 	var p := int(d.get("price", 0))
+	# Harvested venom: its worth depends on the creature it came from (see venom_of).
+	if entry.has("price"):
+		return int(entry.price)
 	if str(entry.get("base", "")) != "":
 		var b := base_def(entry)
 		p += int(b.get("price", 0)) / bundle_of(b)
@@ -231,7 +234,7 @@ static func stackable(entry: Dictionary) -> bool:
 	return true
 
 static func _same_stack(a: Dictionary, b: Dictionary) -> bool:
-	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts"]:
+	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts", "venom"]:
 		if str(a.get(k, "")) != str(b.get(k, "")):
 			return false
 	return bool(a.get("eq", false)) == bool(b.get("eq", false)) and bool(a.get("alt", false)) == bool(b.get("alt", false)) \
@@ -272,7 +275,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 	var e := {"id": id, "qty": qty}
 	for k in extra:
 		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest", "conj", "until", "creation",
-				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
+				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool", "venom", "price"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
@@ -305,7 +308,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool"]:
+	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price"]:
 		if src.has(k):
 			extra[k] = src[k]
 	return add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
@@ -1754,7 +1757,10 @@ static func on_weapon_hit(eng: CombatEngine, c: Dictionary, t: Dictionary, atk: 
 		if str(coat.get("item", "")) != "" and str(coat.item) != str(atk.get("item", "")):
 			continue
 		var dc := int(coat.get("dc", 10))
-		if not eng.saving_throw(t, "con", dc, c, {"dmg_type": "poison"}):
+		if coat.get("oh", null) is Dictionary:
+			eng.log_line("  %s carries %s." % [str(atk.get("name", "The weapon")), str(coat.get("what", "venom")).to_lower()])
+			eng.apply_on_hit(c, t, coat.oh)
+		elif not eng.saving_throw(t, "con", dc, c, {"dmg_type": "poison"}):
 			eng.apply_damage(t, [{"amount": int(Dice.roll(str(coat.get("dice", "1d4"))).total), "type": "poison"}], c, {})
 			if int(coat.get("poisoned", 0)) > 0 and eng.alive(t):
 				eng.add_effect(t, {"name": "Poisoned (%s)" % str(e.get("name", "venom")), "cond": "poisoned", "src": c.id, "rounds": int(coat.poisoned), "tick_cid": t.id, "tick_on": "end"})
@@ -2383,7 +2389,9 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 					out.append(eng._act("inv:net:" + uid, "Throw Net%s" % cnt, "object", "action", "enemy", int(use.get("long_range", 15)),
 						"%s (Ranged attack %s.)" % [str(d.get("desc", "")), Rules.fmt_mod(_net_to_hit(c))], {"cat": "basic", "uid": uid}))
 				"coat":
-					out.append(eng._act("inv:coat:" + uid, "Poison Weapon%s" % cnt, "object", "action", "self", 0, str(d.get("desc", "")), {"cat": "basic", "uid": uid}))
+					var pdesc := str(d.get("desc", "")) if not e.get("venom", null) is Dictionary else venom_text(e)
+					var plabel := "Poison Weapon" if str(d.id) == "poison_basic" else "Poison Weapon: " + nm.trim_suffix(" (vial)")
+					out.append(eng._act("inv:coat:" + uid, "%s%s" % [plabel, cnt], "object", "action", "self", 0, pdesc, {"cat": "basic", "uid": uid}))
 					if held(c).any(func(o): return not str(weapon_def(o).get("ammo", "")).is_empty()):
 						out.append(eng._act("inv:coatammo:" + uid, "Poison 3 Arrows%s" % cnt, "object", "action", "self", 0, "Coat three pieces of ammunition instead: each of the next three shots that hits carries the poison.", {"cat": "basic", "uid": uid}))
 				"oil":
@@ -2985,8 +2993,14 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			var use2: Dictionary = d.use
 			var ammo := what == "coatammo"
 			remove_coat(c)
+			var coat := {"dice": str(use2.get("dice", "1d4")), "dc": int(use2.get("dc", 10)), "for": "ammo" if ammo else "weapon", "hits": 3 if ammo else 1}
+			# Harvested venom and the DMG's named poisons carry a whole on-hit rider (save, damage, condition).
+			var voh = e.get("venom", use2.get("oh", null))
+			if voh is Dictionary:
+				coat.oh = voh.duplicate(true)
+				coat.what = display_name(e).trim_suffix(" (vial)")
 			eng.add_effect(c, {"name": "Poisoned %s" % ("ammunition" if ammo else "weapon"), "src": c.id, "rounds": 10, "tick_cid": c.id, "tick_on": "end",
-				"coat": {"dice": str(use2.get("dice", "1d4")), "dc": int(use2.get("dc", 10)), "for": "ammo" if ammo else "weapon", "hits": 3 if ammo else 1}})
+				"coat": coat})
 			eng.log_line("%s coats %s with poison." % [eng.nm(c), "three pieces of ammunition" if ammo else "a weapon"])
 		"oil":
 			var w := _sharp_target(c)
@@ -3300,3 +3314,59 @@ static func receive_loot(eng: CombatEngine, c: Dictionary, loot: Dictionary) -> 
 static func _scriv_info(eng: CombatEngine, c: Dictionary) -> Dictionary:
 	var w: Dictionary = eng.caster_entry(c, "wizard") if not c.get("casting", []).is_empty() else {}
 	return {"dc": int(w.get("dc", 13)), "attack": int(w.get("attack", 5))}
+
+# ================================================================ harvesting poison (DMG p.258)
+
+## The DMG's named poisons, by the monster they're harvested from.
+const VENOM_ITEMS := {"giant_poisonous_snake": "serpent_venom", "wyvern": "wyvern_poison", "carrion_crawler": "crawler_mucus"}
+
+## What a dose harvested from monster combatant `m` is: {"entry": the inventory entry to add, "oh": the creature's own
+## poison rider (what a botched harvest does to the harvester)}, or {} if it
+## isn't a poisonous creature. Poisonous: a melee attack of its own whose rider is a poison (damage or the poisoned
+## condition). Humanoids only coat their weapons (assassin, drow), so there's nothing in them to harvest.
+static func venom_of(m: Dictionary) -> Dictionary:
+	if str(m.get("type", "")).to_lower().begins_with("humanoid"):
+		return {}
+	var mid := str(m.get("monster_id", ""))
+	for a in m.get("attacks", []):
+		var oh = a.get("on_hit", {})
+		if not oh is Dictionary or oh.is_empty() or not a.get("melee", false) or not a.get("monster", false):
+			continue
+		# (A carrion crawler's paralysis is a poison too: its rider text says so.)
+		if not (str(oh.get("condition", "")) == "poisoned" or "poison" in str(oh.get("desc", "")).to_lower() or oh.get("damage", []).any(func(d): return str(d.get("type", "")) == "poison")):
+			continue
+		if VENOM_ITEMS.has(mid):
+			return {"entry": {"id": VENOM_ITEMS[mid]}, "oh": oh}
+		var base := str(Data.monster(mid).get("name", m.get("name", "creature"))) if mid != "" else str(m.get("name", "creature"))
+		var v: Dictionary = oh.duplicate(true)
+		# A dose rated against the DMG's serpent venom (DC 11, 3d6, 200 gp): weaker venom is worth less, deadlier more.
+		var avg := 0.0
+		for d in v.get("damage", []):
+			avg += Dice.average(str(d.get("dice", "0")))
+		var gp := 200
+		if int(v.get("dc", 10)) <= 10 or (avg > 0.0 and avg < 8.0):
+			gp = 50 if avg < 4.0 and str(v.get("condition", "")) == "" else 100
+		if avg >= 15.0 or int(v.get("dc", 10)) >= 14:
+			gp = 500
+		return {"entry": {"id": "harvested_venom", "venom": v, "label": "%s venom (vial)" % base, "price": gp * 100}, "oh": oh}
+	return {}
+
+## What harvested venom does, for its button and tooltip.
+static func venom_text(e: Dictionary) -> String:
+	var v: Dictionary = e.get("venom", {})
+	var parts: PackedStringArray = []
+	var dmg: PackedStringArray = []
+	for d in v.get("damage", []):
+		dmg.append("%s %s" % [str(d.get("dice", "")), str(d.get("type", ""))])
+	if not dmg.is_empty():
+		parts.append("takes %s damage%s" % [" + ".join(dmg), " (half on a success)" if v.get("half_on_save", false) else " on a failure"])
+	if str(v.get("condition", "")) != "":
+		var r := int(v.get("duration_rounds", 10))
+		parts.append("is %s for %s on a failure%s" % [str(v.condition), "%d hour%s" % [r / 600, "" if r / 600 == 1 else "s"] if r >= 600 else "%d minute%s" % [maxi(1, r / 10), "" if r / 10 <= 1 else "s"],
+			" (it repeats the save at the end of each of its turns)" if v.get("save_ends", false) else ""])
+	var txt := "%s. As an action, coat a slashing or piercing weapon (or three pieces of ammunition): the next creature it hits makes a DC %d %s save and %s." % [
+		display_name(e).trim_suffix(" (vial)"), int(v.get("dc", 10)), {"str": "Strength", "dex": "Dexterity", "con": "Constitution", "int": "Intelligence", "wis": "Wisdom", "cha": "Charisma"}.get(str(v.get("save", "con")), "Constitution"),
+		", and ".join(parts) if not parts.is_empty() else "suffers its poison"]
+	if str(v.get("desc", "")) != "":
+		txt += " " + str(v.desc)
+	return txt

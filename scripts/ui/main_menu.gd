@@ -413,6 +413,78 @@ func _all_characters() -> Array:
 		chars.append(p)
 	return chars
 
+## The character pickers (Join, Solo, Adventure) list `chars` (from _all_characters) in the same folders,
+## order and favourites as the Characters screen: [{title, folder: bool, items: [index into chars]}], empty
+## folders left out, premades last in a group of their own. With no folders at all the saved characters
+## come under "Your characters".
+static func picker_groups(chars: Array, lib: Dictionary) -> Array:
+	var saved: Array = []
+	var where := {}
+	var premade: Array = []
+	for i in chars.size():
+		if str(chars[i].get("id", "")) == "":
+			premade.append(i)
+		else:
+			saved.append(chars[i])
+			where[str(chars[i].id)] = i
+	var out: Array = []
+	for g in CharacterLibrary.groups(saved, lib, "", str(lib.get("sort", "name")), "folder"):
+		if g.chars.is_empty():
+			continue
+		out.append({"title": g.title, "folder": g.folder, "items": g.chars.map(func(c): return where[str(c.id)])})
+	if out.size() == 1 and not out[0].folder:
+		out[0].title = "Your characters"
+	if not premade.is_empty():
+		out.append({"title": "Premades", "folder": false, "items": premade})
+	return out
+
+## How a character reads in a picker: ★ for a favourite, then name and classes.
+static func picker_label(ch: Dictionary, lib: Dictionary) -> String:
+	var star := "★ " if CharacterLibrary.is_favorite(lib, str(ch.get("id", ""))) else ""
+	return "%s%s — %s" % [star, ch.name, Rules.class_summary(ch)]
+
+## A drop-down of `chars` split by folder (separators carry the folder names). Metadata = index into chars;
+## `none` adds a "None" entry (-1) at the top. Calls cb(index).
+static func character_option(chars: Array, selected: int, cb: Callable, none := false) -> OptionButton:
+	var o := OptionButton.new()
+	var lib := CharacterLibrary.load_lib()
+	if none:
+		o.add_item("None")
+		o.set_item_metadata(0, -1)
+	for g in picker_groups(chars, lib):
+		o.add_separator(str(g.title))
+		for i in g.items:
+			o.add_item(picker_label(chars[i], lib))
+			o.set_item_metadata(o.item_count - 1, i)
+	for k in o.item_count:
+		if not o.is_item_separator(k) and o.get_item_metadata(k) == selected:
+			o.select(k)
+			break
+	if o.selected < 0 or o.is_item_separator(o.selected):
+		for k in o.item_count:
+			if not o.is_item_separator(k):
+				o.select(k)
+				break
+	o.item_selected.connect(func(k): cb.call(int(o.get_item_metadata(k))))
+	return o
+
+## Tick boxes for `chars` under foldable folder headings (open/closed remembered like the Characters
+## screen's sections). `picks` (indices) is changed in place as boxes are ticked.
+static func character_checklist(chars: Array, picks: Array) -> VBoxContainer:
+	var list := UIKit.vbox(4)
+	var lib := CharacterLibrary.load_lib()
+	var groups := picker_groups(chars, lib)
+	for g in groups:
+		var box: VBoxContainer = list
+		if groups.size() > 1:
+			box = UIKit.section(list, "%s  (%d)" % [g.title, g.items.size()], "pick_" + str(g.title), true)
+		for i in g.items:
+			var idx: int = i
+			box.add_child(UIKit.check(picker_label(chars[idx], lib), idx in picks, func(p):
+				if p and not idx in picks: picks.append(idx)
+				elif not p: picks.erase(idx)))
+	return list
+
 ## Index of the character saved with this id (or, for a premade, this name) in `chars`; -1 if it's gone.
 static func find_character(chars: Array, id: String, nm: String) -> int:
 	for i in chars.size():
@@ -446,16 +518,13 @@ func _show_join() -> void:
 	var port: SpinBox = _form_row(right, "Port", UIKit.spin(1024, 65535, int(js.port)))
 	var pw: LineEdit = _secret_row("Password", "Only if the DM set one")
 	pw.text = str(js.password)
-	var items: Array = []
-	for i in chars.size():
-		items.append([i, "%s — %s" % [chars[i].name, Rules.class_summary(chars[i])]])
 	var first := maxi(0, find_character(chars, str(js.char), str(js.char_name)))
 	var sel = [first]
-	_form_row(right, "Character", UIKit.option(items, first, func(id): sel[0] = id))
-	var extra_items: Array = [[-1, "None"]] + items
+	var main_opt: OptionButton = _form_row(right, "Character", character_option(chars, first, func(i): sel[0] = i))
+	sel[0] = int(main_opt.get_selected_metadata())
 	var second := find_character(chars, str(js.extra), str(js.extra_name)) if str(js.extra) != "" or str(js.extra_name) != "" else -1
 	var sel2 = [second]
-	var ex_opt = _form_row(right, "Second character", UIKit.option(extra_items, second, func(id): sel2[0] = id))
+	var ex_opt = _form_row(right, "Second character", character_option(chars, second, func(i): sel2[0] = i, true))
 	ex_opt.tooltip_text = "Optional. Comes along only if the DM has ticked \"Players may bring a second character\"."
 	join_msg = UIKit.lbl("", 14, UIKit.MUTED)
 	join_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -561,16 +630,10 @@ func _show_solo() -> void:
 	right.add_child(UIKit.lbl("Pick up to six heroes. You control everyone; monsters play themselves.", 14, UIKit.MUTED))
 	var chars = _all_characters()
 	var picks: Array = []
-	var list = UIKit.vbox(4)
 	for i in chars.size():
-		var on = i >= chars.size() - 6 and chars.size() > 0
-		if on and picks.size() < 4:
+		if i >= chars.size() - 6 and picks.size() < 4:
 			picks.append(i)
-		var idx = i
-		list.add_child(UIKit.check("%s — %s" % [chars[i].name, Rules.class_summary(chars[i])], idx in picks, func(p):
-			if p and not idx in picks: picks.append(idx)
-			elif not p: picks.erase(idx)))
-	var sc = UIKit.scroll(list)
+	var sc = UIKit.scroll(character_checklist(chars, picks))
 	sc.custom_minimum_size = Vector2(0, 260)
 	UIKit.expand(sc, true, true)
 	right.add_child(sc)
@@ -623,7 +686,6 @@ func _show_adventure() -> void:
 	fresh.add_child(UIKit.lbl("Pick up to four heroes (level 1 works best: the land levels up with you).", 14, UIKit.MUTED))
 	var chars = _all_characters()
 	var picks: Array = []
-	var list = UIKit.vbox(4)
 	var order: Array = range(chars.size())
 	# Level-1 characters first in the default picks.
 	for i in order:
@@ -632,12 +694,7 @@ func _show_adventure() -> void:
 	for i in order:
 		if picks.size() < 4 and not i in picks:
 			picks.append(i)
-	for i in chars.size():
-		var idx = i
-		list.add_child(UIKit.check("%s — %s" % [chars[i].name, Rules.class_summary(chars[i])], idx in picks, func(p):
-			if p and not idx in picks: picks.append(idx)
-			elif not p: picks.erase(idx)))
-	var sc = UIKit.scroll(list)
+	var sc = UIKit.scroll(character_checklist(chars, picks))
 	sc.custom_minimum_size = Vector2(0, 120 if not saved.is_empty() else 200)
 	UIKit.expand(sc, true, true)
 	fresh.add_child(sc)

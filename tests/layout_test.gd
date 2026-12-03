@@ -74,7 +74,6 @@ func _characters() -> void:
 	add_child(ce)
 	await _frames()
 	for i in ce.chars.size():
-		ce.list_box.select(i)
 		ce._on_pick(i)
 		for t in ce.tabs.get_tab_count():
 			ce.tabs.current_tab = t
@@ -94,7 +93,6 @@ func _characters() -> void:
 			await audit(ce, "characters/custom-bg/%s" % ce.tabs.get_tab_title(t))
 	# Dialogs opened from the builder.
 	if ce.has_method("_open_level_up"):
-		ce.list_box.select(0)
 		ce._on_pick(0)
 		await _dialogs_from(ce, ce, "characters")
 	ce.queue_free()
@@ -694,12 +692,10 @@ func _dialogs_from(owner: Node, ui_root: Control, tag: String) -> void:
 			await _walk_wizard(lw, ui_root, "%s/level-up/%s" % [tag, c.name], owner)
 	else:
 		for i in owner.chars.size():
-			owner.list_box.select(i)
 			owner._on_pick(i)
 			var lw = owner._open_level_up()
 			await _walk_wizard(lw, ui_root, "%s/level-up/%s" % [tag, owner.chars[i].name], owner)
 		# Multiclass path from the first character.
-		owner.list_box.select(0)
 		owner._on_pick(0)
 		var mw = owner._open_level_up()
 		var other := ""

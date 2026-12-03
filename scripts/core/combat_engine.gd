@@ -5775,36 +5775,45 @@ func _on_hit_riders(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictiona
 	# Monster on-hit conditions.
 	var oh: Dictionary = atk.get("on_hit", {})
 	if not oh.is_empty():
-		var failed = true
-		if oh.has("save"):
-			failed = not saving_throw(t, oh.save, int(oh.get("dc", 10)), c, {"cond": oh.get("condition", ""), "dmg_type": "poison" if str(oh.get("condition", "")) == "poisoned" else ""})
-			if oh.has("damage"):
-				var parts: Array = []
-				for d in oh.damage:
-					var amt: int = Dice.roll(d.dice).total
-					if not failed:
-						amt = amt / 2 if oh.get("half_on_save", true) else 0
-					parts.append({"amount": amt, "type": d.type})
-				apply_damage(t, parts, c, {"magic": atk.get("magic", false)})
-		if failed and oh.get("condition", "") != "" and alive(t):
-			var e = {"name": str(oh.condition).capitalize(), "cond": oh.condition, "src": c.id, "rounds": int(oh.get("duration_rounds", 10)), "tick_cid": c.id, "tick_on": "start"}
-			if oh.get("save_ends", false) and oh.has("save"):
-				e.save_ends = {"ability": oh.save, "dc": int(oh.get("dc", 10))}
-			if oh.condition == "grappled":
-				# Escaping takes the grappled creature's action (see "Escape Grapple"), not a free save.
-				e.rounds = 99
-				e.escape_dc = int(oh.get("escape_dc", 10))
-				e.erase("save_ends")
-			elif oh.has("escape_dc"):
-				# Other escapable holds (Giant Spider's web): a Strength check as an action ends it.
-				e.rounds = 99
-				e.escape_dc = int(oh.escape_dc)
-				e.escape_with = oh.get("escape_with", ["str"])
-				e.erase("save_ends")
-			if oh.condition == "prone":
-				e.rounds = 99
-				e.tick_cid = t.id
-			add_effect(t, e)
+		apply_on_hit(c, t, oh, atk.get("magic", false))
+
+## A monster attack's "on_hit" rider (a save against poison, a condition, a grab) landing on `t`. Also used by
+## harvested venom on a weapon (Inventory.on_weapon_hit) and by a botched poison harvest. tick_cid: whose turns
+## count the condition down (default the source's).
+func apply_on_hit(c: Dictionary, t: Dictionary, oh: Dictionary, magic := false, tick_cid := "") -> void:
+	if oh.is_empty():
+		return
+	var failed = true
+	var poison: bool = str(oh.get("condition", "")) == "poisoned" or oh.get("damage", []).any(func(d): return str(d.get("type", "")) == "poison")
+	if oh.has("save"):
+		failed = not saving_throw(t, oh.save, int(oh.get("dc", 10)), c, {"cond": oh.get("condition", ""), "dmg_type": "poison" if poison else ""})
+		if oh.has("damage"):
+			var parts: Array = []
+			for d in oh.damage:
+				var amt: int = Dice.roll(d.dice).total
+				if not failed:
+					amt = amt / 2 if oh.get("half_on_save", true) else 0
+				parts.append({"amount": amt, "type": d.type})
+			apply_damage(t, parts, c, {"magic": magic})
+	if failed and oh.get("condition", "") != "" and alive(t):
+		var e = {"name": str(oh.condition).capitalize(), "cond": oh.condition, "src": c.id, "rounds": int(oh.get("duration_rounds", 10)), "tick_cid": c.id if tick_cid == "" else tick_cid, "tick_on": "start"}
+		if oh.get("save_ends", false) and oh.has("save"):
+			e.save_ends = {"ability": oh.save, "dc": int(oh.get("dc", 10))}
+		if oh.condition == "grappled":
+			# Escaping takes the grappled creature's action (see "Escape Grapple"), not a free save.
+			e.rounds = 99
+			e.escape_dc = int(oh.get("escape_dc", 10))
+			e.erase("save_ends")
+		elif oh.has("escape_dc"):
+			# Other escapable holds (Giant Spider's web): a Strength check as an action ends it.
+			e.rounds = 99
+			e.escape_dc = int(oh.escape_dc)
+			e.escape_with = oh.get("escape_with", ["str"])
+			e.erase("save_ends")
+		if oh.condition == "prone":
+			e.rounds = 99
+			e.tick_cid = t.id
+		add_effect(t, e)
 
 func _multiattack(c: Dictionary, m: Dictionary, target: Dictionary) -> void:
 	log_line("%s uses [b]%s[/b]." % [nm(c), m.name])

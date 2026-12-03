@@ -339,7 +339,7 @@ func _step_hp() -> void:
 	mr.add_child(r3)
 	var sp = UIKit.spin(1, hd, clampi(int(pick.hp), 1, hd), func(val): pick.hp = int(val); _hp_total_label())
 	sp.editable = pick.hp_mode == "manual"
-	mr.add_child(sp)
+	mr.add_child(UIKit.stepper(sp) if OS.has_feature("mobile") else sp)
 	content.add_child(mr)
 	content.add_child(HSeparator.new())
 	var tl = UIKit.lbl("", 18, UIKit.INK)

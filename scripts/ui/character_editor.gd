@@ -4,7 +4,6 @@ extends Control
 
 var chars: Array = []
 var ch: Dictionary = {}
-var list_box: ItemList
 var tabs: TabContainer
 var title_lbl: Label
 var sheet_rt: RichTextLabel
@@ -12,9 +11,59 @@ var dirty := false
 var file_dialog: FileDialog
 var spell_filter := ""
 
+## The library: folders, favourites, search, sort and grouping (CharacterLibrary keeps them).
+var lib: Dictionary = {}
+var tree: Tree
+var search_box: LineEdit
+var sort_opt: OptionButton
+var group_opt: OptionButton
+var count_lbl: Label
+var left_pane: VBoxContainer
+var right_pane: VBoxContainer
+var sheet_panel: Control
+var list_btn: Button
+var sheet_btn: Button
+var lvl_btn: Button
+var save_btn: Button
+var dup_btn: Button
+var del_btn: Button
+var fav_btn: Button
+var select_btn: Button
+var move_btn: MenuButton
+var more_btn: MenuButton
+var size_menu: PopupMenu
+var ctx_menu: PopupMenu
+var ctx_move: PopupMenu
+## Select mode: rows get tick boxes and the buttons act on every ticked character.
+var select_mode := false
+var checked := {}
+## Character ids in the order the list shows them (after search and sort).
+var shown_ids: Array = []
+## Folder a new (or duplicated) character goes into when it is first saved.
+var pending_folder := ""
+var _quiet := false
+## Narrow screens (phones): one pane at a time, the list or the builder.
+var compact := false
+var pane := "editor"
+var show_sheet := false
+## Tests: 1 / 0 force the narrow / wide layout; -1 decides by the screen's width.
+var force_compact := -1
+## Extra size for this screen (Window.content_scale_factor); 0 = automatic (bigger on phones).
+var ui_scale := 0.0
+var _scaled := false
+var _touch_built := false
+const COMPACT_W := 1200.0
+const LEFT_W := 300
+const TOUCH_SCALE := 1.15
+const SCALES := [[0.0, "Automatic"], [1.0, "100%"], [1.25, "125%"], [1.5, "150%"], [1.75, "175%"], [2.0, "200%"]]
+const SETTINGS := "user://settings.cfg"
+
 func _ready() -> void:
 	theme = UIKit.theme()
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	lib = CharacterLibrary.load_lib()
+	_load_scale()
+	_apply_scale()
 	_fit()
 	get_viewport().size_changed.connect(_fit)
 	var bg = ColorRect.new()
@@ -25,45 +74,116 @@ func _ready() -> void:
 	var m = UIKit.margin(root, 14)
 	m.set_anchors_preset(Control.PRESET_FULL_RECT)
 	add_child(m)
-	# Left: list.
-	var left = UIKit.vbox(8)
-	left.custom_minimum_size = Vector2(300, 0)
-	root.add_child(left)
-	left.add_child(UIKit.header("Characters"))
-	list_box = ItemList.new()
-	UIKit.expand(list_box, true, true)
-	list_box.item_selected.connect(func(i): _guard_unsaved(func(): _on_pick(i)))
-	left.add_child(list_box)
-	var row1 = UIKit.hbox()
-	row1.add_child(UIKit.expand(UIKit.btn("New", func(): _guard_unsaved(_new_char))))
-	row1.add_child(UIKit.expand(UIKit.btn("Duplicate", _dup_char)))
-	row1.add_child(UIKit.expand(UIKit.btn("Delete", _delete_char)))
-	left.add_child(row1)
-	left.add_child(UIKit.btn("Add premade characters", _add_premades, "Adds the sample party, including builds based on your Scribe Artificer and Chronurgist sheets."))
-	left.add_child(UIKit.btn("← Back to menu", func(): _guard_unsaved(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))))
+	# Left: the character library.
+	left_pane = UIKit.vbox(8)
+	left_pane.custom_minimum_size = Vector2(LEFT_W, 0)
+	root.add_child(left_pane)
+	var top := HFlowContainer.new()
+	top.add_theme_constant_override("h_separation", 8)
+	top.add_theme_constant_override("v_separation", 6)
+	top.add_child(UIKit.header("Characters"))
+	search_box = UIKit.line("", "🔍 Search name, class, race, folder…", func(_t): _fill_tree())
+	search_box.clear_button_enabled = true
+	search_box.tooltip_text = "Every word must match: try \"dwarf cleric\", \"level 5\" or a folder name. Ctrl+F jumps here."
+	search_box.custom_minimum_size = Vector2(LEFT_W - 10, 0)
+	UIKit.expand(search_box)
+	top.add_child(search_box)
+	sort_opt = UIKit.option(CharacterLibrary.SORTS, lib.sort, func(id):
+		lib.sort = id
+		_save_lib()
+		_fill_tree())
+	sort_opt.tooltip_text = "Sort the characters. Favourites (★) always come first."
+	sort_opt.custom_minimum_size = Vector2(160, 0)
+	UIKit.expand(sort_opt)
+	top.add_child(sort_opt)
+	group_opt = UIKit.option(CharacterLibrary.GROUPS, lib.group, func(id):
+		lib.group = id
+		_save_lib()
+		_fill_tree())
+	group_opt.tooltip_text = "Group by your own folders, by class, by level tier, or not at all."
+	group_opt.custom_minimum_size = Vector2(160, 0)
+	UIKit.expand(group_opt)
+	top.add_child(group_opt)
+	left_pane.add_child(top)
+	tree = Tree.new()
+	tree.hide_root = true
+	tree.select_mode = Tree.SELECT_ROW
+	tree.allow_rmb_select = true
+	tree.custom_minimum_size = Vector2(0, 150)
+	UIKit.expand(tree, true, true)
+	tree.item_selected.connect(_on_tree_selected)
+	tree.item_mouse_selected.connect(_on_tree_click)
+	tree.item_collapsed.connect(_on_tree_collapsed)
+	if not OS.has_feature("mobile"):
+		tree.set_drag_forwarding(_tree_drag, _tree_can_drop, _tree_drop)
+		tree.drop_mode_flags = Tree.DROP_MODE_ON_ITEM
+	left_pane.add_child(tree)
+	count_lbl = UIKit.lbl("", 13, UIKit.MUTED)
+	left_pane.add_child(count_lbl)
+	var tools := HFlowContainer.new()
+	tools.add_theme_constant_override("h_separation", 6)
+	tools.add_theme_constant_override("v_separation", 6)
+	tools.add_child(UIKit.btn("＋ New", func(): _guard_unsaved(_new_char), "A new character (it goes in the folder you have picked)"))
+	dup_btn = UIKit.btn("⧉ Copy", _dup_char, "Duplicate this character into the same folder")
+	tools.add_child(dup_btn)
+	del_btn = UIKit.btn("🗑 Delete", _delete_char, "Delete this character (or every ticked one in Select mode). You are asked first.")
+	tools.add_child(del_btn)
+	move_btn = _menu_button("📁 Move to", "Put this character (or every ticked one) in a folder")
+	move_btn.about_to_popup.connect(func(): _fill_move_menu(move_btn.get_popup(), _targets()))
+	tools.add_child(move_btn)
+	fav_btn = UIKit.btn("☆ Favourite", _toggle_favorite, "Favourites are marked ★ and kept at the top of their group")
+	tools.add_child(fav_btn)
+	select_btn = UIKit.btn("☑ Select", _toggle_select_mode, "Tick several characters, then move, favourite or delete them together")
+	select_btn.toggle_mode = true
+	tools.add_child(select_btn)
+	more_btn = _menu_button("⋯ More", "Folders, open or close every group, premade characters, screen size")
+	size_menu = PopupMenu.new()
+	_wire_menu(size_menu)
+	more_btn.get_popup().add_child(size_menu)
+	more_btn.about_to_popup.connect(_fill_more_menu)
+	tools.add_child(more_btn)
+	tools.add_child(UIKit.btn("← Back to menu", func(): _guard_unsaved(func(): get_tree().change_scene_to_file("res://scenes/main_menu.tscn"))))
+	for b in tools.get_children():
+		UIKit.expand(b)
+	left_pane.add_child(tools)
+	ctx_menu = PopupMenu.new()
+	_wire_menu(ctx_menu)
+	ctx_move = PopupMenu.new()
+	_wire_menu(ctx_move)
+	ctx_menu.add_child(ctx_move)
+	add_child(ctx_menu)
 	# Right: editor.
-	var right = UIKit.vbox(8)
-	UIKit.expand(right, true, true)
-	root.add_child(right)
-	var top = UIKit.hbox(10)
+	right_pane = UIKit.vbox(8)
+	UIKit.expand(right_pane, true, true)
+	root.add_child(right_pane)
+	var bar = UIKit.hbox(10)
+	list_btn = UIKit.btn("☰ Characters", func():
+		pane = "list"
+		_apply_layout(), "Back to the list of characters (your edits stay until you pick another one)")
+	bar.add_child(list_btn)
 	title_lbl = UIKit.header("")
+	title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	UIKit.expand(title_lbl)
-	top.add_child(title_lbl)
-	var lvl = UIKit.btn("⬆ Level Up…", func(): _open_level_up(), "Guided level-up: pick a class or multiclass, hit points, subclass, ASI or feat, options and spells. A backup of the current sheet is kept in History.")
-	lvl.custom_minimum_size = Vector2(150, 38)
-	top.add_child(lvl)
-	var save = UIKit.btn("💾 Save Character", _save)
-	save.custom_minimum_size = Vector2(180, 38)
-	top.add_child(save)
-	right.add_child(top)
+	bar.add_child(title_lbl)
+	sheet_btn = UIKit.btn("📋 Sheet", func():
+		show_sheet = not show_sheet
+		_apply_layout(), "Switch between the builder and the finished character sheet")
+	bar.add_child(sheet_btn)
+	lvl_btn = UIKit.btn("⬆ Level Up…", func(): _open_level_up(), "Guided level-up: pick a class or multiclass, hit points, subclass, ASI or feat, options and spells. A backup of the current sheet is kept in History.")
+	lvl_btn.custom_minimum_size = Vector2(150, 38)
+	bar.add_child(lvl_btn)
+	save_btn = UIKit.btn("💾 Save Character", _save)
+	save_btn.custom_minimum_size = Vector2(180, 38)
+	bar.add_child(save_btn)
+	right_pane.add_child(bar)
 	var split = HSplitContainer.new()
 	UIKit.expand(split, true, true)
-	right.add_child(split)
+	right_pane.add_child(split)
 	tabs = TabContainer.new()
 	UIKit.expand(tabs, true, true)
 	tabs.custom_minimum_size = Vector2(700, 0)
 	split.add_child(tabs)
-	var sheet_panel = UIKit.panel()
+	sheet_panel = UIKit.panel()
 	sheet_panel.custom_minimum_size = Vector2(360, 0)
 	sheet_rt = UIKit.rich("", false)
 	UIKit.expand(sheet_rt, true, true)
@@ -76,69 +196,634 @@ func _ready() -> void:
 	file_dialog.filters = PackedStringArray(["*.png, *.jpg, *.jpeg, *.webp, *.bmp, *.svg ; Images"])
 	file_dialog.file_selected.connect(_on_portrait_file)
 	add_child(file_dialog)
+	_apply_layout()
 	_reload_list()
 	if chars.is_empty():
 		_new_char()
 	else:
-		list_box.select(0)
-		_on_pick(0)
+		_open_id(str(shown_ids[0]) if not shown_ids.is_empty() else str(chars[0].get("id", "")), false)
+		pane = "list"
+	_apply_layout()
+
+func _shortcut_input(e: InputEvent) -> void:
+	if e is InputEventKey and e.pressed and not e.echo and e.keycode == KEY_F and e.is_command_or_control_pressed() and search_box:
+		search_box.grab_focus()
+		search_box.select_all()
+		get_viewport().set_input_as_handled()
 
 # ================================================================ list
 
+func _save_lib() -> void:
+	CharacterLibrary.save_lib(lib)
+
 func _reload_list(select_id := "") -> void:
 	chars = CharacterStore.list_characters()
-	list_box.clear()
-	var sel = -1
+	if CharacterLibrary.prune(lib, chars):
+		_save_lib()
+	var live := {}
+	for c in chars:
+		live[str(c.get("id", ""))] = true
+	for id in checked.keys():
+		if not live.has(id):
+			checked.erase(id)
+	_fill_tree(select_id)
+
+## Rebuild the list from `chars` with the current search, sort and grouping.
+func _fill_tree(select_id := "") -> void:
+	if tree == null:
+		return
+	if select_id == "":
+		select_id = str(ch.get("id", ""))
+	_quiet = true
+	tree.clear()
+	shown_ids.clear()
+	var root := tree.create_item()
+	var q := search_box.text.strip_edges()
+	var sel: TreeItem = null
+	var mobile := OS.has_feature("mobile")
+	for g in CharacterLibrary.groups(chars, lib, q, lib.sort, lib.group):
+		var parent := root
+		if lib.group != "none":
+			var gi := tree.create_item(root)
+			var mark := ""
+			if lib.group == "folder":
+				mark = "📁 " if g.folder else "· "
+			gi.set_text(0, "%s%s  (%d)" % [mark, g.title, g.chars.size()])
+			gi.set_custom_color(0, UIKit.GOLD)
+			gi.set_metadata(0, {"group": str(g.key), "is_folder": lib.group == "folder"})
+			if g.folder:
+				gi.set_tooltip_text(0, "Folder \"%s\". %s" % [g.title, "Use ⋯ More to rename or delete it." if mobile else "Right-click to rename or delete it; drag characters onto it to move them here."])
+			parent = gi
+			if g.chars.is_empty():
+				var e := tree.create_item(gi)
+				e.set_text(0, "   Empty: use 📁 Move to%s." % ("" if mobile else ", or drag characters here"))
+				e.set_custom_color(0, UIKit.MUTED)
+				e.set_selectable(0, false)
+			gi.collapsed = q == "" and bool(lib.collapsed.get(_ckey(str(g.key)), false))
+		for c in g.chars:
+			var id := str(c.get("id", ""))
+			var it := tree.create_item(parent)
+			it.set_text(0, _row_text(c))
+			it.set_metadata(0, {"id": id})
+			it.set_tooltip_text(0, "%s: %s, %s" % [c.get("name", "?"), CharacterLibrary.race_name(c), Rules.class_summary(c)])
+			var tex = CharacterStore.portrait_texture(c.get("portrait", ""))
+			if tex:
+				it.set_icon(0, tex)
+				it.set_icon_max_width(0, 40)
+			if checked.has(id):
+				it.set_custom_bg_color(0, Color(UIKit.ACCENT, 0.3))
+			shown_ids.append(id)
+			if id != "" and id == select_id:
+				sel = it
+	if sel != null and not select_mode:
+		sel.select(0)
+		tree.scroll_to_item(sel)
+	_quiet = false
+	var txt := ""
+	if q != "":
+		txt = "%d of %d characters match" % [shown_ids.size(), chars.size()]
+	else:
+		txt = "%d character%s" % [chars.size(), "" if chars.size() == 1 else "s"]
+		if not lib.folders.is_empty():
+			txt += " · %d folder%s" % [lib.folders.size(), "" if lib.folders.size() == 1 else "s"]
+	if select_mode:
+		txt += " · %d ticked (tap rows to tick)" % checked.size()
+	count_lbl.text = txt
+	_update_buttons()
+
+func _ckey(k: String) -> String:
+	return "%s:%s" % [lib.group, k]
+
+func _row_text(c: Dictionary) -> String:
+	var id := str(c.get("id", ""))
+	var mark := ("☑ " if checked.has(id) else "☐ ") if select_mode else ""
+	var star := "★ " if CharacterLibrary.is_favorite(lib, id) else ""
+	var sub := Rules.class_summary(c)
+	var f := CharacterLibrary.folder_of(lib, id)
+	if lib.group != "folder" and f != "":
+		sub += "  · 📁 " + f
+	return "%s%s%s\n   %s" % [mark, star, c.get("name", "?"), sub]
+
+func _items(from: TreeItem = null, out: Array = []) -> Array:
+	if from == null:
+		from = tree.get_root()
+		if from == null:
+			return out
+	var it := from.get_first_child()
+	while it != null:
+		out.append(it)
+		_items(it, out)
+		it = it.get_next()
+	return out
+
+func _item_of(id: String) -> TreeItem:
+	for it in _items():
+		var md = it.get_metadata(0)
+		if md is Dictionary and str(md.get("id", "\u0000")) == id:
+			return it
+	return null
+
+## Highlight this character in the list without opening it ("" clears the highlight).
+func _select_id(id: String) -> void:
+	_quiet = true
+	tree.deselect_all()
+	var it := _item_of(id) if id != "" else null
+	if it != null and not select_mode:
+		it.select(0)
+	_quiet = false
+
+func _on_tree_selected() -> void:
+	if _quiet:
+		return
+	var it := tree.get_selected()
+	if it == null:
+		return
+	var md = it.get_metadata(0)
+	if md is Dictionary and md.has("id"):
+		var id := str(md.id)
+		if select_mode:
+			_toggle_checked(id)
+			return
+		_guard_unsaved(func(): _open_id(id))
+	_update_buttons()
+
+func _toggle_checked(id: String) -> void:
+	if checked.has(id):
+		checked.erase(id)
+	else:
+		checked[id] = true
+	_fill_tree.call_deferred()
+
+func _open_id(id: String, show := true) -> void:
 	for i in chars.size():
-		var c: Dictionary = chars[i]
-		list_box.add_item("%s\n   %s" % [c.get("name", "?"), Rules.class_summary(c)])
-		var tex = CharacterStore.portrait_texture(c.get("portrait", ""))
-		if tex:
-			list_box.set_item_icon(i, tex)
-		if c.get("id", "") == select_id:
-			sel = i
-	list_box.fixed_icon_size = Vector2i(40, 40)
-	if sel >= 0:
-		list_box.select(sel)
+		if str(chars[i].get("id", "")) == id:
+			_on_pick(i)
+			break
+	if show and compact:
+		pane = "editor"
+		_apply_layout()
+	_update_buttons()
+
+func _on_tree_collapsed(item: TreeItem) -> void:
+	if _quiet or search_box.text.strip_edges() != "":
+		return
+	var md = item.get_metadata(0)
+	if md is Dictionary and md.has("group"):
+		lib.collapsed[_ckey(str(md.group))] = item.collapsed
+		_save_lib()
+
+func _collapse_all(closed: bool) -> void:
+	for it in _items():
+		var md = it.get_metadata(0)
+		if md is Dictionary and md.has("group"):
+			lib.collapsed[_ckey(str(md.group))] = closed
+	_save_lib()
+	_fill_tree()
+
+## The ids the buttons act on: every ticked character in Select mode, otherwise the open one (if saved).
+func _targets() -> Array:
+	if select_mode and not checked.is_empty():
+		return checked.keys()
+	var id := str(ch.get("id", ""))
+	return [id] if id != "" else []
+
+func _targets_for(id: String) -> Array:
+	if select_mode and checked.has(id):
+		return checked.keys()
+	return [id]
+
+## The folder the player is looking at: a picked folder row, or the open character's folder.
+func _context_folder() -> String:
+	var it := tree.get_selected() if tree else null
+	if it != null:
+		var md = it.get_metadata(0)
+		if md is Dictionary:
+			if md.has("group"):
+				return str(md.group) if md.get("is_folder", false) else ""
+			if md.has("id"):
+				return CharacterLibrary.folder_of(lib, str(md.id))
+	return CharacterLibrary.folder_of(lib, str(ch.get("id", "")))
+
+func _update_buttons() -> void:
+	if del_btn == null:
+		return
+	var ids := _targets()
+	var n := ids.size()
+	var many := select_mode and not checked.is_empty()
+	dup_btn.disabled = str(ch.get("id", "")) == "" or many
+	del_btn.disabled = n == 0
+	del_btn.text = "🗑 Delete (%d)" % n if many else "🗑 Delete"
+	move_btn.disabled = n == 0
+	move_btn.text = "📁 Move (%d)" % n if many else "📁 Move to"
+	fav_btn.disabled = n == 0
+	var all_fav := n > 0 and ids.all(func(i): return CharacterLibrary.is_favorite(lib, str(i)))
+	fav_btn.text = ("★ Unfavourite" if all_fav else "☆ Favourite") + (" (%d)" % n if many else "")
+	select_btn.set_pressed_no_signal(select_mode)
+
+# ---------------------------------------------------------------- menus
+
+func _menu_button(text: String, tip: String) -> MenuButton:
+	var b := MenuButton.new()
+	b.text = text
+	b.tooltip_text = tip
+	b.flat = false
+	b.switch_on_hover = false
+	_wire_menu(b.get_popup())
+	return b
+
+## Menu items carry their action as metadata (see _menu_add).
+func _wire_menu(pm: PopupMenu) -> void:
+	pm.index_pressed.connect(func(i):
+		var cb = pm.get_item_metadata(i)
+		if cb is Callable and cb.is_valid():
+			cb.call())
+
+func _menu_add(pm: PopupMenu, label: String, cb: Callable, disabled := false) -> void:
+	pm.add_item(label)
+	var i := pm.item_count - 1
+	pm.set_item_metadata(i, cb)
+	pm.set_item_disabled(i, disabled)
+
+func _fill_move_menu(pm: PopupMenu, ids: Array) -> void:
+	pm.clear()
+	if ids.is_empty():
+		_menu_add(pm, "Save the character first", Callable(), true)
+		return
+	var cur := CharacterLibrary.folder_of(lib, str(ids[0])) if ids.size() == 1 else "\u0000"
+	for f in lib.folders:
+		var fn: String = f
+		_menu_add(pm, ("✓ " if fn == cur else "📁 ") + fn, func(): _move(ids, fn))
+	_menu_add(pm, ("✓ " if cur == "" else "· ") + CharacterLibrary.NO_FOLDER_TITLE, func(): _move(ids, ""))
+	pm.add_separator()
+	_menu_add(pm, "＋ New folder…", func(): _new_folder(ids))
+
+func _fill_more_menu() -> void:
+	var pm := more_btn.get_popup()
+	pm.clear(false)
+	var f := _context_folder()
+	_menu_add(pm, "📁 New folder…", func(): _new_folder())
+	if f != "":
+		_menu_add(pm, "✎ Rename folder \"%s\"…" % f, func(): _rename_folder(f))
+		_menu_add(pm, "🗑 Delete folder \"%s\"…" % f, func(): _delete_folder(f))
+	pm.add_separator()
+	if select_mode:
+		_menu_add(pm, "☑ Tick every character shown", func():
+			for id in shown_ids:
+				if str(id) != "":
+					checked[str(id)] = true
+			_fill_tree())
+		_menu_add(pm, "☐ Untick all", func():
+			checked.clear()
+			_fill_tree(), checked.is_empty())
+		pm.add_separator()
+	if lib.group != "none":
+		_menu_add(pm, "▾ Open every group", func(): _collapse_all(false))
+		_menu_add(pm, "▸ Close every group", func(): _collapse_all(true))
+		pm.add_separator()
+	_menu_add(pm, "Add premade characters", _add_premades)
+	size_menu.clear()
+	for s in SCALES:
+		var v: float = s[0]
+		var label: String = s[1]
+		if v <= 0.0:
+			label += " (%d%% here)" % roundi(UIKit.auto_scale() * 100.0)
+		_menu_add(size_menu, ("✓ " if is_equal_approx(ui_scale, v) else "    ") + label, func(): _set_scale(v))
+	pm.add_submenu_node_item("🔍 Screen size", size_menu)
+
+func _on_tree_click(_pos: Vector2, button: int) -> void:
+	if button != MOUSE_BUTTON_RIGHT:
+		return
+	var it := tree.get_selected()
+	if it == null:
+		return
+	var md = it.get_metadata(0)
+	if not md is Dictionary:
+		return
+	ctx_menu.clear(false)
+	if md.has("id"):
+		var ids := _targets_for(str(md.id))
+		var all_fav := ids.all(func(i): return CharacterLibrary.is_favorite(lib, str(i)))
+		_menu_add(ctx_menu, "☆ Remove from favourites" if all_fav else "★ Favourite", func():
+			CharacterLibrary.set_favorite(lib, ids, not all_fav)
+			_save_lib()
+			_fill_tree())
+		_fill_move_menu(ctx_move, ids)
+		ctx_menu.add_submenu_node_item("📁 Move to", ctx_move)
+		if ids.size() == 1:
+			_menu_add(ctx_menu, "⧉ Duplicate", func(): _guard_unsaved(func():
+				_open_id(str(ids[0]), false)
+				_dup_char()))
+		_menu_add(ctx_menu, "🗑 Delete…" if ids.size() == 1 else "🗑 Delete %d…" % ids.size(), func(): _delete_ids_ask(ids))
+	elif md.get("is_folder", false) and str(md.get("group", "")) != "":
+		var fn := str(md.group)
+		_menu_add(ctx_menu, "✎ Rename folder…", func(): _rename_folder(fn))
+		_menu_add(ctx_menu, "🗑 Delete folder…", func(): _delete_folder(fn))
+		ctx_menu.add_separator()
+		_menu_add(ctx_menu, "📁 New folder…", func(): _new_folder())
+	else:
+		_menu_add(ctx_menu, "📁 New folder…", func(): _new_folder())
+	ctx_menu.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i(200, 0)))
+
+# ---------------------------------------------------------------- drag characters onto folders
+
+func _tree_drag(at: Vector2) -> Variant:
+	var it := tree.get_item_at_position(at)
+	if it == null:
+		return null
+	var md = it.get_metadata(0)
+	if not md is Dictionary or not md.has("id") or str(md.id) == "":
+		return null
+	var ids := _targets_for(str(md.id))
+	var l := UIKit.lbl("📁 %s" % (str(it.get_text(0)).get_slice("\n", 0) if ids.size() == 1 else "%d characters" % ids.size()), 15, UIKit.GOLD)
+	set_drag_preview(l)
+	return {"dh_chars": ids}
+
+## The folder under this point of the list (a folder row, or a character inside one), or null.
+func _folder_at(at: Vector2) -> Variant:
+	if lib.group != "folder":
+		return null
+	var it := tree.get_item_at_position(at)
+	while it != null:
+		var md = it.get_metadata(0)
+		if md is Dictionary and md.has("group"):
+			return str(md.group)
+		it = it.get_parent()
+	return null
+
+func _tree_can_drop(at: Vector2, data: Variant) -> bool:
+	return data is Dictionary and data.has("dh_chars") and _folder_at(at) != null
+
+func _tree_drop(at: Vector2, data: Variant) -> void:
+	var f = _folder_at(at)
+	if f != null:
+		_move(data.dh_chars, str(f))
+
+# ---------------------------------------------------------------- folder and character actions
+
+func _move(ids: Array, folder: String) -> void:
+	CharacterLibrary.set_folder(lib, ids, folder)
+	if folder != "":
+		lib.collapsed.erase(_ckey(folder))  # show where they went
+	_save_lib()
+	_fill_tree()
+	count_lbl.text = "Moved %s to %s." % ["1 character" if ids.size() == 1 else "%d characters" % ids.size(),
+		"\"%s\"" % folder if folder != "" else "no folder"]
+
+func _toggle_favorite() -> void:
+	var ids := _targets()
+	if ids.is_empty():
+		return
+	var all_fav := ids.all(func(i): return CharacterLibrary.is_favorite(lib, str(i)))
+	CharacterLibrary.set_favorite(lib, ids, not all_fav)
+	_save_lib()
+	_fill_tree()
+
+func _toggle_select_mode() -> void:
+	select_mode = select_btn.button_pressed
+	if not select_mode:
+		checked.clear()
+	_fill_tree()
+
+## A small name box. `apply(name)` returns "" when done, or why not (shown; the box stays open).
+func _ask_name(title: String, initial: String, ok_text: String, apply: Callable) -> ConfirmationDialog:
+	var dlg := ConfirmationDialog.new()
+	dlg.title = title
+	dlg.ok_button_text = ok_text
+	dlg.dialog_hide_on_ok = false
+	var v := UIKit.vbox(8)
+	var e := UIKit.line(initial, "Folder name, e.g. the campaign")
+	e.custom_minimum_size = Vector2(340, 0)
+	e.max_length = CharacterLibrary.MAX_NAME
+	var why := UIKit.lbl("", 13, UIKit.BAD)
+	why.autowrap_mode = TextServer.AUTOWRAP_WORD
+	v.add_child(e)
+	v.add_child(why)
+	dlg.add_child(v)
+	dlg.register_text_enter(e)
+	dlg.confirmed.connect(func():
+		var r: String = apply.call(e.text)
+		if r == "":
+			dlg.queue_free()
+		else:
+			why.text = r)
+	dlg.canceled.connect(dlg.queue_free)
+	add_child(dlg)
+	dlg.popup_centered()
+	e.grab_focus()
+	e.select_all()
+	return dlg
+
+## A new folder; `ids` (if any) are moved into it.
+func _new_folder(ids: Array = []) -> ConfirmationDialog:
+	return _ask_name("New folder", "", "Create", func(n: String) -> String:
+		var r := CharacterLibrary.add_folder(lib, n)
+		if r != "":
+			return r
+		var made := CharacterLibrary.find_folder(lib, n)
+		if not ids.is_empty():
+			_move(ids, made)
+		else:
+			_save_lib()
+			_fill_tree()
+		return "")
+
+func _rename_folder(f: String) -> ConfirmationDialog:
+	return _ask_name("Rename folder", f, "Rename", func(n: String) -> String:
+		var r := CharacterLibrary.rename_folder(lib, f, n)
+		if r == "":
+			_save_lib()
+			_fill_tree()
+		return r)
+
+func _delete_folder(f: String) -> void:
+	var n := CharacterLibrary.count_in(lib, chars, f)
+	var dlg := ConfirmationDialog.new()
+	dlg.title = "Delete folder?"
+	dlg.dialog_text = "Delete the folder \"%s\"?\n%s" % [f, "It is empty." if n == 0 else
+		"Its %s kept: %s to No folder." % ["character is" if n == 1 else "%d characters are" % n, "it moves" if n == 1 else "they move"]]
+	dlg.ok_button_text = "Delete folder"
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(420, 0)
+	dlg.confirmed.connect(func():
+		dlg.queue_free()
+		CharacterLibrary.delete_folder(lib, f)
+		_save_lib()
+		_fill_tree())
+	dlg.canceled.connect(dlg.queue_free)
+	add_child(dlg)
+	dlg.popup_centered()
 
 func _on_pick(idx: int) -> void:
 	ch = chars[idx].duplicate(true)
 	_ensure_fields()
 	dirty = false
+	pending_folder = ""
 	_rebuild()
 
 func _new_char() -> void:
+	pending_folder = _context_folder() if lib.group == "folder" else ""
 	ch = Rules.new_character()
 	ch.base_scores = {"str": 15, "dex": 14, "con": 13, "int": 12, "wis": 10, "cha": 8}
 	ch.score_method = "standard"
 	_apply_class_defaults(ch.classes[0].id)
-	list_box.deselect_all()
+	_select_id("")
 	dirty = false
 	_rebuild()
+	if compact:
+		pane = "editor"
+		_apply_layout()
+	_update_buttons()
 
 func _dup_char() -> void:
 	if ch.is_empty():
 		return
+	var f := CharacterLibrary.folder_of(lib, str(ch.get("id", "")))
 	ch = ch.duplicate(true)
 	ch.id = ""
 	ch.name = str(ch.name) + " (copy)"
+	pending_folder = f
 	_save()
 
 func _delete_char() -> void:
-	if ch.get("id", "") == "":
-		return
-	CharacterStore.delete_character(ch.id)
+	_delete_ids_ask(_targets())
+
+## Asks first: deleting a sheet can't be undone.
+func _delete_ids_ask(ids: Array) -> ConfirmationDialog:
+	if ids.is_empty():
+		return null
+	var names: PackedStringArray = []
+	for c in chars:
+		if str(c.get("id", "")) in ids:
+			names.append(str(c.get("name", "?")))
+	var list := ", ".join(names.slice(0, 12)) + (" and %d more" % (names.size() - 12) if names.size() > 12 else "")
+	var dlg := ConfirmationDialog.new()
+	dlg.title = "Delete %s?" % ("this character" if ids.size() == 1 else "%d characters" % ids.size())
+	dlg.dialog_text = "Delete %s?\nThe sheet%s and %s level-up history are removed for good." % [list, "" if ids.size() == 1 else "s", "its" if ids.size() == 1 else "their"]
+	dlg.ok_button_text = "Delete"
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(440, 0)
+	dlg.confirmed.connect(func():
+		dlg.queue_free()
+		_delete_ids(ids))
+	dlg.canceled.connect(dlg.queue_free)
+	add_child(dlg)
+	dlg.popup_centered()
+	return dlg
+
+func _delete_ids(ids: Array) -> void:
+	for id in ids:
+		if str(id) != "":
+			CharacterStore.delete_character(str(id))
+		checked.erase(str(id))
+	CharacterLibrary.forget(lib, ids)
+	_save_lib()
+	var gone_current := str(ch.get("id", "")) in ids
+	if gone_current:
+		ch = {}
+		dirty = false
 	_reload_list()
-	if chars.is_empty():
-		_new_char()
-	else:
-		list_box.select(0)
-		_on_pick(0)
+	if gone_current:
+		if chars.is_empty():
+			_new_char()
+		else:
+			_open_id(str(shown_ids[0]) if not shown_ids.is_empty() else str(chars[0].get("id", "")), false)
+			_select_id(str(ch.get("id", "")))
+	_update_buttons()
 
 func _add_premades() -> void:
 	for p in CharacterStore.premades():
 		CharacterStore.save_character(p)
 	_reload_list()
+
+# ---------------------------------------------------------------- phones: size and layout
+
+static func _test_run() -> bool:
+	return Array(OS.get_cmdline_args()).any(func(a): return str(a).begins_with("res://tests/"))
+
+func _load_scale() -> void:
+	ui_scale = 0.0
+	if _test_run():
+		return
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS) == OK:
+		ui_scale = float(cfg.get_value("ui", "builder_scale", 0.0))
+
+func _set_scale(v: float) -> void:
+	ui_scale = v
+	if not _test_run():
+		var cfg := ConfigFile.new()
+		cfg.load(SETTINGS)
+		cfg.set_value("ui", "builder_scale", v)
+		cfg.save(SETTINGS)
+	_apply_scale()
+	_apply_layout()
+
+func _scale_now() -> float:
+	return UIKit.auto_scale() if ui_scale <= 0.0 else ui_scale
+
+func _apply_scale() -> void:
+	var win := get_window()
+	if win == null:
+		return
+	var f := _scale_now()
+	if absf(win.content_scale_factor - f) > 0.001:
+		win.content_scale_factor = f
+		_scaled = true
+
+func _exit_tree() -> void:
+	if _scaled and get_window() != null:
+		get_window().content_scale_factor = 1.0
+
+## Bigger touch targets: phones, narrow screens, or a size above 115%.
+func _touch() -> bool:
+	return compact or OS.has_feature("mobile") or _scale_now() > TOUCH_SCALE
+
+## A number box, with big − / + buttons beside it on touch screens.
+func _num(s: SpinBox) -> Control:
+	return UIKit.stepper(s) if _touch() else s
+
+func _apply_layout() -> void:
+	if tree == null or tabs == null:
+		return
+	var w := get_viewport_rect().size.x
+	compact = force_compact == 1 or (force_compact == -1 and w < COMPACT_W)
+	var th: Theme = UIKit.touch_theme() if _touch() else UIKit.theme()
+	if theme != th:
+		theme = th
+	list_btn.visible = compact
+	sheet_btn.visible = compact
+	if compact:
+		left_pane.custom_minimum_size.x = 0
+		left_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		left_pane.visible = pane == "list"
+		right_pane.visible = pane != "list"
+		tabs.custom_minimum_size.x = 0
+		sheet_panel.custom_minimum_size.x = 0
+		tabs.visible = not show_sheet
+		sheet_panel.visible = show_sheet
+		sheet_btn.text = "✎ Builder" if show_sheet else "📋 Sheet"
+		lvl_btn.text = "⬆ Level"
+		save_btn.text = "💾 Save"
+		lvl_btn.custom_minimum_size = Vector2(0, 44)
+		save_btn.custom_minimum_size = Vector2(0, 44)
+	else:
+		left_pane.custom_minimum_size.x = LEFT_W
+		left_pane.size_flags_horizontal = Control.SIZE_FILL
+		left_pane.visible = true
+		right_pane.visible = true
+		tabs.custom_minimum_size.x = 700
+		sheet_panel.custom_minimum_size.x = 360
+		tabs.visible = true
+		sheet_panel.visible = true
+		lvl_btn.text = "⬆ Level Up…"
+		save_btn.text = "💾 Save Character"
+		lvl_btn.custom_minimum_size = Vector2(150, 38)
+		save_btn.custom_minimum_size = Vector2(180, 38)
+	# The builder's number boxes get − / + buttons when the touch setting changes.
+	if _touch() != _touch_built:
+		_touch_built = _touch()
+		if not ch.is_empty():
+			_rebuild()
 
 func _save() -> void:
 	ch.skills = Progression.chosen_skills(ch)
@@ -162,7 +847,12 @@ func _save() -> void:
 				tabs.current_tab = t
 		return
 	_backup_before_save()
+	var was_new := str(ch.get("id", "")) == ""
 	CharacterStore.save_character(ch)
+	if was_new and pending_folder != "":
+		CharacterLibrary.set_folder(lib, [ch.id], pending_folder)
+		_save_lib()
+	pending_folder = ""
 	_reload_list(ch.id)
 	dirty = false
 	title_lbl.text = "%s — saved ✓" % ch.name
@@ -299,10 +989,7 @@ func _guard_unsaved(then: Callable) -> void:
 	dlg.cancel_button_text = "Stay here"
 	dlg.add_button("Discard changes", true, "discard")
 	var reselect := func():
-		list_box.deselect_all()
-		for i in chars.size():
-			if keep_id != "" and str(chars[i].get("id", "")) == keep_id:
-				list_box.select(i)
+		_select_id(keep_id)
 	dlg.confirmed.connect(func():
 		dlg.queue_free()
 		_save()
@@ -560,7 +1247,7 @@ func _tab_classes() -> void:
 		var sp = UIKit.spin(1, 20, entry.level, func(val):
 			ch.classes[idx].level = int(val)
 			_changed(true))
-		row.add_child(sp)
+		row.add_child(_num(sp))
 		var subs: Array = [["", "— %s (level %d) —" % [cd.get("subclass_label", "Subclass"), int(cd.get("subclass_level", 3))]]]
 		for s in cd.get("subclasses", []):
 			subs.append([s.id, "%s  (%s)" % [s.name, s.get("source", cd.source)]])
@@ -640,7 +1327,7 @@ func _tab_classes() -> void:
 		_multi_pick(v, str(o.title), o.options, str(o.key), int(o.limit))
 	for fc in Progression.feature_choices(st.features.keys() + st.tags.keys(), ch):
 		var key := str(fc.key)
-		_row(v, str(fc.title), UIKit.option(fc.items, ch.choices.get(key, fc.default), func(id): ch.choices[key] = id; _changed()))
+		_row(v, str(fc.title), _trim_opt(UIKit.option(fc.items, ch.choices.get(key, fc.default), func(id): ch.choices[key] = id; _changed())))
 	if "elemental_adept" in st.feats:
 		var t2: Array = []
 		for t in ["acid", "cold", "fire", "lightning", "thunder"]:
@@ -733,7 +1420,7 @@ func _tab_abilities() -> void:
 		else:
 			var mn = 8 if method == "point_buy" else 1
 			var mx = 15 if method == "point_buy" else 20
-			grid.add_child(UIKit.spin(mn, mx, int(ch.base_scores[a]), func(val): ch.base_scores[ab] = int(val); _changed(true)))
+			grid.add_child(_num(UIKit.spin(mn, mx, int(ch.base_scores[a]), func(val): ch.base_scores[ab] = int(val); _changed(true))))
 		var bonus: int = int(final[a]) - int(ch.base_scores[a])
 		grid.add_child(UIKit.lbl(Rules.fmt_mod(bonus) if bonus != 0 else "—", 16, UIKit.GOOD if bonus > 0 else UIKit.MUTED))
 		grid.add_child(UIKit.lbl(str(final[a]), 20, UIKit.GOLD))
@@ -1012,7 +1699,7 @@ func _tab_spells() -> void:
 				head.text = head_text.call()
 				_changed())
 			xs.tooltip_text = "Raise this for spells your DM let the character copy or find before now. Copying a scroll in play adds to it by itself."
-			xr.add_child(xs)
+			xr.add_child(_num(xs))
 			v.add_child(xr)
 			var bwhy: String = Rules.spellbook_problem(ch)
 			if bwhy != "":
@@ -1270,3 +1957,15 @@ func _refresh_sheet() -> void:
 func _fit() -> void:
 	position = Vector2.ZERO
 	size = get_viewport_rect().size
+	_apply_layout()
+
+## A dropdown whose long choices are cut short with "…" (the whole text is in its list and tooltip) instead of
+## widening the page past the screen.
+func _trim_opt(o: OptionButton) -> OptionButton:
+	o.fit_to_longest_item = false
+	o.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	o.clip_text = true
+	o.custom_minimum_size.x = maxf(o.custom_minimum_size.x, 220)
+	o.tooltip_text = o.text
+	o.item_selected.connect(func(_i): o.tooltip_text = o.text)
+	return o

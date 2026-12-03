@@ -758,6 +758,14 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		if not corpses(eng).is_empty():
 			out.append(eng._act("obj_search", "Search Body", "object", "action" if eng.s.in_combat else "free", "object", 5,
 				"Go through the pockets of a slain creature within 5 ft for coins (DMG individual treasure, by challenge rating). Takes an action in a fight.", {"cat": "basic"}))
+		# A slain (or helpless) poisonous creature's venom can be drawn off into a vial (DMG p.258).
+		if not venom_bodies(eng).is_empty():
+			var ha := eng._act("obj_harvest", "Harvest Poison", "object", "free", "object", 5,
+				"Spend 1d6 minutes drawing a dose of poison from a dead or incapacitated poisonous creature within 5 ft: a DC 20 Intelligence (Nature) check. Proficiency with a poisoner's kit you carry adds your proficiency bonus (advantage if you're proficient in Nature too). Fail by 5 or more and the poison gets you instead.", {"cat": "basic"})
+			if eng.s.in_combat:
+				ha.enabled = false
+				ha.reason = "Takes 1d6 minutes: not in a fight"
+			out.append(ha)
 	# Potions, thrown flasks, torches and lanterns, wands and scrolls from the character's pack.
 	out.append_array(Inventory.actions(eng, c))
 	return out
@@ -812,9 +820,31 @@ static func corpses(eng: CombatEngine) -> Array:
 			out.append({"k": "corpse", "pos": m.pos, "cid": m.id, "name": "Body of %s" % str(m.name)})
 	return out
 
+## Poisonous creatures whose venom can be harvested (DMG p.258): the dead (once each) and, out of a fight, the
+## living but incapacitated (once a day each: my call, the venom has to build up again). Same stand-in shape as corpses().
+const VENOM_REFILL := 14400   # rounds: 24 hours
+static func venom_bodies(eng: CombatEngine) -> Array:
+	var out: Array = []
+	var clock := int(eng.s.get("clock", 0))
+	for m in eng.all_combatants():
+		if m.get("kind", "") == "pc" or not m.has("pos") or m.get("harvested", false):
+			continue
+		var dead: bool = m.get("dead", false) or m.get("death", {}).get("dead", false)
+		if not dead:
+			if eng.s.in_combat or not eng.alive(m) or not eng.is_incapacitated(m):
+				continue
+			if m.has("venom_clock") and clock - int(m.venom_clock) < VENOM_REFILL:
+				continue
+		if Inventory.venom_of(m).is_empty():
+			continue
+		out.append({"k": "corpse", "pos": m.pos, "cid": m.id, "name": ("Body of %s" if dead else "%s") % str(m.name)})
+	return out
+
 ## Objects action `a` could be used on (for target highlighting and validation).
 static func valid_targets(eng: CombatEngine, c: Dictionary, a: Dictionary) -> Array:
 	var aid := str(a.get("id", ""))
+	if aid == "obj_harvest":
+		return venom_bodies(eng).filter(func(o): return _in_reach(eng, c, o, int(a.get("range", 5))))
 	if aid == "obj_search":
 		return corpses(eng).filter(func(o): return _in_reach(eng, c, o, int(a.get("range", 5))))
 	return list(eng.s).filter(func(o): return _fits_action(aid, o) and _in_reach(eng, c, o, int(a.get("range", 5))))
@@ -844,6 +874,11 @@ static func _in_reach(eng: CombatEngine, c: Dictionary, o: Dictionary, rng: int)
 static func target_at(eng: CombatEngine, c: Dictionary, a: Dictionary, cell: Vector2i) -> Dictionary:
 	if str(a.id) == "obj_search":
 		for o in corpses(eng):
+			if o.pos == cell:
+				return o
+		return {}
+	if str(a.id) == "obj_harvest":
+		for o in venom_bodies(eng):
 			if o.pos == cell:
 				return o
 		return {}
@@ -926,6 +961,8 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				got = (got + ", " if got != "" else "") + "a spellbook (%d spells)" % book.size()
 			eng.log_line("%s searches the body of %s%s" % [eng.nm(c), str(body.name), (": " + got + ".") if got != "" else " and finds nothing of value."])
 			eng.sfx("pickup", c.id)
+		"obj_harvest":
+			return harvest(eng, c, eng.C(str(o.cid)))
 		"obj_smash", "obj_shoot":
 			var piece: Dictionary = Inventory.spend_ammo(c, {"ammo": Inventory.ammo_for(c, a.atk)})
 			if piece.get("none", false):
@@ -991,6 +1028,44 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 					_open(eng, c, o)
 			else:
 				eng.log_line("%s fails to %s the %s (%s vs DC %d)." % [eng.nm(c), "force open" if aid == "obj_force" else "pick the lock of", name_of(o).to_lower(), what, dc])
+	return true
+
+## Harvest Poison (DMG p.258): 1d6 minutes, a DC 20 Intelligence (Nature) check. A poisoner's kit the harvester is
+## proficient with and carries adds the proficiency bonus (XGtE p.79: with Nature proficiency too, advantage
+## instead). Success: one dose. Failing by 5 or more: the creature's poison takes effect on the harvester.
+## One try per body, success or not.
+static func harvest(eng: CombatEngine, c: Dictionary, body: Dictionary) -> bool:
+	if body.is_empty() or eng.s.in_combat:
+		return false
+	var v: Dictionary = Inventory.venom_of(body)
+	if v.is_empty():
+		return false
+	var dead: bool = body.get("dead", false) or body.get("death", {}).get("dead", false)
+	var mins: int = Dice.roll("1d6").total
+	eng.pass_time(mins * 10)
+	var o := {"skill": "nature", "ability": "int", "dc": 20, "label": "Harvest poison", "against": body}
+	var kit: bool = ("poisoners_kit" in c.get("tools", []) or "poisoners_kit" in c.get("tool_exp", [])) and Inventory.has_item(c, "poisoners_kit")
+	if kit:
+		if eng.skill_proficient(c, "nature"):
+			o.adv = 1
+		else:
+			o.mod = int(c.get("prof", 2))
+	var r: Dictionary = eng.ability_check(c, o)
+	if dead:
+		body.harvested = true
+	else:
+		body.venom_clock = int(eng.s.get("clock", 0))
+	var what := "the body of %s" % str(body.name) if dead else str(body.name)
+	if int(r.total) >= 20:
+		var got: Dictionary = Inventory.add(c, str(v.entry.id), 1, v.entry)
+		eng.log_line("%s spends %d minute%s on %s and draws off a dose: %s (Nature %d vs DC 20)." % [eng.nm(c), mins, "" if mins == 1 else "s", what,
+			Inventory.display_name(got if not got.is_empty() else v.entry), int(r.total)])
+		eng.sfx("pickup", c.id)
+	elif int(r.total) <= 15:
+		eng.log_line("%s botches the harvest from %s and the poison gets in (Nature %d vs DC 20)!" % [eng.nm(c), what, int(r.total)])
+		eng.apply_on_hit(body, c, v.oh, false, str(c.id))
+	else:
+		eng.log_line("%s spends %d minute%s on %s but the venom is spoiled (Nature %d vs DC 20)." % [eng.nm(c), mins, "" if mins == 1 else "s", what, int(r.total)])
 	return true
 
 static func _pay_interaction(eng: CombatEngine, c: Dictionary, a: Dictionary) -> void:

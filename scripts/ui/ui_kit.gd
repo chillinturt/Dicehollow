@@ -349,3 +349,72 @@ static func when_text(unix: int) -> String:
 		return "today at " + hm
 	var months := ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 	return "on %d %s %d at %s" % [int(d.day), months[clampi(int(d.month) - 1, 0, 11)], int(d.year), hm]
+
+# ---------------------------------------------------------------- phones and tablets
+
+## How much bigger than the 1600x900 design a screen should draw (Window.content_scale_factor) so a 44 px
+## control is about 6 mm tall on this device: 1.0 on desktops, around 1.8-2.2 on a phone. The stretch mode
+## already scales the design to the screen; this is the extra on top, capped so at least 440 design pixels of
+## height stay on screen.
+static func auto_scale() -> float:
+	if not OS.has_feature("mobile"):
+		return 1.0
+	var scr := Vector2(DisplayServer.window_get_size())
+	var dpi := float(DisplayServer.screen_get_dpi())
+	if scr.x <= 0 or scr.y <= 0:
+		return 1.5
+	var long_side := maxf(scr.x, scr.y)
+	var short_side := minf(scr.x, scr.y)
+	var base := minf(long_side / 1600.0, short_side / 900.0)
+	if dpi <= 0:
+		dpi = 160.0 * maxf(1.0, base * 2.0)
+	var want := 0.24 * dpi / 44.0
+	var f := want / base
+	f = minf(f, short_side / (base * 440.0))
+	return clampf(snappedf(f, 0.05), 1.0, 2.5)
+
+static var _touch_theme: Theme
+
+## The shared theme with roomier buttons, fields, tabs and list rows: easier to hit with a finger.
+static func touch_theme() -> Theme:
+	if _touch_theme:
+		return _touch_theme
+	var t: Theme = theme().duplicate(true)
+	var roomy := func(type: String, names: Array, v: float, h: float) -> void:
+		for st in names:
+			if t.has_stylebox(st, type):
+				var s: StyleBox = t.get_stylebox(st, type).duplicate()
+				s.content_margin_top = v
+				s.content_margin_bottom = v
+				s.content_margin_left = h
+				s.content_margin_right = h
+				t.set_stylebox(st, type, s)
+	roomy.call("Button", ["normal", "hover", "pressed", "disabled", "focus"], 10, 12)
+	roomy.call("OptionButton", ["normal", "hover", "pressed"], 10, 12)
+	roomy.call("LineEdit", ["normal", "focus"], 9, 8)
+	roomy.call("SpinBox", ["normal"], 6, 8)
+	roomy.call("TabContainer", ["tab_selected", "tab_unselected", "tab_hovered"], 10, 16)
+	t.set_constant("v_separation", "Tree", 12)
+	t.set_constant("v_separation", "ItemList", 10)
+	t.set_constant("v_separation", "PopupMenu", 16)
+	t.set_constant("h_separation", "CheckBox", 10)
+	t.set_constant("h_separation", "CheckButton", 10)
+	t.set_constant("buttons_width", "SpinBox", 26)
+	_touch_theme = t
+	return t
+
+## A number box with big − and + buttons beside it (a SpinBox's own arrows are tiny under a finger). The
+## SpinBox stays inside, so its value, signals and tooltip work as before.
+static func stepper(s: SpinBox) -> HBoxContainer:
+	var h := hbox(4)
+	var minus := btn("−", func(): if s.editable: s.value -= s.step)
+	var plus := btn("+", func(): if s.editable: s.value += s.step)
+	for b in [minus, plus]:
+		b.custom_minimum_size = Vector2(44, 0)
+		b.focus_mode = Control.FOCUS_NONE
+		b.tooltip_text = s.tooltip_text
+	h.add_child(minus)
+	h.add_child(s)
+	h.add_child(plus)
+	h.size_flags_horizontal = s.size_flags_horizontal
+	return h
