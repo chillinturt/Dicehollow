@@ -99,6 +99,16 @@ func refresh() -> void:
 		_body.add_child(UIKit.lbl("Slots of 4th level or higher left: %d   ·   Materials: %s" % [free_slots,
 			"on hand, free (DM)" if _fab_free else "half the item's price"], 13, UIKit.GOLD if _fab_slot > 0 else UIKit.MUTED))
 	_scroll_sections(c, sh)
+	# Raw materials carried: they pay for materials at full value before any coin.
+	var mats: PackedStringArray = []
+	for mid in Crafting.MATERIAL_OF.values():
+		var line := "%d gp of %s" % [Crafting.stock(c, str(mid)), str(Data.item(str(mid)).get("name", mid)).to_lower()]
+		if Crafting.stock(c, str(mid)) > 0 and not line in mats:
+			mats.append(line)
+	if not mats.is_empty():
+		_body.add_child(UIKit.header("Raw materials", 16))
+		_body.add_child(_wl("You carry %s. Raw materials pay for crafting%s at full value before any coin (a shop pays only half for them)." % [", ".join(mats),
+			", Fabricate" if _fab else ""], 12))
 	# Everything this character can make.
 	_body.add_child(UIKit.header("Start a project", 16))
 	var qr := UIKit.hbox(6)
@@ -159,8 +169,9 @@ func _project_row(c: Dictionary, sh: Dictionary, p: Dictionary, owner_id: String
 		wb.tooltip_text = why if why != "" else "Not during a fight."
 	row.add_child(wb)
 	if owner_id == str(c.id):
+		var ab := Crafting.abandon_back(p)
 		row.add_child(UIKit.btn("Abandon", func(): _ask({"op": "abandon", "pid": str(p.pid)}),
-			"Give it up. The share of the materials not yet worked is sold back (%s)." % Inventory.fmt_cp(int(floor(int(p.paid) * (1.0 - float(p.done) / maxf(1.0, float(p.need))))))))
+			"Give it up. The share of the materials not yet worked comes back (%s)." % Crafting.split_text({"stock": int(ab.stock), "coins": int(ab.coins), "mat": str(p.get("mat", ""))})))
 	return row
 
 func _recipe_row(c: Dictionary, sh: Dictionary, profs: Array, r: Dictionary) -> HBoxContainer:
@@ -172,9 +183,14 @@ func _recipe_row(c: Dictionary, sh: Dictionary, profs: Array, r: Dictionary) -> 
 	UIKit.expand(l)
 	row.add_child(l)
 	row.add_child(UIKit.lbl(Crafting.tool_name(str(r.tool)), 12, UIKit.MUTED))
-	row.add_child(UIKit.lbl("%s · %d day%s" % [Inventory.fmt_cp(Crafting.materials_cp(str(r.id), _qty)), dl, "" if dl == 1 else "s"], 12, UIKit.GOLD))
+	var msp := Crafting.split_cost(c, str(r.id), Crafting.materials_cp(str(r.id), _qty))
+	var cost_l := UIKit.lbl("%s%s · %d day%s" % [Inventory.fmt_cp(Crafting.materials_cp(str(r.id), _qty)), " ⛏" if int(msp.stock) > 0 else "", dl, "" if dl == 1 else "s"], 12, UIKit.GOLD)
+	if int(msp.stock) > 0:
+		cost_l.tooltip_text = "Paid with %s." % Crafting.split_text(msp)
+		cost_l.mouse_filter = Control.MOUSE_FILTER_STOP
+	row.add_child(cost_l)
 	var b := UIKit.btn("Start", func(): _ask({"op": "start", "id": str(r.id), "qty": _qty}),
-		"Pay %s for the raw materials (half its %s price); %d day%s of work." % [Inventory.fmt_cp(Crafting.materials_cp(str(r.id), _qty)), Inventory.fmt_cp(need), dl, "" if dl == 1 else "s"])
+		"Pay %s for the raw materials (half its %s price): %s; %d day%s of work." % [Inventory.fmt_cp(Crafting.materials_cp(str(r.id), _qty)), Inventory.fmt_cp(need), Crafting.split_text(msp), dl, "" if dl == 1 else "s"])
 	var why := Crafting.start_problem(sh, c, profs, str(r.id), _qty)
 	if why != "" or Session.state.get("in_combat", false):
 		b.disabled = true
@@ -185,7 +201,7 @@ func _recipe_row(c: Dictionary, sh: Dictionary, profs: Array, r: Dictionary) -> 
 		var cost := Crafting.fab_cost(str(r.id), _fab_free)
 		var fb := UIKit.btn("✨", func(): _ask({"op": "fabricate", "id": str(r.id)}),
 			"Cast Fabricate (level %d slot) to make %s now%s." % [_fab_slot, ("%d× %s" % [one, r.name]) if one > 1 else str(r.name),
-				(" for %s of raw materials" % Inventory.fmt_cp(cost)) if cost > 0 else " from materials on hand"])
+				(" for %s of raw materials (%s)" % [Inventory.fmt_cp(cost), Crafting.split_text(Crafting.split_cost(c, str(r.id), cost))]) if cost > 0 else " from materials on hand"])
 		var fwhy := Crafting.fab_problem(c, profs, str(r.id), _fab, _fab_slot, _fab_free, bool(Session.state.get("in_combat", false)))
 		if fwhy != "":
 			fb.disabled = true
@@ -194,7 +210,8 @@ func _recipe_row(c: Dictionary, sh: Dictionary, profs: Array, r: Dictionary) -> 
 	# Artisan's Blessing (Forge Domain): Channel Divinity turns metal (coins) into a simple metal item.
 	if c.get("features", {}).has("artisans_blessing") and Crafting.artisan_item(str(r.id)):
 		var ab := UIKit.btn("⚒", func(): _ask({"op": "artisans_blessing", "id": str(r.id)}),
-			"Artisan's Blessing: a 1-hour ritual (Channel Divinity) turns %s of metal into %s." % [Inventory.fmt_cp(Crafting.artisan_cost(str(r.id))), str(r.name)])
+			"Artisan's Blessing: a 1-hour ritual (Channel Divinity) turns %s of metal (%s) into %s." % [Inventory.fmt_cp(Crafting.artisan_cost(str(r.id))),
+				Crafting.split_text(Crafting.split_cost(c, str(r.id), Crafting.artisan_cost(str(r.id)))), str(r.name)])
 		var awhy := Crafting.artisan_problem(c, str(r.id), bool(Session.state.get("in_combat", false)))
 		if awhy != "":
 			ab.disabled = true

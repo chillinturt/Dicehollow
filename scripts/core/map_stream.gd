@@ -610,6 +610,14 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 					chest.id = eng.new_id("o")
 					s.cells[q.y * w + q.x] = DIFFICULT
 					MapObjects.list(s).append(chest)
+			for kt in grp.get("kits", []):
+				var kq: Vector2i = base + kt.pos
+				if MapObjects.at(s, kq).is_empty() and s.cells[kq.y * w + kq.x] == FLOOR:
+					var ko := MapObjects.make(str(kt.k), kq, FLOOR, {"loot": kt.loot})
+					ko.id = eng.new_id("o")
+					if MapObjects.cell_of(ko) >= 0:
+						s.cells[kq.y * w + kq.x] = MapObjects.cell_of(ko)
+					MapObjects.list(s).append(ko)
 	s.props = props.slice(-6000)
 	s.labels = labels.slice(-300)
 
@@ -643,6 +651,12 @@ static func chunk_group(st: Dictionary, key: Vector2i, ch: Dictionary) -> Dictio
 		if frng.randf() < 0.4:
 			out.chest.locked = true
 			out.chest.dc = [10, 12, 15, 15, 18][frng.randi() % 5]
+	# Raw materials: a camp of tool-users keeps the kit of its trade (MapObjects.camp_kit), on its own side roll.
+	if adv and bool(st.get("treasure", false)) and group.has("kit_pos"):
+		var kit := MapObjects.camp_kit(group.foes.map(func(f): return str(f.mid)))
+		if kit != "":
+			out.kits = [{"pos": group.kit_pos, "k": str(MapObjects.KITS[kit].k),
+				"loot": MapObjects.kit_loot(MapObjects.side_rng(frng, "kit"), kit, int(group.get("level", _level(st))))}]
 	return out
 
 ## A goblin camp's war band: goblinoids (and their wolves) built as a deadly fight with a boss, the chief by the
@@ -717,6 +731,18 @@ static func _camp_group(st: Dictionary, rng: RandomNumberGenerator, ch: Dictiona
 	hoard.gear = gear
 	if ch.get("hoard", null) is Vector2i:
 		out.chest = {"pos": ch.hoard, "loot": hoard, "locked": true, "dc": 13}
+	# The war band's forge (hobgoblins are smiths) and its drying rack of hides, among the tents.
+	var lvl := int(cfg.get("level", 1))
+	var krng := MapObjects.side_rng(rng, "kit")
+	out.kits = []
+	for kit in ["forge", "hides"]:
+		for q in open:
+			var d := Vector2(q - c).length()
+			if used.has(q) or d < 3.0 or d > Adventure.CAMP_R - 2.0 or out.kits.any(func(k): return Vector2(k.pos - q).length() < 3.0):
+				continue
+			out.kits.append({"pos": q, "k": str(MapObjects.KITS[kit].k), "loot": MapObjects.kit_loot(krng, kit, lvl)})
+			used[q] = true
+			break
 	return out
 
 ## The first map of an Adventure that sets out from a set piece (Adventure.setup_start): the w × h cells at
@@ -795,6 +821,15 @@ static func paint_first(st: Dictionary, w: int, h: int) -> Dictionary:
 				cells[hq.y * w + hq.x] = DIFFICULT
 				out.objects = out.objects.filter(func(o): return Vector2i(int(o.x), int(o.y)) != hq)
 				out.objects.append({"k": "chest", "x": hq.x, "y": hq.y, "loot": grp.chest.loot, "locked": bool(grp.chest.get("locked", false)), "dc": int(grp.chest.get("dc", 15))})
+			for kt in grp.get("kits", []):
+				var kq: Vector2i = base + kt.pos
+				if not inside.call(kq) or cells[kq.y * w + kq.x] != FLOOR:
+					continue
+				var kcell := int(MapObjects.KINDS[str(kt.k)].get("cell", -1))
+				if kcell >= 0:
+					cells[kq.y * w + kq.x] = kcell
+				out.objects = out.objects.filter(func(o): return Vector2i(int(o.x), int(o.y)) != kq)
+				out.objects.append({"k": str(kt.k), "x": kq.x, "y": kq.y, "under": FLOOR, "loot": kt.loot})
 	return out
 
 ## Average level of the party the stream was made for (1 when unknown).
@@ -925,6 +960,21 @@ static func _foes(st: Dictionary, rng: RandomNumberGenerator, ch: Dictionary, ck
 			best = q
 	if best.x >= 0:
 		res.chest = best
+	# Where the camp keeps its kit (a forge, a drying rack...: see chunk_group): a little way off, apart from the chest.
+	var kbest := Vector2i(-1, -1)
+	var ks := INF
+	for q in open:
+		var d := maxi(absi(q.x - anchor.x), absi(q.y - anchor.y))
+		if d < 2 or d > 5 or used.has(q) or q.x <= 0 or q.y <= 0 or q.x >= CHUNK - 1 or q.y >= CHUNK - 1:
+			continue
+		if best.x >= 0 and maxi(absi(q.x - best.x), absi(q.y - best.y)) < 2:
+			continue
+		var sc := absf(d - 3.5) + float((q.x * 7 + q.y * 13) % 5) * 0.1
+		if sc < ks:
+			ks = sc
+			kbest = q
+	if kbest.x >= 0:
+		res.kit_pos = kbest
 	return res
 
 # ================================================================ connecting new ground
@@ -1168,6 +1218,19 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 		if extra.get("hoard", null) is Vector2i:
 			keep[extra.hoard] = true
 		objs = objs.filter(func(o): return not keep.has(Vector2i(int(o.x), int(o.y))))
+	# Raw materials to gather in the wilds (MapObjects.pick_node): an ore vein in the rock, felled timber, herbs,
+	# clay by the water. On their own seed, so the rest of the chunk is what it always was.
+	if adv and str(t.layout) != "town" and site != "camp":
+		var nrng := RandomNumberGenerator.new()
+		nrng.seed = hash([int(cfg.get("seed", 0)), cx, cy, "nodes"])
+		var nk := MapObjects.pick_node(nrng, Adventure.chunk_habitat(st, Vector2i(cx, cy)))
+		if nk != "":
+			var nq := _node_spot(g, nrng, nk, objs)
+			if nq.x >= 0:
+				var ncell := int(MapObjects.KINDS[nk].get("cell", -1))
+				if ncell >= 0:
+					g._put(nq, ncell)
+				objs.append({"k": nk, "x": nq.x, "y": nq.y, "under": FLOOR, "loot": MapObjects.node_loot(nrng, nk, level)})
 	if not npcs.is_empty():
 		var spots := {}
 		for n in npcs:
@@ -1190,6 +1253,34 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 	var res := {"cells": g.cells, "ground": g.ground, "props": g.props, "labels": g.labels, "objects": objs, "terrain": kind, "sites": sites}
 	res.merge(extra)
 	return res
+
+## Where a gathering node of kind `k` goes in chunk generator `g` (objects `objs` already placed), or (-1, -1):
+## open ground clear of props and paths, an ore vein against rock, clay beside water.
+static func _node_spot(g, rng: RandomNumberGenerator, k: String, objs: Array) -> Vector2i:
+	var taken := {}
+	for o in objs:
+		taken[Vector2i(int(o.x), int(o.y))] = true
+	for p in g.props:
+		for dx in int(p.get("w", 1)):
+			for dy in int(p.get("h", 1)):
+				taken[Vector2i(int(p.x) + dx, int(p.y) + dy)] = true
+	var fallback := Vector2i(-1, -1)
+	for tries in 120:
+		var q := Vector2i(rng.randi_range(2, CHUNK - 3), rng.randi_range(2, CHUNK - 3))
+		if g._at(q) != FLOOR or taken.has(q) or g.keep_clear.has(q):
+			continue
+		match k:
+			"clay_bank":
+				if g._near(q, EngineBase.WATER, 1):
+					return q
+			"ore_vein":
+				if g._near(q, WALL, 1):
+					return q
+				if fallback.x < 0:
+					fallback = q
+			_:
+				return q
+	return fallback
 
 ## Lay the world's waters (Adventure.water_kind) over chunk `ck`: sea (deep water darker than the shallows),
 ## lakes and rivers become water; beaches are cleared to sand, with a palm here and there. In caves (`cave`)

@@ -62,6 +62,24 @@ const KINDS := {
 		"desc": "A weapon lying on the ground. Pick it up to fight with it."},
 	"pile": {"name": "Loot", "mat": "cloth", "size": "tiny", "res": true, "cell": -1, "broken": -1, "lb": 0, "container": true, "fixed": true,
 		"desc": "Whatever spilled out. Take it."},
+	# Raw materials for crafting (see Crafting "raw materials" and "materials" below): an enemy camp's kit, opened
+	# like a chest once its owners are dealt with, and things to gather in the wilds. `needs`: carried items, any
+	# one of which is needed to work it (it can also be smashed open); `gone`: it's used up once taken.
+	"anvil": {"name": "Forge and anvil", "mat": "iron", "size": "medium", "res": true, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0, "container": true, "fixed": true,
+		"desc": "A camp forge: an anvil, a bed of coals and a heap of bar iron and scrap. Open it to take the iron stock, raw metal for smith's and tinker's work."},
+	"hide_rack": {"name": "Drying rack", "mat": "wood", "size": "small", "res": false, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0, "container": true,
+		"desc": "Hides stretched on a frame of poles to cure. Take them: raw material for leatherworker's tools."},
+	"alchemy_bench": {"name": "Alchemist's bench", "mat": "wood", "size": "small", "res": false, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0, "container": true,
+		"desc": "A bubbling pot among jars of salts, oils and dried herbs. Take the reagents and herbs for alchemy, poisons and herbalism."},
+	"ore_vein": {"name": "Ore vein", "mat": "stone", "size": "medium", "res": true, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0, "container": true, "gone": true,
+		"needs": ["pick_miners", "hammer", "sledgehammer"],
+		"desc": "Rust-red ore glints in the rock. Work it with a miner's pick or a hammer (or smash it) to take iron stock."},
+	"timber_pile": {"name": "Felled timber", "mat": "wood", "size": "medium", "res": true, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0, "container": true, "gone": true,
+		"desc": "A storm-felled trunk, dry and sound. Take what's worth working: seasoned timber for woodcarver's and carpenter's tools."},
+	"herb_patch": {"name": "Herb patch", "mat": "cloth", "size": "small", "res": false, "cell": -1, "broken": -1, "lb": 0, "container": true, "gone": true, "fixed": true,
+		"desc": "Healing and medicinal plants growing wild. Gather them: raw material for an herbalism kit."},
+	"clay_bank": {"name": "Clay bank", "mat": "stone", "size": "small", "res": true, "cell": -1, "broken": -1, "lb": 0, "container": true, "gone": true, "fixed": true,
+		"desc": "Fine grey clay in the bank by the water. Dig some out: raw material for potter's tools."},
 	# Doors (see "doors" below): closed, the cell is a wall (it blocks sight and movement); open, it is floor.
 	"door": {"name": "Door", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": FLOOR, "lb": 0, "door": true,
 		"desc": "A wooden door. Closed, it blocks sight and movement. Opening or closing it is your free object interaction."},
@@ -994,6 +1012,12 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				eng.log_line("[color=#888]The %s is locked (DC %d). Pick the lock, force it, or smash it.[/color]" % [name_of(o).to_lower(), int(o.get("dc", 15))])
 				eng.float_text(c.id, "Locked", "#e8b84a")
 				return false
+			var needs: Array = kind(o).get("needs", [])
+			if not needs.is_empty() and not needs.any(func(id): return Inventory.has_item(c, str(id))):
+				eng.log_line("[color=#888]%s needs %s to work the %s (or smash it open).[/color]" % [eng.nm(c),
+					" or ".join(needs.map(func(id): return "a " + str(Data.item(str(id)).get("name", id)).to_lower())), name_of(o).to_lower()])
+				eng.float_text(c.id, "Needs a tool", "#e8b84a")
+				return false
 			_pay_interaction(eng, c, a)
 			_open(eng, c, o)
 		"obj_picklock", "obj_force":
@@ -1084,6 +1108,12 @@ static func _open(eng: CombatEngine, c: Dictionary, o: Dictionary) -> void:
 	o.loot = {}
 	if str(o.k) == "pile":
 		list(eng.s).erase(o)
+	elif kind(o).get("gone", false):
+		# Gathered: nothing worth taking is left there.
+		remove(eng, o)
+		eng.log_line("%s gathers from the %s%s" % [eng.nm(c), name_of(o).to_lower(), (": " + got + ".") if got != "" else ". There's nothing worth taking."])
+		eng.sfx("pickup", c.id)
+		return
 	eng.log_line("%s opens the %s%s" % [eng.nm(c), name_of(o).to_lower(), (": " + got + ".") if got != "" else ". It's empty."])
 	eng.sfx("chest", c.id)
 
@@ -1339,15 +1369,120 @@ static func roll_loot(rng: RandomNumberGenerator, level: int, rich := true) -> D
 	# A treasure hoard's gems and art objects: trade goods a shop pays full value for (Inventory.roll_hoard_goods).
 	if rich and rng.randf() < 0.45:
 		magic.append_array(Inventory.roll_hoard_goods(rng, tier))
+	# Raw materials for crafting, now and then (a side roll: the rest of the treasure is what it always was).
+	var mr := side_rng(rng, "mat")
+	if mr.randf() < (0.3 if rich else 0.2):
+		magic.append(_lot(mr, str(LOOT_MATS[mr.randi() % LOOT_MATS.size()]), 2 if rich else 1, [5, 20, 60], level))
 	if not magic.is_empty():
 		out.gear = magic
 	return out
+
+# ================================================================ materials
+
+## Raw materials for crafting (Crafting "raw materials"), found where they'd logically be. Enemy camps keep the
+## kit of their trade: a forge with bar iron where hobgoblins, orcs, duergar or soldiers camp, hides drying where
+## gnolls, goblins or giants do, an alchemist's bench among cultists and casters, crates of mixed goods with
+## bandits. The wilds have ore veins in rock, felled timber in forests, herbs in forests and swamps, clay by the
+## water. Chests and crates sometimes hold a lot too (the only source of glass, silver and paper stock).
+## Lots grow with danger: each piece is 1 gp, and a tier's lot is dice × its multiplier.
+const KIT_OF := {
+	"hobgoblin": "forge", "orc": "forge", "duergar": "forge", "stone_giant": "forge", "veteran": "forge", "knight": "forge", "gladiator": "forge",
+	"cultist": "alchemy", "cult_fanatic": "alchemy", "acolyte": "alchemy", "priest": "alchemy", "mage": "alchemy", "drow": "alchemy",
+	"assassin": "alchemy", "wererat": "alchemy", "spy": "alchemy", "oni": "alchemy",
+	"gnoll": "hides", "lizardfolk": "hides", "kobold": "hides", "goblin": "hides", "bugbear": "hides", "ogre": "hides", "hill_giant": "hides",
+	"troll": "hides", "ettin": "hides", "berserker": "hides", "werewolf": "hides",
+	"bandit": "supplies", "bandit_captain": "supplies", "thug": "supplies", "scout": "supplies", "guard": "supplies", "noble": "supplies",
+}
+const KIT_RANK := ["forge", "alchemy", "hides", "supplies"]
+## The object a camp's kit is, and what it holds: [[material, dice, multipliers by tier]].
+const KITS := {
+	"forge": {"k": "anvil", "lots": [["mat_iron", 2, [10, 40, 150]]]},
+	"hides": {"k": "hide_rack", "lots": [["mat_hide", 2, [5, 20, 60]]]},
+	"alchemy": {"k": "alchemy_bench", "lots": [["mat_reagents", 2, [5, 20, 60]], ["mat_herbs", 1, [4, 12, 40]]]},
+	"supplies": {"k": "crate", "lots": []},   # two of SUPPLY_MATS, see kit_loot
+}
+const SUPPLY_MATS := ["mat_iron", "mat_timber", "mat_hide", "mat_cloth"]
+## Gathering nodes: what each holds, and the terrain they grow in ([kind, weight]).
+const NODES := {
+	"ore_vein": ["mat_iron", 1, [8, 25, 80]], "timber_pile": ["mat_timber", 1, [6, 20, 60]],
+	"herb_patch": ["mat_herbs", 1, [3, 10, 30]], "clay_bank": ["mat_clay", 1, [4, 12, 40]],
+}
+const NODES_IN := {
+	"mountain": [["ore_vein", 3.0], ["herb_patch", 1.0]], "cave": [["ore_vein", 1.0]], "underdark": [["ore_vein", 1.0]],
+	"forest": [["timber_pile", 2.0], ["herb_patch", 1.0]], "swamp": [["herb_patch", 2.0], ["clay_bank", 1.0]],
+	"arctic": [["ore_vein", 1.0]], "lake": [["clay_bank", 2.0], ["herb_patch", 1.0]], "coast": [["clay_bank", 1.0]],
+	"dungeon": [["ore_vein", 1.0], ["herb_patch", 1.0]], "graveyard": [], "ocean": [], "town": [],
+}
+const NODES_ELSE := [["herb_patch", 2.0], ["timber_pile", 1.0]]   # any other habitat: open country
+const NODE_CHANCE := 0.4   # chance a wild chunk has a node
+## Materials a chest or crate can hold (roll_loot).
+const LOOT_MATS := ["mat_iron", "mat_iron", "mat_timber", "mat_hide", "mat_cloth", "mat_glass", "mat_glass", "mat_silver", "mat_paper", "mat_reagents", "mat_herbs"]
+
+static func _tier(level: int) -> int:
+	return 0 if level <= 4 else (1 if level <= 10 else 2)
+
+## A lot of material `mid`: `dice` d6 × the tier's multiplier pieces.
+static func _lot(rng: RandomNumberGenerator, mid: String, dice: int, mults: Array, level: int) -> Dictionary:
+	var n := 0
+	for i in dice:
+		n += rng.randi_range(1, 6)
+	return {"id": mid, "qty": n * int(mults[_tier(level)])}
+
+## The kit of a camp of monsters `mids` (KITS key, or "" for creatures with no trade: beasts, undead...).
+static func camp_kit(mids: Array) -> String:
+	var best := ""
+	for mid in mids:
+		var k := str(KIT_OF.get(str(mid), ""))
+		if k != "" and (best == "" or KIT_RANK.find(k) < KIT_RANK.find(best)):
+			best = k
+	return best
+
+## What a camp's kit holds at danger `level`: loot {"gear": [lots]}.
+static func kit_loot(rng: RandomNumberGenerator, kit: String, level: int) -> Dictionary:
+	var gear: Array = []
+	if kit == "supplies":
+		var pool: Array = SUPPLY_MATS.duplicate()
+		StructureBuilder.shuffle(pool, rng)
+		for mid in pool.slice(0, 2):
+			gear.append(_lot(rng, str(mid), 1, [6, 20, 60], level))
+	else:
+		for lot in KITS.get(kit, {}).get("lots", []):
+			gear.append(_lot(rng, str(lot[0]), int(lot[1]), lot[2], level))
+	return {"gear": gear}
+
+## A gathering node's loot at danger `level`.
+static func node_loot(rng: RandomNumberGenerator, k: String, level: int) -> Dictionary:
+	var n: Array = NODES[k]
+	return {"gear": [_lot(rng, str(n[0]), int(n[1]), n[2], level)]}
+
+## Which node (if any) a wild chunk of habitat `habitat` gets: a NODES key or "".
+static func pick_node(rng: RandomNumberGenerator, habitat: String) -> String:
+	var opts: Array = NODES_IN.get(habitat, NODES_ELSE)
+	if rng.randf() >= NODE_CHANCE or opts.is_empty():
+		return ""
+	var tot := 0.0
+	for o in opts:
+		tot += float(o[1])
+	var r := rng.randf() * tot
+	for o in opts:
+		r -= float(o[1])
+		if r <= 0.0:
+			return str(o[0])
+	return str(opts[-1][0])
+
+## A random number generator for materials, split off `rng` without moving it on (so adding materials changes
+## no other roll on the map).
+static func side_rng(rng: RandomNumberGenerator, tag: String) -> RandomNumberGenerator:
+	var r := RandomNumberGenerator.new()
+	r.seed = hash([rng.seed, rng.state, tag])
+	return r
 
 # ================================================================ drawing
 
 const DRAWN := {"chest": "chest", "stash": "chest", "crate": "crate", "barrel": "barrel", "chair": "chair", "rock": "stone", "bottle": "bottle",
 	"table_leg": "table_leg", "branch": "branch", "pitchfork": "pitchfork", "torch": "torch", "item": "weapon_item", "pile": "loot_pile",
-	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall", "board": "board"}
+	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall", "board": "board", "anvil": "camp_forge", "hide_rack": "hide_rack",
+	"alchemy_bench": "cauldron", "ore_vein": "ore_vein", "timber_pile": "timber_pile", "herb_patch": "herb_patch", "clay_bank": "clay_bank"}
 
 ## Objects (state form with "pos", or map-file form with "x" / "y") as MapDecor props to draw. dm: also draw what
 ## the players can't see yet (traps and secret doors nobody has found), marked as such. `s`: the map, so a door

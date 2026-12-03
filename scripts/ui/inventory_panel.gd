@@ -14,7 +14,7 @@ var opts: Dictionary         # editable, free (coins can be typed, items added),
 var _body: VBoxContainer
 var _picker: ItemPicker
 const FILTERS := [["all", "Everything"], ["arms", "Weapons & armor"], ["magic", "Magic items"], ["use", "Potions & consumables"],
-	["gear", "Gear & tools"], ["treasure", "Gems & art"]]
+	["gear", "Gear & tools"], ["material", "Raw materials"], ["treasure", "Gems & art"]]
 const SORTS := [["type", "Sort: type"], ["name", "Sort: name"], ["weight", "Sort: heaviest"], ["value", "Sort: most valuable"]]
 var _filter := "all"
 var _sort := "type"
@@ -245,7 +245,8 @@ func _shows(e: Dictionary) -> bool:
 		"arms": ok = not Inventory.weapon_def(e).is_empty() or not Inventory.armor_def(e).is_empty() or Inventory.is_shield(e) or cat == "ammo"
 		"magic": ok = Inventory.is_magic(d)
 		"use": ok = d.has("potion") or d.has("scroll") or d.has("use") or cat == "consumable"
-		"gear": ok = str(d.get("kind", "")) == "gear" and not cat in ["treasure", "consumable"]
+		"gear": ok = str(d.get("kind", "")) == "gear" and not cat in ["treasure", "consumable", "material"]
+		"material": ok = cat == "material"
 		"treasure": ok = cat == "treasure"
 	if ok and _search != "":
 		ok = Inventory.display_name(e).to_lower().contains(_search) or str(d.get("desc", "")).to_lower().contains(_search)

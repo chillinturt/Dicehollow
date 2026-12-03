@@ -5151,9 +5151,12 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			if why != "":
 				_tell(peer, why)
 				return
+			var ssp := Crafting.split_cost(c, id, Crafting.materials_cp(id, qty))
 			var p := Crafting.start(sh, c, id, qty)
+			if p.is_empty():
+				return
 			engine.log_line("[color=#ffd166]🔨 %s starts crafting: %s (materials %s; %d day%s of work).[/color]" % [c.name, Crafting.describe(p).get_slice(":", 0),
-				Inventory.fmt_cp(int(p.paid)), Crafting.days_left(p), "" if Crafting.days_left(p) == 1 else "s"])
+				Crafting.split_text(ssp), Crafting.days_left(p), "" if Crafting.days_left(p) == 1 else "s"])
 			_commit_gear(c)
 		"work":
 			var owner_c: Dictionary = engine.C(str(req.get("owner", c.id)))
@@ -5210,8 +5213,15 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			if p.is_empty():
 				return
 			var nm := Crafting.describe(p).get_slice(":", 0)
-			var back := Crafting.abandon(sh, c, str(p.pid))
-			engine.log_line("[color=#a59cb5]%s gives up crafting %s%s.[/color]" % [c.name, nm, (" and sells back the unused materials for %s" % Inventory.fmt_cp(back)) if back > 0 else ""])
+			var ab := Crafting.abandon_back(p)
+			var mat_nm := str(Data.item(str(p.get("mat", ""))).get("name", "")).to_lower()
+			Crafting.abandon(sh, c, str(p.pid))
+			var bits: PackedStringArray = []
+			if int(ab.stock) > 0:
+				bits.append("keeps the unused %d gp of %s" % [int(ab.stock), mat_nm])
+			if int(ab.coins) > 0:
+				bits.append("sells back the unused materials for %s" % Inventory.fmt_cp(int(ab.coins)))
+			engine.log_line("[color=#a59cb5]%s gives up crafting %s%s.[/color]" % [c.name, nm, (" and " + " and ".join(bits)) if not bits.is_empty() else ""])
 			_commit_gear(c)
 		"artisans_blessing":
 			var aid := str(req.get("id", ""))
@@ -5219,12 +5229,12 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 			if awhy != "":
 				_tell(peer, awhy)
 				return
-			var acost := Crafting.artisan_cost(aid)
+			var asp := Crafting.split_cost(c, aid, Crafting.artisan_cost(aid))
 			var amade := Crafting.artisan_make(c, aid)
 			if amade == "":
 				return
 			engine.spend_res(c, "channel_divinity")
-			engine.log_line("[color=#7fdc7f]⚒ %s performs the Artisan's Blessing: %s of metal flows into %s.[/color]" % [c.name, Inventory.fmt_cp(acost), amade])
+			engine.log_line("[color=#7fdc7f]⚒ %s performs the Artisan's Blessing: metal (%s) flows into %s.[/color]" % [c.name, Crafting.split_text(asp), amade])
 			engine.sfx("pickup", c.id)
 			_commit_gear(c)
 		"fabricate":
@@ -5236,12 +5246,13 @@ func _craft(peer: int, c: Dictionary, req: Dictionary) -> void:
 				_tell(peer, why)
 				return
 			var cost := Crafting.fab_cost(id, free)
+			var fsp := Crafting.split_cost(c, id, cost)
 			var made := Crafting.fabricate(c, id, free)
 			if made == "":
 				return
 			engine.spend_slot(c, slot)
 			engine.log_line("[color=#7fdc7f]✨ %s casts Fabricate (level %d slot) and turns raw materials into %s%s.[/color]" % [c.name, slot, made,
-				(" (materials %s)" % Inventory.fmt_cp(cost)) if cost > 0 else ""])
+				(" (materials %s)" % Crafting.split_text(fsp)) if cost > 0 else ""])
 			engine.sfx("pickup", c.id)
 			_commit_gear(c)
 

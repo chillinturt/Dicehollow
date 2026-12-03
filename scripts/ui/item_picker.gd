@@ -58,7 +58,7 @@ static func _in_cat(d: Dictionary, k: String) -> bool:
 	match k:
 		"weapon": return kind == "weapon" or (kind == "special" and str(d.get("base_kind", "")) == "weapon")
 		"armor": return kind in ["armor", "shield"]
-		"gear": return (kind == "gear" and c in ["adventuring", "food", "light", "clothing", "ammo"]) or (kind == "special" and str(d.get("base_kind", "")) == "ammo")
+		"gear": return (kind == "gear" and c in ["adventuring", "food", "light", "clothing", "ammo", "material"]) or (kind == "special" and str(d.get("base_kind", "")) == "ammo")
 		"consumable": return kind == "gear" and c == "consumable"
 		"tool": return kind == "gear" and c in ["tool", "focus", "component"]
 		"pack": return kind == "gear" and c == "pack"

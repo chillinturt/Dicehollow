@@ -427,23 +427,109 @@ static func start_problem(sh: Dictionary, h: Dictionary, profs: Array, id: Strin
 		return "You need %s with you." % tool_name(t)
 	if projects(sh).size() >= MAX_PROJECTS:
 		return "Finish or abandon a project first (at most %d at a time)." % MAX_PROJECTS
-	if Inventory.wealth_cp(h.get("coins", {})) < materials_cp(id, qty):
-		return "The raw materials cost %s." % Inventory.fmt_cp(materials_cp(id, qty))
+	if not can_afford(h, id, materials_cp(id, qty)):
+		return afford_text(h, id, materials_cp(id, qty))
 	return ""
 
 ## Half the price: the raw materials.
 static func materials_cp(id: String, qty: int) -> int:
 	return int(ceil(int(Data.item(id).get("price", 0)) * qty / 2.0))
 
+# ================================================================ raw materials
+
+## Raw materials found adventuring (iron stock at an enemy's forge, timber, hides...): items worth 1 gp a piece
+## (MAT_CP) that pay for the materials of crafting, Fabricate and the Artisan's Blessing at full value, before
+## any coin. A shop buys them at the usual half price, so they're worth twice as much to a crafter. Each tool
+## works one material (Fabricate turns raw materials into products of the same material); the ones it can't use
+## (food) have none. Stock counts wherever it's packed, containers included.
+const MAT_CP := 100
+const MATERIAL_OF := {
+	"smiths_tools": "mat_iron", "tinkers_tools": "mat_iron", "woodcarvers_tools": "mat_timber", "carpenters_tools": "mat_timber",
+	"leatherworkers_tools": "mat_hide", "weavers_tools": "mat_cloth", "glassblowers_tools": "mat_glass", "potters_tools": "mat_clay",
+	"jewelers_tools": "mat_silver", "calligraphers_supplies": "mat_paper", "herbalism_kit": "mat_herbs",
+	"alchemists_supplies": "mat_reagents", "poisoners_kit": "mat_reagents",
+}
+
+static func is_material(id: String) -> bool:
+	return str(Data.item(id).get("cat", "")) == "material"
+
+## The raw material item that pays for making `id` ("" for none).
+static func material_for(id: String) -> String:
+	return str(MATERIAL_OF.get(tool_for(id), ""))
+
+## How many pieces of material `mid` `h` has, containers included.
+static func stock(h: Dictionary, mid: String) -> int:
+	if mid == "":
+		return 0
+	var n := 0
+	for e in Inventory.list(h):
+		if str(e.get("id", "")) == mid:
+			n += int(e.get("qty", 1))
+	return n
+
+## How `h` pays `cp` of raw materials for `id`: {"stock": pieces of its material, "coins": copper}. Stock goes
+## first; a last piece covers a few coppers' remainder when the purse can't.
+static func split_cost(h: Dictionary, id: String, cp: int) -> Dictionary:
+	var have := stock(h, material_for(id))
+	var n := mini(have, cp / MAT_CP)
+	var rest := cp - n * MAT_CP
+	if rest > 0 and have > n and Inventory.wealth_cp(h.get("coins", {})) < rest:
+		n += 1
+		rest = 0
+	return {"stock": n, "coins": rest, "mat": material_for(id)}
+
+static func can_afford(h: Dictionary, id: String, cp: int) -> bool:
+	return Inventory.wealth_cp(h.get("coins", {})) >= int(split_cost(h, id, cp).coins)
+
+## "The raw materials cost 750 gp (you have 120 gp of iron stock)."
+static func afford_text(h: Dictionary, id: String, cp: int) -> String:
+	var mid := material_for(id)
+	var have := stock(h, mid)
+	return "The raw materials cost %s%s." % [Inventory.fmt_cp(cp), (" (you have %d gp of %s)" % [have, str(Data.item(mid).name).to_lower()]) if have > 0 else ""]
+
+## Pay `cp` of raw materials for `id` out of `h` (stock first). Returns the split paid, or {} (nothing paid).
+static func pay_materials(h: Dictionary, id: String, cp: int) -> Dictionary:
+	var sp := split_cost(h, id, cp)
+	if Inventory.wealth_cp(h.get("coins", {})) < int(sp.coins):
+		return {}
+	_use_stock(h, str(sp.mat), int(sp.stock))
+	Inventory.pay(h, int(sp.coins))
+	return sp
+
+## Take `n` pieces of material `mid` from `h`, loose ones before packed ones.
+static func _use_stock(h: Dictionary, mid: String, n: int) -> void:
+	var es: Array = Inventory.list(h).filter(func(e): return str(e.get("id", "")) == mid)
+	es.sort_custom(func(a, b): return str(a.get("in", "")) == "" and str(b.get("in", "")) != "")
+	for e in es:
+		if n <= 0:
+			break
+		var k := mini(n, int(e.get("qty", 1)))
+		Inventory.take(h, str(e.uid), k)
+		n -= k
+
+## "60 gp of iron stock and 15 gp" / "7 gp 5 sp": what a split paid (or would pay).
+static func split_text(sp: Dictionary) -> String:
+	var bits: PackedStringArray = []
+	if int(sp.get("stock", 0)) > 0:
+		bits.append("%d gp of %s" % [int(sp.stock), str(Data.item(str(sp.mat)).get("name", "stock")).to_lower()])
+	if int(sp.get("coins", 0)) > 0 or bits.is_empty():
+		bits.append(Inventory.fmt_cp(int(sp.get("coins", 0))))
+	return " and ".join(bits)
+
 ## Start a project: pays for the materials from `h` and puts it on the sheet `sh`. Returns the project.
 static func start(sh: Dictionary, h: Dictionary, id: String, qty: int) -> Dictionary:
 	var cost := materials_cp(id, qty)
-	if not Inventory.pay(h, cost):
+	var sp := pay_materials(h, id, cost)
+	if sp.is_empty():
 		return {}
 	var n := int(sh.get("craft_seq", 0)) + 1
 	sh.craft_seq = n
 	var p := {"pid": "cr%d" % n, "id": id, "qty": qty, "tool": tool_for(id), "need": int(Data.item(id).get("price", 0)) * qty,
 		"done": 0, "paid": cost}
+	# Raw materials laid in from stock: abandoning gives back stock, not coins.
+	if int(sp.stock) > 0:
+		p.stock = int(sp.stock)
+		p.mat = str(sp.mat)
 	if not sh.get("crafting", null) is Array:
 		sh.crafting = []
 	sh.crafting.append(p)
@@ -511,11 +597,20 @@ static func abandon(sh: Dictionary, h: Dictionary, pid: String) -> int:
 	var p := project(sh, pid)
 	if p.is_empty():
 		return 0
-	var back := int(floor(int(p.paid) * (1.0 - float(p.done) / maxf(1.0, float(p.need)))))
-	if back > 0:
-		Inventory.give_coins(h, {"gp": back / 100, "sp": (back % 100) / 10, "cp": back % 10})
+	var back := abandon_back(p)
+	if int(back.coins) > 0:
+		Inventory.give_cp(h, int(back.coins))
+	if int(back.stock) > 0:
+		Inventory.add(h, str(p.mat), int(back.stock))
 	sh.crafting.erase(p)
-	return back
+	return int(back.coins)
+
+## What abandoning project `p` gives back: the unworked share of the materials, {"coins" (copper), "stock"
+## (pieces of p.mat, for materials that came from stock)}.
+static func abandon_back(p: Dictionary) -> Dictionary:
+	var left := 1.0 - float(p.done) / maxf(1.0, float(p.need))
+	var stk := int(p.get("stock", 0))
+	return {"coins": int(floor((int(p.paid) - stk * MAT_CP) * left)), "stock": int(floor(stk * left))}
 
 ## "Longsword: 6 of 15 gp done (2 days left)".
 static func describe(p: Dictionary) -> String:
@@ -535,7 +630,8 @@ static func describe(p: Dictionary) -> String:
 ## craftsmanship, such as jewelry, weapons, glass, or armor" need proficiency with the artisan's tools they're
 ## made with (here: weapons, armor and shields, glass, jewelry, and the tinker's fine mechanisms); you don't
 ## need to carry the tools. The raw materials cost half the price, as for crafting, unless the DM says the
-## party has them on hand (state `fabricate_free`).
+## party has them on hand (state `fabricate_free`). Raw materials the caster carries pay first (see "raw
+## materials").
 const FAB_SPELL := "fabricate"
 const FAB_LEVEL := 4
 const FAB_NO_TOOLS := ["alchemists_supplies", "herbalism_kit", "poisoners_kit", "cooks_utensils"]
@@ -579,14 +675,14 @@ static func fab_problem(c: Dictionary, profs: Array, id: String, knows: bool, sl
 		return "Fine work like that takes proficiency with %s." % tool_name(t)
 	if slot <= 0:
 		return "No spell slot of 4th level or higher left."
-	if Inventory.wealth_cp(c.get("coins", {})) < fab_cost(id, free):
-		return "The raw materials cost %s." % Inventory.fmt_cp(fab_cost(id, free))
+	if not can_afford(c, id, fab_cost(id, free)):
+		return afford_text(c, id, fab_cost(id, free))
 	return ""
 
 ## Fabricate `id` for `c` (problems already checked; the caller spends the slot): pays for the materials and
 ## hands over the item. Returns the items' name.
 static func fabricate(c: Dictionary, id: String, free: bool) -> String:
-	if not Inventory.pay(c, fab_cost(id, free)):
+	if pay_materials(c, id, fab_cost(id, free)).is_empty():
 		return ""
 	var d := Data.item(id)
 	var pieces := maxi(1, Inventory.bundle_of(d))
@@ -597,7 +693,7 @@ static func fabricate(c: Dictionary, id: String, free: bool) -> String:
 
 ## Artisan's Blessing (Forge Domain 2nd, Xanathar's): a 1-hour ritual using Channel Divinity makes a simple item
 ## that includes metal (a weapon, armor, iron goods: what smith's tools make) worth no more than 100 gp. The
-## cleric lays out metal (coins will do) worth as much, which becomes the item.
+## cleric lays out metal worth as much (iron stock first, then coins), which becomes the item.
 const ARTISAN_MAX_CP := 10000
 
 static func artisan_item(id: String) -> bool:
@@ -617,13 +713,13 @@ static func artisan_problem(c: Dictionary, id: String, in_combat: bool) -> Strin
 		return "Artisan's Blessing makes simple metal items worth 100 gp or less."
 	if int(c.get("resources", {}).get("channel_divinity", {}).get("cur", 0)) <= 0:
 		return "No Channel Divinity left (it returns after a short rest)."
-	if Inventory.wealth_cp(c.get("coins", {})) < artisan_cost(id):
-		return "You need %s of metal (coins) to lay out." % Inventory.fmt_cp(artisan_cost(id))
+	if not can_afford(c, id, artisan_cost(id)):
+		return "You need %s of metal to lay out (iron stock or coins)." % Inventory.fmt_cp(artisan_cost(id))
 	return ""
 
 ## Make `id` for `c` (problems already checked; the caller spends Channel Divinity). Returns the items' name.
 static func artisan_make(c: Dictionary, id: String) -> String:
-	if not Inventory.pay(c, artisan_cost(id)):
+	if pay_materials(c, id, artisan_cost(id)).is_empty():
 		return ""
 	var d := Data.item(id)
 	var pieces := maxi(1, Inventory.bundle_of(d))

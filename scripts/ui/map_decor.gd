@@ -339,6 +339,50 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 		"anvil":
 			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.32, -0.12) * s, c + Vector2(0.32, -0.12) * s, c + Vector2(0.18, 0.04) * s, c + Vector2(0.14, 0.2) * s, c + Vector2(-0.14, 0.2) * s, c + Vector2(-0.18, 0.04) * s]), Color("#2a2a30"))
 			ci.draw_line(c + Vector2(-0.3, -0.11) * s, c + Vector2(0.3, -0.11) * s, Color("#8a8a96"), lw)
+		"camp_forge":
+			# A ring of stones round glowing coals, an anvil and a heap of bar iron.
+			var fc := c + Vector2(-0.18, -0.16) * s
+			ci.draw_circle(fc, s * 0.22, STONE_DARK)
+			ci.draw_circle(fc, s * 0.15, Color("#c0401a"))
+			ci.draw_circle(fc, s * 0.08, Color("#ffb040"))
+			var ac := c + Vector2(0.12, 0.2) * s
+			ci.draw_colored_polygon(PackedVector2Array([ac + Vector2(-0.24, -0.08) * s, ac + Vector2(0.24, -0.08) * s, ac + Vector2(0.13, 0.03) * s, ac + Vector2(0.1, 0.14) * s, ac + Vector2(-0.1, 0.14) * s, ac + Vector2(-0.13, 0.03) * s]), Color("#2a2a30"))
+			ci.draw_line(ac + Vector2(-0.22, -0.07) * s, ac + Vector2(0.22, -0.07) * s, Color("#8a8a96"), lw)
+			for i in 3:
+				ci.draw_rect(Rect2(c + Vector2(0.14, -0.36 + i * 0.07) * s, Vector2(0.24, 0.05) * s), Color("#6a6a74"))
+		"hide_rack":
+			# Two poles and a crossbar with stretched hides.
+			ci.draw_line(c + Vector2(-0.34, -0.3) * s, c + Vector2(-0.34, 0.34) * s, WOOD_DARK, lw * 2)
+			ci.draw_line(c + Vector2(0.34, -0.3) * s, c + Vector2(0.34, 0.34) * s, WOOD_DARK, lw * 2)
+			ci.draw_line(c + Vector2(-0.38, -0.26) * s, c + Vector2(0.38, -0.26) * s, WOOD_DARK, lw * 2)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.28, -0.22) * s, c + Vector2(-0.02, -0.22) * s, c + Vector2(0.0, 0.08) * s, c + Vector2(-0.14, 0.26) * s, c + Vector2(-0.3, 0.06) * s]), Color("#a07850"))
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(0.04, -0.22) * s, c + Vector2(0.28, -0.22) * s, c + Vector2(0.3, 0.12) * s, c + Vector2(0.16, 0.22) * s, c + Vector2(0.02, 0.04) * s]), Color("#7a5a3a"))
+		"ore_vein":
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.36, 0.3) * s, c + Vector2(-0.4, -0.06) * s, c + Vector2(-0.16, -0.38) * s, c + Vector2(0.22, -0.34) * s, c + Vector2(0.4, 0.0) * s, c + Vector2(0.28, 0.34) * s]), STONE_DARK)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.28, 0.2) * s, c + Vector2(-0.3, -0.04) * s, c + Vector2(-0.12, -0.28) * s, c + Vector2(0.16, -0.24) * s, c + Vector2(0.3, 0.02) * s, c + Vector2(0.2, 0.24) * s]), STONE)
+			for v in [Vector2(-0.14, -0.08), Vector2(0.06, 0.06), Vector2(0.16, -0.14), Vector2(-0.04, 0.16)]:
+				ci.draw_circle(c + v * s, s * 0.05, Color("#b0502a"))
+				ci.draw_circle(c + v * s, s * 0.022, Color("#e8a070"))
+		"timber_pile":
+			for i in 3:
+				var y := (i - 1) * 0.2
+				ci.draw_rect(Rect2(c + Vector2(-0.38, y - 0.08) * s, Vector2(0.76, 0.16) * s), Color("#5a3e24"))
+				ci.draw_rect(Rect2(c + Vector2(-0.36, y - 0.06) * s, Vector2(0.72, 0.12) * s), WOOD)
+				ci.draw_circle(c + Vector2(0.36, y) * s, s * 0.07, Color("#c8a070"))
+				ci.draw_arc(c + Vector2(0.36, y) * s, s * 0.04, 0, TAU, 8, Color("#8a6a3e"), lw * 0.6)
+		"herb_patch":
+			for i in 6:
+				var ang := TAU * i / 6.0 + 0.3
+				var q := c + Vector2(cos(ang), sin(ang)) * s * 0.2
+				ci.draw_circle(q, s * 0.11, Color("#3f7a3a"))
+				ci.draw_circle(q, s * 0.05, Color("#7ac06a"))
+			ci.draw_circle(c, s * 0.06, Color("#e8d070"))
+			ci.draw_circle(c + Vector2(0.18, -0.2) * s, s * 0.04, Color("#c070c0"))
+		"clay_bank":
+			ci.draw_circle(c, s * 0.34, Color("#6a6258"))
+			ci.draw_circle(c + Vector2(-0.04, -0.03) * s, s * 0.26, Color("#9a9286"))
+			if detail:
+				ci.draw_arc(c, s * 0.16, 0.4, 2.6, 8, Color("#5a5248"), lw)
 		"altar":
 			ci.draw_rect(r.grow(-s * 0.12), Color("#d8d2c4"))
 			ci.draw_rect(r.grow(-s * 0.12), Color("#8a8478"), false, lw)
