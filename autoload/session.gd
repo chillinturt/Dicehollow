@@ -947,8 +947,8 @@ const REQ_MAX_BYTES := 1024 * 1024
 const REQ_STRINGS := ["type", "cid", "aid", "uid", "op", "mode", "kind", "skill", "ability", "tool", "spell", "item",
 	"what", "label", "key", "text", "name", "base", "dtype", "infusion", "window", "pick", "a_pick", "b_pick", "theme", "npc", "qid", "obj", "status"]
 const REQ_NUMBERS := ["qty", "minutes", "seconds", "amount", "days", "value", "delta", "feet", "rounds", "dc", "mod", "adv",
-	"adv_a", "adv_b", "i", "hp", "temp_hp", "max_hp", "pid"]
-const REQ_ARRAYS := ["cids", "targets", "away", "cells", "pts"]
+	"adv_a", "adv_b", "i", "hp", "temp_hp", "max_hp"]
+const REQ_ARRAYS := ["cids", "targets", "away", "cells", "pts", "ids"]
 const REQ_DICTS := ["params", "sheet", "coins", "spells", "slots", "res"]
 const REQ_BOOLS := ["on", "use", "never", "free", "hidden", "group", "final", "resources", "move", "bar", "reveal", "half", "long"]
 ## Requests the DM's own screen sends; players never may (the DM is the host, so these never arrive by network).
@@ -977,7 +977,10 @@ static func request_problem(req: Dictionary, peer: int) -> String:
 			return "%s should be a record" % k
 		if k in REQ_BOOLS and not (v is bool or v is int):
 			return "%s should be yes or no" % k
-	for k in ["cids", "targets", "away"]:
+	# "pid": a player's peer number (dm_kick) or a crafting project's id ("cr3").
+	if req.has("pid") and not (req.pid is String or req.pid is int):
+		return "pid should be a name or number"
+	for k in ["cids", "targets", "away", "ids"]:
 		if req.get(k, []) is Array and (req.get(k, []) as Array).any(func(x): return not (x is String or x is StringName)):
 			return "%s should list names" % k
 	if req.get("cells", []) is Array and (req.get("cells", []) as Array).any(func(x): return not x is Vector2i):
@@ -1819,6 +1822,13 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm and state.get("adv_over", false):
 				state.erase("adv_over")
 				engine.log_line("[color=#a59cb5]The DM takes over: the game goes on.[/color]")
+		"rest_order":
+			# Restcasting window: the order of the character's last hour ({"ids": task ids, first to last}).
+			if can_control(peer, c):
+				var owhy: String = engine.set_rest_order(c.id, req.get("ids", []))
+				if owhy != "":
+					_tell(peer, owhy)
+					return
 		"rest_task":
 			# Restcasting window: book time on a downtime task against the character's hour (59:59 at most).
 			if can_control(peer, c):
@@ -4505,7 +4515,7 @@ const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remov
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
 	"dm_background", "dm_bg_layer", "dm_bg_rect", "dm_grid_style", "dm_door", "dm_trap", "dm_lamp", "dm_npc", "draw", "draw_erase", "draw_clear"]
 const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
-	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "rest_end", "adv_rest", "dm_place_character", "dm_owner", "dm_init",
+	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "rest_end", "rest_order", "adv_rest", "dm_place_character", "dm_owner", "dm_init",
 	"dm_fall", "prepare", "dm_prepare", "dm_mount_mode", "dm_call_check", "call_roll", "dm_call_close", "dm_contest"]
 
 func is_backstage() -> bool:

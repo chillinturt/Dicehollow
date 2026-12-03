@@ -628,7 +628,11 @@ static func derive(ch: Dictionary) -> Dictionary:
 	var ac: int = 10 + mods.dex
 	var ac_note = "unarmored"
 	if not armor.is_empty():
-		ac = int(armor.base) + mini(mods.dex, int(armor.get("dex_max", 99))) + int(eq.get("armor_bonus", 0))
+		# Heavy armor (dex_max 0) ignores Dexterity entirely, a penalty as well as a bonus; light and medium take a
+		# negative modifier in full.
+		var dex_max := int(armor.get("dex_max", 99))
+		var dex_part: int = 0 if dex_max == 0 else mini(mods.dex, dex_max)
+		ac = int(armor.base) + dex_part + int(eq.get("armor_bonus", 0))
 		ac_note = str(eq.get("armor_name", "")) if str(eq.get("armor_name", "")) != "" else armor.name
 	else:
 		var opts = [[10 + mods.dex, "unarmored"]]

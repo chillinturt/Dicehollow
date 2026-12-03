@@ -277,6 +277,7 @@ var rest_task_min: SpinBox
 var rest_task_sec: SpinBox
 var rest_task_pick: OptionButton   # what the downtime is spent on: a task typed in, or a crafting project
 var rest_end_row: HBoxContainer    # ✔ Finish the rest / ✖ Interrupt (the DM, or anyone in Adventure mode)
+var rest_order_box: VBoxContainer  # the order of the character's last hour, with ▲ ▼ to change it
 var rest_was_on := false
 const FOG_REVEAL := 10     # paint_value for the DM's reveal / re-fog brushes
 const FOG_HIDE := 11
@@ -6460,6 +6461,14 @@ func _open_restcast() -> void:
 	rest_log = UIKit.lbl("", 12, UIKit.MUTED)
 	rest_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(rest_log)
+	var ol = UIKit.lbl("Order of the last hour (top first; the rest ends right after the bottom one)", 14)
+	ol.tooltip_text = "Everything done in the pause happens in the rest's last hour. A spell has already run for the time of everything below it when the rest ends; the bottom one lasts its full duration from the end. Tasks go first and the shortest spells last unless you move them."
+	ol.mouse_filter = Control.MOUSE_FILTER_PASS
+	v.add_child(ol)
+	rest_order_box = UIKit.vbox(2)
+	var osc = UIKit.scroll(rest_order_box)
+	osc.custom_minimum_size = Vector2(0, 110)
+	v.add_child(osc)
 	rest_end_row = UIKit.hbox(6)
 	rest_end_row.add_child(UIKit.expand(UIKit.btn("✔ Finish the rest", func():
 		Session.request({"type": "rest_end", "cid": _rest_end_cid()}), "End the rest now: everyone who rested gets its benefits (slots, hit points, features). Do this when every caster is done.")))
@@ -6544,6 +6553,51 @@ func _fill_restcast() -> void:
 		if str(tk.get("cid", "")) == want:
 			lines.append("%s  %s" % [CombatEngine.fmt_mmss(int(tk.s)), str(tk.what)])
 	rest_log.text = ("Done so far: " + ", ".join(lines)) if not lines.is_empty() else "Nothing done yet this rest."
+	_fill_rest_order(want)
+
+## The order list: each task or casting with its time, what a spell will have run by the end, and ▲ ▼.
+func _fill_rest_order(cid: String) -> void:
+	for ch in rest_order_box.get_children():
+		ch.queue_free()
+	var eng: CombatEngine = Session.vengine
+	var order: Array = eng.rest_order(cid)
+	if order.is_empty():
+		rest_order_box.add_child(UIKit.lbl("Nothing yet.", 13, UIKit.MUTED))
+		return
+	var by_id := {}
+	for t in eng.resting().get("tasks", []):
+		if t.has("id"):
+			by_id[str(t.id)] = t
+	for i in order.size():
+		var t: Dictionary = by_id.get(order[i], {})
+		var row = UIKit.hbox(4)
+		var spell: bool = str(t.get("kind", "")) == "spell"
+		var after: int = eng.rest_after(cid, str(order[i]))
+		var note := ""
+		if spell and int(t.get("dur", 0)) > 0:
+			note = "  — full duration from the end of the rest" if after == 0 else "  — will have run %s by the end" % CombatEngine.fmt_mmss(after)
+			if after > 0 and ceili(after / 6.0) >= int(t.get("dur", 0)):
+				note = "  — runs out before the rest ends!"
+		var l = UIKit.lbl("%d. %s %s  (%s)%s" % [i + 1, "✨" if spell else "🔨", str(t.get("what", "")), CombatEngine.fmt_mmss(int(t.get("s", 0))), note], 13,
+			UIKit.GOLD if spell and after == 0 else UIKit.INK)
+		row.add_child(UIKit.expand(l))
+		var up = UIKit.btn("▲", func(): _move_rest_task(cid, order, i, -1), "Do this earlier")
+		up.disabled = i == 0
+		row.add_child(up)
+		var dn = UIKit.btn("▼", func(): _move_rest_task(cid, order, i, 1), "Do this later (nearer the end of the rest)")
+		dn.disabled = i == order.size() - 1
+		row.add_child(dn)
+		rest_order_box.add_child(row)
+
+func _move_rest_task(cid: String, order: Array, i: int, by: int) -> void:
+	var j := i + by
+	if j < 0 or j >= order.size():
+		return
+	var o: Array = order.duplicate()
+	var x = o[i]
+	o[i] = o[j]
+	o[j] = x
+	Session.request({"type": "rest_order", "cid": cid, "ids": o})
 
 ## The downtime picker: a task typed in, then the character's own crafting projects and scrolls, then party
 ## members' projects it could help with (not scrolls: only the scribe writes one). Keeps the pick if it's still there.

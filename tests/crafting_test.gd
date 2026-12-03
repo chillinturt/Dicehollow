@@ -32,6 +32,7 @@ func _ready() -> void:
 	_scrolls()
 	_restcasting()
 	_rest_downtime()
+	_rest_order()
 	_rituals()
 	print("CRAFTING DONE passed=%d failed=%d" % [passes, fails])
 	get_tree().quit(1 if fails > 0 else 0)
@@ -499,6 +500,88 @@ func _rest_downtime() -> void:
 	# Helping needs the tool proficiency too.
 	check(Crafting.rest_work_problem(c, [], p) != "", "work needs the tool proficiency")
 	Session.request({"type": "craft", "cid": cid, "op": "abandon", "pid": pid})
+
+func _rest_order() -> void:
+	print("== restcasting: the order of the last hour")
+	var eng: CombatEngine = Session.engine
+	var ch := Rules.new_character()
+	ch.name = "Order Ranger"
+	ch.id = "craft_test_order_ranger"
+	ch.classes = [{"id": "ranger", "level": 5, "subclass": "hunter"}]
+	ch.spells = {"ranger": ["goodberry", "longstrider"]}
+	var cid := Session.add_character(ch, 1, Vector2i(14, 3))
+	var c: Dictionary = eng.C(cid)
+	var stride := func() -> Dictionary:
+		for e in c.effects:
+			if "Longstrider" in str(e.get("name", "")):
+				return e
+		return {}
+	var berries := func() -> Dictionary:
+		for e in c.effects:
+			if str(e.get("spell", "")) == "goodberry" and e.get("tag", "") == "repeat":
+				return e
+		return {}
+	# Default order: tasks first, then the spells from longest to shortest.
+	Session.request({"type": "dm_long_rest", "window": true})
+	eng.execute(cid, "sp:longstrider", {"targets": [cid], "slot": 1})
+	eng.execute(cid, "sp:goodberry", {"targets": [cid], "slot": 1})
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 30, "what": "keeping watch"})
+	var order: Array = eng.rest_order(cid)
+	var whats: Array = order.map(func(i): return str(eng.resting().tasks.filter(func(t): return str(t.get("id", "")) == i)[0].what))
+	check(whats == ["keeping watch", "Goodberry", "Longstrider"], "default order: the task, then Goodberry (24 h), then Longstrider (1 h) last (%s)" % str(whats))
+	check(eng.rest_after(cid, order[2]) == 0 and eng.rest_after(cid, order[1]) == 6, "Longstrider ends the rest; Goodberry has 6 seconds after it")
+	Session.request({"type": "dm_finish_rest"})
+	check(int(stride.call().get("rounds", 0)) == 600, "Longstrider lasts its full hour from the end of the rest (%d rounds)" % int(stride.call().get("rounds", 0)))
+	check(int(berries.call().get("rounds", 0)) == 14399, "Goodberry has run one round (%d)" % int(berries.call().get("rounds", 0)))
+	# The player's order: Longstrider first, half an hour of watch, berries last.
+	c.effects = c.effects.filter(func(e): return not ("Longstrider" in str(e.get("name", ""))) and str(e.get("spell", "")) != "goodberry")
+	Session.request({"type": "dm_long_rest", "window": true})
+	eng.execute(cid, "sp:goodberry", {"targets": [cid], "slot": 1})
+	eng.execute(cid, "sp:longstrider", {"targets": [cid], "slot": 1})
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 30, "what": "keeping watch"})
+	var ids: Array = eng.rest_order(cid)
+	var by_what := {}
+	for t in eng.resting().tasks:
+		if str(t.get("cid", "")) == cid:
+			by_what[str(t.what)] = str(t.id)
+	Session.request({"type": "rest_order", "cid": cid, "ids": [by_what["Longstrider"], by_what["keeping watch"], by_what["Goodberry"]]})
+	check(eng.rest_order(cid) == [by_what["Longstrider"], by_what["keeping watch"], by_what["Goodberry"]], "the player reorders the hour")
+	Session.request({"type": "rest_order", "cid": cid, "ids": [by_what["Longstrider"]]})
+	check(eng.rest_order(cid).size() == 3, "an order that leaves something out is refused")
+	check(eng.rest_after(cid, by_what["Longstrider"]) == 1806, "Longstrider then has 30:06 after it")
+	check(Session.request_problem({"type": "rest_order", "cid": cid, "ids": ids}, 2) == "", "a player may send rest_order")
+	Session.request({"type": "dm_finish_rest"})
+	check(int(stride.call().get("rounds", 0)) == 600 - 301, "Longstrider has run 30:06 by the end (%d rounds left)" % int(stride.call().get("rounds", 0)))
+	check(int(berries.call().get("rounds", 0)) == 14400, "the berries, last, keep their full 24 hours")
+	# Too much after it: a spell runs out before the rest ends.
+	c.effects = c.effects.filter(func(e): return not ("Longstrider" in str(e.get("name", ""))))
+	Session.request({"type": "dm_long_rest", "window": true})
+	eng.execute(cid, "sp:longstrider", {"targets": [cid], "slot": 1})
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 50, "what": "a long watch"})
+	var ids2: Array = eng.rest_order(cid)
+	Session.request({"type": "rest_order", "cid": cid, "ids": [ids2[1], ids2[0]]})
+	Session.request({"type": "dm_finish_rest"})
+	check(int(stride.call().get("rounds", 0)) == 100, "Longstrider before 50 minutes of watch: 10 minutes left (%d rounds)" % int(stride.call().get("rounds", 0)))
+	c.effects = c.effects.filter(func(e): return not ("Longstrider" in str(e.get("name", ""))))
+	Session.request({"type": "dm_long_rest", "window": true})
+	eng.execute(cid, "sp:longstrider", {"targets": [cid], "slot": 1})
+	var lid: String = eng.rest_order(cid)[0]
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 59, "what": "the longest watch"})
+	var tid: String = eng.rest_order(cid)[0]
+	Session.request({"type": "rest_order", "cid": cid, "ids": [lid, tid]})
+	Session.request({"type": "dm_finish_rest"})
+	check(int(stride.call().get("rounds", 0)) == 10, "Longstrider before 59 minutes of watch: one minute left (%d rounds)" % int(stride.call().get("rounds", 0)))
+	# A shorter spell (Longstrider's effect cut to 5 minutes here) runs out.
+	c.effects = c.effects.filter(func(e): return not ("Longstrider" in str(e.get("name", ""))))
+	Session.request({"type": "dm_long_rest", "window": true})
+	eng.execute(cid, "sp:longstrider", {"targets": [cid], "slot": 1})
+	stride.call().rounds = 50
+	var lid2: String = eng.rest_order(cid)[0]
+	Session.request({"type": "rest_task", "cid": cid, "minutes": 10, "what": "a short watch"})
+	var tid2: String = eng.rest_order(cid)[0]
+	Session.request({"type": "rest_order", "cid": cid, "ids": [lid2, tid2]})
+	Session.request({"type": "dm_finish_rest"})
+	check(stride.call().is_empty(), "a 5-minute effect cast before 10 minutes of watch has run out by the end")
 
 func _act_of(c: Dictionary, aid: String) -> Dictionary:
 	return Session.engine.find_action(c, aid)

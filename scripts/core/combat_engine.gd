@@ -209,7 +209,7 @@ func end_combat() -> void:
 				resting().who.erase(f.id)
 				log_line("[color=#ff9c8f]%s has now spent an hour on strenuous activity: the rest is spoiled for them.[/color]" % nm(f))
 			else:
-				_rest_spend(f, secs, "fighting")
+				_rest_spend(f, secs, "fighting", "fight")
 	s.order = []
 	s.round = 0
 	for c in all_combatants():
@@ -4372,7 +4372,16 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 	if aid == "hit_choice":
 		return resolve_hit(cid, params)
 	settle_pending_hit()
+	# In a rest's restcasting pause, note what the spell leaves running (effects, zones, conjured items), so its
+	# time can be fitted to where the caster puts it in the last hour (rest_order, applied in finish_rest).
+	var rest_snap := {}
+	var rest_n0 := 0
+	if not resting().is_empty() and not s.in_combat and c.id in resting().get("who", []):
+		rest_snap = _timed_snapshot()
+		rest_n0 = resting().get("tasks", []).size()
 	var done: bool = _execute(c, aid, params)
+	if not rest_snap.is_empty():
+		_rest_attach(c, rest_snap, rest_n0)
 	_courier_id = ""
 	# A summon that was dismissed, or dropped to 0 hit points, is off the map from here on.
 	purge_gone()
@@ -6078,7 +6087,8 @@ func _cast(c: Dictionary, a: Dictionary, targets: Array, cellp: Vector2i, params
 			return false
 		log_line("%s uses up %d gp of materials." % [nm(c), gp])
 	if not s.in_combat:
-		_rest_spend(c, action_cast_seconds(a, sp), sp.name + (" (ritual)" if ritual > 0 else ""))
+		c.last_spell = str(sp.get("id", ""))
+		_rest_spend(c, action_cast_seconds(a, sp), sp.name + (" (ritual)" if ritual > 0 else ""), "spell")
 	if meta != "":
 		spend_res(c, "sorcery_points", mm_cost)
 		log_line("%s uses %s Spell (%d SP)." % [nm(c), meta.capitalize(), mm_cost])
@@ -10799,7 +10809,9 @@ func rest_time_left(cid: String) -> int:
 	return maxi(0, REST_CAST_CAP - 1 - rest_spent(cid))
 
 ## Book `secs` of activity for `c` during the rest in progress (nothing if no rest, or `c` isn't resting).
-func _rest_spend(c: Dictionary, secs: int, what: String) -> void:
+## `kind`: "task", "spell" (a casting; rest_attach adds what it left running) or "fight" (its rounds already
+## ran the clocks down, so it stays out of the casting order).
+func _rest_spend(c: Dictionary, secs: int, what: String, kind := "task") -> void:
 	var r := resting()
 	if r.is_empty() or not c.id in r.get("who", []) or secs <= 0:
 		return
@@ -10808,8 +10820,198 @@ func _rest_spend(c: Dictionary, secs: int, what: String) -> void:
 	if not r.get("tasks", null) is Array:
 		r.tasks = []
 	r.spent[c.id] = int(r.spent.get(c.id, 0)) + secs
-	r.tasks.append({"cid": c.id, "what": what, "s": secs})
+	r.seq = int(r.get("seq", 0)) + 1
+	r.tasks.append({"cid": c.id, "what": what, "s": secs, "id": "t%d" % int(r.seq), "kind": kind})
 	r.cast_s = maxi(int(r.get("cast_s", 0)), int(r.spent[c.id]))
+
+# The order of the last hour. Whatever a character does in the pause happens, in the rules' time, inside the
+# rest's last hour, which ends when the rest does. Each character puts their casting and tasks in an order (by
+# default every task first, then the spells from the longest-lasting to the shortest, so each spell runs from
+# as near the end as it can); when the rest ends, a spell has already run for the time of everything after it
+# in that order. The last one lasts its full duration from the end of the rest. Fights during the pause really
+# happened, their rounds already counted, so they aren't part of the order.
+
+## Everything that is running down now: {"eff": {eid: holder id}, "zones": {zid: true}, "items": {uid: holder id}}.
+func _timed_snapshot() -> Dictionary:
+	var eff := {}
+	var items := {}
+	for o in all_combatants():
+		for e in o.get("effects", []):
+			eff[str(e.get("eid", ""))] = str(o.id)
+		for it in Inventory.list(o):
+			if it.has("until"):
+				items[str(it.get("uid", ""))] = str(o.id)
+	var zones := {}
+	for z in s.get("zones", []):
+		zones[str(z.get("zid", ""))] = true
+	return {"eff": eff, "zones": zones, "items": items}
+
+## After `c` acted in the pause: if that booked a casting (a task added since `n0`), keep on it what started
+## running since `before` (a snapshot).
+func _rest_attach(c: Dictionary, before: Dictionary, n0: int) -> void:
+	var tasks: Array = resting().get("tasks", [])
+	if tasks.size() <= n0:
+		return
+	var t: Dictionary = tasks[tasks.size() - 1]
+	if str(t.get("cid", "")) != str(c.id):
+		return
+	var now := _timed_snapshot()
+	var timed := {"eff": [], "zones": [], "items": []}
+	for eid in now.eff:
+		if not before.eff.has(eid):
+			timed.eff.append([now.eff[eid], eid])
+	for zid in now.zones:
+		if not before.zones.has(zid):
+			timed.zones.append(zid)
+	for uid in now.items:
+		if not before.items.has(uid):
+			timed.items.append([now.items[uid], uid])
+	t.kind = "spell"
+	t.timed = timed
+	var longest := 0
+	for pair in timed.eff:
+		var e := _effect_by_eid(C(str(pair[0])), str(pair[1]))
+		longest = maxi(longest, int(e.get("rounds", 0)))
+	for zid in timed.zones:
+		for z in s.get("zones", []):
+			if str(z.get("zid", "")) == str(zid):
+				longest = maxi(longest, int(z.get("rounds", 0)))
+	t.dur = longest   # 0: nothing that runs down (an instant spell, or one lasting until dispelled)
+	t.spell = str(c.get("last_spell", ""))
+
+func _effect_by_eid(o: Dictionary, eid: String) -> Dictionary:
+	for e in o.get("effects", []):
+		if str(e.get("eid", "")) == eid:
+			return e
+	return {}
+
+## The order of `cid`'s last hour in the rest in progress: task ids, the first done first and the last ending
+## with the rest. Fights aren't in it.
+func rest_order(cid: String) -> Array:
+	var r := resting()
+	var mine: Array = r.get("tasks", []).filter(func(t): return str(t.get("cid", "")) == cid and str(t.get("kind", "task")) != "fight" and t.has("id"))
+	var ids: Array = mine.map(func(t): return str(t.id))
+	var custom = r.get("order", {}).get(cid, null) if r.get("order", null) is Dictionary else null
+	if custom is Array:
+		# The player's order; anything added since goes where the default would put it: tasks first, spells last.
+		var out: Array = custom.filter(func(i): return str(i) in ids).map(func(i): return str(i))
+		for t in mine:
+			if str(t.id) in out:
+				continue
+			if str(t.get("kind", "task")) == "spell":
+				out.append(str(t.id))
+			else:
+				out.push_front(str(t.id))
+		return out
+	var tasks_first: Array = mine.filter(func(t): return str(t.get("kind", "task")) != "spell")
+	var spells: Array = mine.filter(func(t): return str(t.get("kind", "task")) == "spell")
+	# Longest first, so the shortest runs from nearest the end; nothing to run down counts as the longest.
+	spells.sort_custom(func(a, b):
+		var da := int(a.get("dur", 0))
+		var db := int(b.get("dur", 0))
+		da = 1 << 30 if da <= 0 else da
+		db = 1 << 30 if db <= 0 else db
+		return da > db if da != db else int(str(a.id).substr(1)) < int(str(b.id).substr(1)))
+	return (tasks_first + spells).map(func(t): return str(t.id))
+
+## The player puts `cid`'s last hour in this order (every task id once). Returns "" or why not.
+func set_rest_order(cid: String, ids: Array) -> String:
+	var r := resting()
+	if r.is_empty() or not cid in r.get("who", []):
+		return "No rest of theirs is under way."
+	var have: Array = rest_order(cid)
+	var want: Array = ids.map(func(i): return str(i))
+	if want.size() != have.size() or have.any(func(i): return not i in want):
+		return "That order doesn't match what was done in the rest."
+	if not r.get("order", null) is Dictionary:
+		r.order = {}
+	r.order[cid] = want
+	return ""
+
+## Seconds of `cid`'s activity that come after task `tid` in its order (how long that spell has run when the
+## rest ends).
+func rest_after(cid: String, tid: String) -> int:
+	var order := rest_order(cid)
+	var i := order.find(tid)
+	if i < 0:
+		return 0
+	var after := 0
+	for t in resting().get("tasks", []):
+		if str(t.get("id", "")) in order.slice(i + 1):
+			after += int(t.s)
+	return after
+
+## As the rest ends: run each spell cast in the pause down by the time that comes after it in its caster's order.
+func _rest_settle_order(r: Dictionary) -> void:
+	for cid in r.get("who", []):
+		var c := C(str(cid))
+		if c.is_empty():
+			continue
+		var order := rest_order(str(cid))
+		if order.is_empty():
+			continue
+		var by_id := {}
+		for t in r.get("tasks", []):
+			if t.has("id"):
+				by_id[str(t.id)] = t
+		var spells_in := order.filter(func(i): return str(by_id[i].get("kind", "")) == "spell")
+		if spells_in.is_empty():
+			continue
+		var after := 0
+		var gone: Array = []
+		for k in range(order.size() - 1, -1, -1):
+			var t: Dictionary = by_id[order[k]]
+			if str(t.get("kind", "")) == "spell" and after > 0:
+				if _rest_run_down(c, t, ceili(after / 6.0)):
+					gone.append("%s (cast %s before the end)" % [str(t.what), fmt_mmss(after)])
+			after += int(t.s)
+		var names: Array = spells_in.map(func(i): return str(by_id[i].what))
+		log_line("[color=#c8a0ff]🌙 %s's last hour ends with %s: %s lasts from the end of the rest%s.[/color]" % [nm(c), ", then ".join(names) if names.size() <= 6 else ", ".join(names),
+			names[names.size() - 1], ("; the others have run for the time after them" if names.size() > 1 else "")])
+		for g in gone:
+			log_line("[color=#ff9c8f]  %s had run out by the end of the rest.[/color]" % g)
+
+## Take `rounds` off what spell task `t` left running. Returns true if it all ran out.
+func _rest_run_down(caster: Dictionary, t: Dictionary, rounds: int) -> bool:
+	var timed: Dictionary = t.get("timed", {})
+	var any := false
+	var left := false
+	for pair in timed.get("eff", []):
+		var o := C(str(pair[0]))
+		var e := _effect_by_eid(o, str(pair[1]))
+		if e.is_empty() or int(e.get("rounds", 0)) <= 0:
+			continue
+		any = true
+		if int(e.rounds) > rounds:
+			e.rounds = int(e.rounds) - rounds
+			left = true
+		else:
+			var eid := str(pair[1])
+			remove_effects_where(o, func(x): return str(x.get("eid", "")) == eid)
+	var zones: Array = []
+	for z in s.get("zones", []):
+		if str(z.get("zid", "")) in timed.get("zones", []) and int(z.get("rounds", 0)) > 0:
+			any = true
+			if int(z.rounds) <= rounds:
+				continue
+			z.rounds = int(z.rounds) - rounds
+			left = true
+		zones.append(z)
+	s.zones = zones
+	for pair in timed.get("items", []):
+		var o := C(str(pair[0]))
+		for it in Inventory.list(o):
+			if str(it.get("uid", "")) == str(pair[1]) and int(it.get("until", 0)) < 999999999:
+				it.until = int(it.until) - rounds
+				any = true
+				left = left or int(it.until) > int(s.get("clock", 0))
+	if not any or left:
+		return false
+	# All of it has run out: so has the concentration that held it.
+	var sid := str(t.get("spell", ""))
+	if sid != "" and str(caster.get("conc", {}).get("spell", "")) == sid:
+		end_concentration(caster, true)
+	return true
 
 ## "59:59" for 3599 seconds.
 static func fmt_mmss(secs: int) -> String:
@@ -10981,6 +11183,9 @@ func finish_rest() -> bool:
 	var r := resting()
 	if r.is_empty():
 		return false
+	# The casting order of the last hour: each spell has run for the time after it.
+	_rest_settle_order(r)
+	_sweep_summons()
 	s.resting = {}
 	if str(r.get("kind", "")) == "short":
 		_finish_short_rest(r.get("who", []))

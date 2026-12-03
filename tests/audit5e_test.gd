@@ -76,6 +76,14 @@ func _ready() -> void:
 	dw.equipment.shield = true
 	check(Rules.derive(dw).ac == ac_dw + 1, "Dual Wielder: shield gives +2 but no Dual Wielder +1 (got %d vs %d)" % [Rules.derive(dw).ac, ac_dw])
 
+	# --- Heavy armor ignores a Dexterity penalty; medium armor takes it.
+	var clumsy = hero([{"id": "cleric", "level": 1, "subclass": "life"}], {
+		"base_scores": {"str": 15, "dex": 7, "con": 14, "int": 10, "wis": 15, "cha": 8},
+		"equipment": {"armor": "chain_mail", "shield": true, "weapons": ["mace"], "weapon_bonus": 0, "armor_bonus": 0}})
+	check(int(Rules.derive(clumsy).ac) == 18, "DEX 8 in chain mail + shield: AC 18, no Dex penalty (got %d)" % int(Rules.derive(clumsy).ac))
+	clumsy.equipment.armor = "scale_mail"
+	check(int(Rules.derive(clumsy).ac) == 15, "DEX 8 in scale mail + shield: AC 14 - 1 + 2 = 15 (got %d)" % int(Rules.derive(clumsy).ac))
+
 	# --- Dueling with a versatile weapon: wielded one-handed so the +2 applies.
 	var duel = hero([{"id": "fighter", "level": 1, "subclass": ""}], {"fighting_styles": ["dueling"],
 		"equipment": {"armor": "chain_mail", "shield": false, "weapons": ["longsword"], "weapon_bonus": 0, "armor_bonus": 0}})
