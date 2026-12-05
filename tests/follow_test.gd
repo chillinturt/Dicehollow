@@ -18,6 +18,8 @@ func _ready() -> void:
 	_rules()
 	_column()
 	_fights()
+	_summons()
+	_party()
 	print("FOLLOW DONE errors=%d" % errors)
 	get_tree().quit(1 if errors > 0 else 0)
 
@@ -37,6 +39,7 @@ func _session(n := 3) -> Array:
 		"obstacles": 0.0, "cover": 0.0, "difficult": 0.0, "water": 0.0, "pits": 0.0, "interactables": 0.0, "light": "bright", "endless_max": 160})
 	Session.request({"type": "dm_load_map", "map": m})
 	Session.state.stream.on = false
+	Session.state.party_follow = false   # the older sections test hand-made columns alone (see _party)
 	for c in _eng().all_combatants():
 		if c.kind != "pc":
 			Session.state.combatants.erase(c.id)
@@ -212,3 +215,93 @@ func _fights() -> void:
 	Session.state.in_combat = false
 	Session.state.erase("fight_only")
 	Session.state.order = []
+
+# ================================================================ summons follow too
+
+func _summons() -> void:
+	print("== familiars and summons")
+	var p := _session(2)
+	var a: Dictionary = p[0]
+	var b: Dictionary = p[1]
+	var owl: Dictionary = _eng().summon_creature(b, "owl", b.pos + Vector2i(-2, 0), {"role": "familiar"})
+	check(not owl.is_empty() and owl.kind == "summon", "a familiar is on the map")
+	check(str(owl.team) == str(b.team), "...on its summoner's side")
+	owl.owner = 1
+	Session.request({"type": "follow", "cid": owl.id, "leader": b.id, "gap": 5})
+	check(owl.has("follow") and str(owl.follow.cid) == str(b.id), "a familiar can follow its summoner")
+	Session.request({"type": "follow", "cid": b.id, "leader": a.id, "gap": 10})
+	Session.request({"type": "move", "cid": a.id, "to": a.pos + Vector2i(10, 0)})
+	check(_cheb(a, b) <= 2, "the summoner walks after the leader")
+	check(_cheb(b, owl) <= 1, "...and its familiar comes right behind it (%d)" % _cheb(b, owl))
+	# A summon can lead too (once the old links are cleared), and "line everyone up" takes it in.
+	Session.request({"type": "follow", "cid": owl.id, "leader": ""})
+	Session.request({"type": "follow", "cid": b.id, "leader": ""})
+	Session.request({"type": "follow", "cid": a.id, "leader": owl.id, "gap": 10})
+	check(a.has("follow") and str(a.follow.cid) == str(owl.id), "a hero can follow a summon")
+	Session.request({"type": "form_column", "cid": a.id, "gap": 10})
+	check(not Follow.followers_of(_eng(), a).is_empty() and owl.has("follow"), "the familiar joins a column the hero lines up")
+
+# ================================================================ the party keeps together (default)
+
+func _party() -> void:
+	print("== the party keeps together by default")
+	var p := _session(3)
+	Session.state.erase("party_follow")
+	var a: Dictionary = p[0]
+	var b: Dictionary = p[1]
+	var c: Dictionary = p[2]
+	check(Follow.party_on(Session.state), "on by default on an Adventure map")
+	check(not Follow.party_on({}), "...and off on a plain battle map")
+	# Walk the rear hero ahead of the others: it leads, the other two come along behind it.
+	var to: Vector2i = a.pos + Vector2i(10, 0)
+	Session.request({"type": "move", "cid": c.id, "to": to})
+	check(c.pos == to, "the hero walked gets where it was sent")
+	check(_cheb(c, a) <= 3 and _cheb(c, b) <= 3, "the other two come along behind it (%d, %d squares)" % [_cheb(c, a), _cheb(c, b)])
+	check(a.pos.x < c.pos.x and b.pos.x < c.pos.x, "...behind it, not ahead of it")
+	check(not a.has("follow") and not b.has("follow"), "without setting up any column")
+	# Walk another one: now it leads.
+	var to2: Vector2i = b.pos + Vector2i(0, 0) + Vector2i(12, 0)
+	Session.request({"type": "move", "cid": b.id, "to": to2})
+	check(_cheb(b, a) <= 3 and _cheb(b, c) <= 3, "whoever walks leads (%d, %d)" % [_cheb(b, a), _cheb(b, c)])
+	# Stay put.
+	Session.request({"type": "stay", "cid": a.id, "on": true})
+	check(a.get("stay", false), "a hero can be told to stay put")
+	var as0: Vector2i = a.pos
+	Session.request({"type": "move", "cid": b.id, "to": b.pos + Vector2i(6, 0)})
+	check(a.pos == as0, "...and stays where it is while the others walk")
+	check(_cheb(b, c) <= 2, "...while the rest still comes along")
+	Session.request({"type": "stay", "cid": a.id, "on": false})
+	check(not a.has("stay"), "it can come along again")
+	Session.request({"type": "move", "cid": b.id, "to": b.pos + Vector2i(4, 0)})
+	check(_cheb(b, a) <= 3, "...and catches up on the next walk (%d)" % _cheb(b, a))
+	# Following someone by hand clears "stay put".
+	Session.request({"type": "stay", "cid": a.id, "on": true})
+	Session.request({"type": "follow", "cid": a.id, "leader": c.id, "gap": 5})
+	check(not a.has("stay"), "following someone ends staying put")
+	Session.request({"type": "follow", "cid": a.id, "leader": ""})
+	# A player walking their hero doesn't drag along heroes other players control.
+	a.owner = 2
+	b.owner = 3
+	var bs: Vector2i = b.pos
+	Session._handle(2, {"type": "move", "cid": a.id, "to": a.pos + Vector2i(8, 0)})
+	check(b.pos == bs, "another player's hero isn't dragged along (it moved %s)" % str(b.pos - bs))
+	a.owner = 1
+	b.owner = 1
+	# A fight: nobody tags along.
+	Session.state.in_combat = true
+	Session.state.order = [a.id, b.id, c.id]
+	check(Follow.tagalongs(_eng(), a, func(x): return true).size() == 2 and not Follow.moves_now(_eng(), b, a), "nobody tags along in a fight")
+	Session.state.in_combat = false
+	Session.state.order = []
+	# The DM switch, saved with the game.
+	Session.request({"type": "party_follow", "on": false})
+	check(not Follow.party_on(Session.state), "the DM can switch it off")
+	check(Session._game_state().get("party_follow", true) == false, "...and the setting is saved with the game")
+	var bs2: Vector2i = b.pos
+	Session.request({"type": "move", "cid": a.id, "to": a.pos + Vector2i(5, 0)})
+	check(b.pos == bs2, "switched off, the others stay where they are")
+	check(Follow.tagalongs(_eng(), a, func(x): return true).is_empty(), "...nobody tags along")
+	Session.request({"type": "party_follow", "on": true})
+	check(Follow.party_on(Session.state), "...and back on")
+	# Monsters never tag along.
+	check(Follow.tagalongs(_eng(), {"id": "zz", "team": "enemy", "pos": a.pos}, func(x): return true).is_empty(), "monsters don't")

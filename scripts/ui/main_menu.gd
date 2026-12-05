@@ -8,40 +8,73 @@ var rejoin_btn: Button
 var join_msg: Label
 var join_go: Button
 var join_cancel: Button
+## The big Play button and the line under it ("Continue “My Adventure”" / "Start your first adventure").
+var play_btn: Button
+var play_sub: Label
+## Phones (polish chat 6): the menu draws at the same extra size as the game (UIKit.ui_scale) and tightens up on a
+## narrow or short screen; the left column scrolls if it still doesn't fit.
+var menu_margin: MarginContainer
+var left_col: VBoxContainer
+var title_lbl: Label
+var nav_btns: Array = []
+var compact := false
 
 func _ready() -> void:
-	theme = UIKit.theme()
+	UIKit.apply_ui_scale(get_window())
+	theme = UIKit.touch_theme() if UIKit.wants_touch() else UIKit.theme()
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	_fit()
 	get_viewport().size_changed.connect(_fit)
-	var bg = ColorRect.new()
-	bg.color = UIKit.BG
-	bg.set_anchors_preset(Control.PRESET_FULL_RECT)
+	# The painted dusk landscape behind everything (TitleBackdrop).
+	var bg := TitleBackdrop.new()
 	add_child(bg)
 	var root = UIKit.hbox(30)
 	root.set_anchors_preset(Control.PRESET_FULL_RECT)
-	add_child(UIKit.margin(root, 48))
+	menu_margin = UIKit.margin(root, 48)
+	add_child(menu_margin)
 	# Offsets too, not just anchors: otherwise the margin keeps its old size and squeezes the right panel.
 	get_child(1).set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	# Left column: title and navigation.
+	# Left column: title and navigation (it scrolls on a short screen).
 	var left = UIKit.vbox(14)
+	left_col = left
 	left.custom_minimum_size = Vector2(380, 0)
-	root.add_child(left)
-	var title = UIKit.lbl("Dicehollow", 54, UIKit.GOLD)
+	var left_sc := UIKit.scroll(left)
+	left_sc.name = "LeftScroll"
+	left_sc.size_flags_horizontal = Control.SIZE_FILL
+	root.add_child(left_sc)
+	var title = UIKit.lbl("Dicehollow", 58, UIKit.GOLD)
+	title_lbl = title
+	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.7))
+	title.add_theme_constant_override("shadow_offset_x", 3)
+	title.add_theme_constant_override("shadow_offset_y", 4)
+	title.add_theme_constant_override("shadow_outline_size", 6)
 	left.add_child(title)
-	left.add_child(UIKit.lbl("A virtual tabletop for 5th Edition (2014 rules)", 17, UIKit.MUTED))
-	left.add_child(_spacer(20))
-	for item in [["Characters", _open_characters, "Create and edit characters, upload portraits."],
-			["Host a Game (DM)", _show_host, "Run a game: build maps, place monsters, run combat."],
-			["Join a Game", _show_join, "Join a DM's game over the network with one of your characters."],
-			["Adventure", _show_adventure, "Play like a computer RPG, no DM needed: explore an endless land, take quests, level up. Saved as you go."],
-			["Solo Test Battle", _show_solo, "Try the combat system locally against a sample encounter."],
+	left.add_child(UIKit.lbl("Fantasy adventures with 5th Edition rules (2014)", 17, UIKit.MUTED))
+	left.add_child(_spacer(16))
+	# Play: the one big button. A first launch picks a hero; after that it carries on with the last adventure.
+	play_btn = UIKit.btn("▶  Play", _play, "")
+	play_btn.custom_minimum_size = Vector2(320, 72)
+	play_btn.add_theme_font_size_override("font_size", 28)
+	play_btn.add_theme_color_override("font_color", UIKit.GOLD)
+	play_btn.add_theme_color_override("font_hover_color", Color("#ffe9a8"))
+	left.add_child(play_btn)
+	play_sub = UIKit.lbl("", 13, UIKit.MUTED)
+	play_sub.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	play_sub.custom_minimum_size.x = 320
+	left.add_child(play_sub)
+	_refresh_play()
+	left.add_child(_spacer(6))
+	for item in [["Adventures", _show_adventure, "Your saved adventures: continue one, load a save, or start a new one."],
+			["Characters", _show_characters, "Make and edit characters, or try one out in a practice fight."],
+			["Play with friends", _show_friends, "Host a game as the Dungeon Master, or join a friend's game over the network."],
+			["Options", _show_options, "Sound, beginner tips, the dice tray and update checks."],
 			["Quit", func(): get_tree().quit(), ""]]:
 		var b = UIKit.btn(item[0], item[1], item[2])
-		b.custom_minimum_size = Vector2(320, 48)
-		b.add_theme_font_size_override("font_size", 19)
+		nav_btns.append(b)
+		b.custom_minimum_size = Vector2(320, 44)
+		b.add_theme_font_size_override("font_size", 18)
 		left.add_child(b)
-	left.add_child(_spacer(20))
+	left.add_child(_spacer(16))
 	status_lbl = UIKit.lbl("", 14, UIKit.MUTED)
 	status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD
 	left.add_child(status_lbl)
@@ -67,10 +100,13 @@ func _ready() -> void:
 	# Right column: context panel.
 	right = UIKit.vbox(10)
 	UIKit.expand(right, true, true)
-	var rp = UIKit.panel(UIKit.margin(right, 16))
+	# See-through, so the backdrop's castle and moon show behind it.
+	var rp = UIKit.panel(UIKit.margin(right, 16), Color(UIKit.PANEL, 0.78))
 	UIKit.expand(rp, true, true)
 	root.add_child(rp)
 	_show_welcome()
+	_apply_compact(UIKit.is_compact(get_viewport_rect().size))
+	Music.follow({})
 	Updater.cleanup_old()
 	if not Updater.checked and Updater.should_check():
 		var up := _updater()
@@ -224,20 +260,175 @@ func _spacer(h: int) -> Control:
 func _show_welcome() -> void:
 	UIKit.clear(right)
 	right.add_child(UIKit.header("Welcome, adventurer"))
-	var r = UIKit.rich("""[color=#a59cb5]How it works[/color]
+	var one := UIKit.lbl("Explore an endless land, fight, loot, level up. Press Play.", 18)
+	one.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(one)
+	right.add_child(_spacer(8))
+	# The longer story, for DMs and veterans: folded away by default.
+	var more := UIKit.section(right, "How Dicehollow works", "menu.about", false)
+	var r = UIKit.rich("""• [b]Play[/b] starts a solo adventure, like a computer RPG: no Dungeon Master needed. Towns, wilds and caves go on forever; townsfolk give quests; fights start when monsters spot you; XP comes as you go, and the game saves itself.
 
-• [b]Players[/b] build characters in [b]Characters[/b] (any 2014 race, class, subclass — including Artificer, Twilight and Peace clerics, Scribes and Chronurgy wizards — with multiclassing) and upload a portrait image for their token.
+• [b]Characters[/b]: build heroes of any 2014 race, class and subclass (Artificer, Twilight and Peace clerics, Scribes and Chronurgy wizards too), with multiclassing, and give them a portrait.
 
-• The [b]DM[/b] hosts a game, paints a battle map, drops monsters from the bestiary, and starts combat.
+• [b]Play with friends[/b]: the Dungeon Master hosts a game, paints a battle map, drops monsters from the bestiary and runs combat; players join with the DM's address.
 
-• Players join with the DM's IP address. On your turn, click a cell to move and click an action on the hotbar, then a target. Attack rolls, saving throws, damage, resistances, concentration, reactions (Shield, Counterspell, opportunity attacks…) and class features resolve automatically.
+• On your turn, click a square to move, click an action on the bar, then a target. Attack rolls, saving throws, damage, resistances, concentration and reactions (Shield, Counterspell, opportunity attacks…) resolve automatically. Click a chest, door or body to use it.
 
-• Monsters play themselves (or the DM can take control), and anyone can press [b]Auto Turn[/b] to let the AI play their turn.
+• Monsters play themselves (or the DM takes control), and [b]Auto Turn[/b] lets the AI play a turn for you.""", true)
+	more.add_child(r)
 
-• No DM? [b]Adventure[/b] is a solo game like a computer RPG: an endless land of towns, wilds and caves, quests from the townsfolk, fights that start when monsters spot you, and XP as you go.
+## The main menu's Play: a first launch picks a hero for a new adventure; afterwards it continues the adventure
+## played last.
+func _play() -> void:
+	var saved: Array = CharacterStore.list_adventures()
+	if saved.is_empty():
+		_show_new_adventure()
+	else:
+		_continue_adventure(str(saved[0]))
 
-[color=#a59cb5]Tip:[/color] start with [b]Solo Test Battle[/b] to see everything working with the premade party.""", true)
-	right.add_child(r)
+## The line under Play says what it will do.
+func _refresh_play() -> void:
+	if play_btn == null:
+		return
+	var saved: Array = CharacterStore.list_adventures()
+	if saved.is_empty():
+		play_sub.text = "Start your first adventure"
+		play_btn.tooltip_text = "Pick a hero and set out: no setup needed"
+	else:
+		play_sub.text = "Continue \"%s\"" % str(saved[0])
+		play_btn.tooltip_text = "Carry on with \"%s\" from where it last saved. Adventures lists the others, and starts new ones." % str(saved[0])
+
+## Characters: the editor, or a practice fight to try characters out (the old Solo Test Battle).
+func _show_characters() -> void:
+	UIKit.clear(right)
+	right.add_child(UIKit.header("Characters"))
+	for item in [["✎  Make and edit characters", _open_characters, "Build heroes step by step, change their gear and spells, give them portraits, sort them into folders."],
+			["⚔  Test a character", _show_solo, "A practice fight against a sample group of monsters, with any of your characters. Nothing is saved."]]:
+		var b := UIKit.btn(item[0], item[1], item[2])
+		b.custom_minimum_size = Vector2(0, 52)
+		b.add_theme_font_size_override("font_size", 18)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		right.add_child(b)
+		var d := UIKit.lbl(item[2], 14, UIKit.MUTED)
+		d.autowrap_mode = TextServer.AUTOWRAP_WORD
+		right.add_child(d)
+		right.add_child(_spacer(6))
+
+## Play with friends: host a game as the DM, or join one.
+func _show_friends() -> void:
+	UIKit.clear(right)
+	right.add_child(UIKit.header("Play with friends"))
+	for item in [["👑  Host a game (Dungeon Master)", _show_host, "Run the game for your friends: build maps, place monsters, run combat. They join with your address."],
+			["🔗  Join a game", _show_join, "Join a friend's game over the network with one of your characters. Ask the DM for the address."]]:
+		var b := UIKit.btn(item[0], item[1], item[2])
+		b.custom_minimum_size = Vector2(0, 52)
+		b.add_theme_font_size_override("font_size", 18)
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		right.add_child(b)
+		var d := UIKit.lbl(item[2], 14, UIKit.MUTED)
+		d.autowrap_mode = TextServer.AUTOWRAP_WORD
+		right.add_child(d)
+		right.add_child(_spacer(6))
+
+## Options: the per-player settings that also live in the game's ☰ View menu, gathered in one place.
+func _show_options() -> void:
+	UIKit.clear(right)
+	right.add_child(UIKit.header("Options"))
+	var cfg := ConfigFile.new()
+	cfg.load("user://settings.cfg")
+	var vol := UIKit.hbox(10)
+	var vl := UIKit.lbl("Sound volume", 15, UIKit.MUTED)
+	vl.custom_minimum_size = Vector2(160, 0)
+	vol.add_child(vl)
+	var sl := HSlider.new()
+	sl.min_value = 0.0
+	sl.max_value = 1.0
+	sl.step = 0.05
+	sl.value = Sfx.volume
+	sl.custom_minimum_size = Vector2(220, 0)
+	sl.value_changed.connect(func(v): Sfx.set_volume(v))
+	vol.add_child(sl)
+	right.add_child(vol)
+	right.add_child(UIKit.check("Mute sound", Sfx.muted, func(on): Sfx.set_muted(on)))
+	var mvol := UIKit.hbox(10)
+	var mvl := UIKit.lbl("Music volume", 15, UIKit.MUTED)
+	mvl.custom_minimum_size = Vector2(160, 0)
+	mvol.add_child(mvl)
+	var msl := HSlider.new()
+	msl.name = "MusicVolume"
+	msl.min_value = 0.0
+	msl.max_value = 1.0
+	msl.step = 0.05
+	msl.value = Music.volume
+	msl.custom_minimum_size = Vector2(220, 0)
+	msl.tooltip_text = "Music and the ambient sounds under it (wind, birds, crickets, cave drips)."
+	msl.value_changed.connect(func(v): Music.set_volume(v))
+	mvol.add_child(msl)
+	right.add_child(mvol)
+	right.add_child(UIKit.check("Mute music", Music.muted, func(on): Music.set_muted(on)))
+	# Interface size (polish chat 6): Automatic draws bigger on a phone so buttons are about 6 mm tall.
+	var scale_opt := UIKit.option(UIKit.UI_SCALES, UIKit.ui_scale_setting(), func(v):
+		UIKit.set_ui_scale_setting(float(v))
+		UIKit.apply_ui_scale(get_window())
+		theme = UIKit.touch_theme() if UIKit.wants_touch() else UIKit.theme()
+		_show_options.call_deferred())
+	scale_opt.name = "InterfaceSize"
+	scale_opt.tooltip_text = "How big the menus and the game screen draw. Automatic is 100%% on a computer and bigger on a phone (about %d%% on this screen)." % roundi(UIKit.auto_scale() * 100.0)
+	_form_row(right, "Interface size", scale_opt)
+	var tex := UIKit.check("Textured ground on the map (turn off on a slow phone)", TerrainArt.enabled(), func(on): TerrainArt.set_enabled(on))
+	tex.name = "TexturedGround"
+	right.add_child(tex)
+	right.add_child(UIKit.check("Beginner tips (the turn guide and one-line hints)", bool(cfg.get_value("ui", "tips", true)), func(on):
+		var c := ConfigFile.new()
+		c.load("user://settings.cfg")
+		c.set_value("ui", "tips", on)
+		c.save("user://settings.cfg")))
+	right.add_child(UIKit.check("Roll results by the token (\"d20 14 + 5 = 19 vs AC 15: Hit\")", Hints.toast_on(), func(on): Hints.set_toast(on)))
+	var again := UIKit.btn("Show the hints and the intro again", func():
+		Hints.reset()
+		_show_error("Done: every hint shows again, and your next new adventure starts with the intro."), "Forget which one-line hints you've seen, and offer the guided intro on your next new adventure.")
+	again.name = "HintsAgain"
+	right.add_child(again)
+	_form_row(right, "Dice tray", UIKit.option([["all", "Show everyone's rolls"], ["mine", "Show my rolls"], ["off", "Off"]], DiceTray.mode(), func(id): DiceTray.set_mode(str(id))))
+	right.add_child(UIKit.check("Look for updates when the game starts", Updater.check_enabled(), func(on): Updater.set_check_enabled(on)))
+	var note := UIKit.lbl("More switches (panels, the classic action bar, Admin mode in solo adventures) are in the game's ☰ View menu.", 13, UIKit.MUTED)
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(note)
+	var cr := UIKit.btn("Credits", _show_credits, "Who made what: the fonts' licences, and how the art and sound are made.")
+	cr.name = "Credits"
+	right.add_child(cr)
+
+## Credits: the bundled fonts with their licences (SIL Open Font License), and a note that every picture and sound
+## in the game is made in code.
+func _show_credits() -> void:
+	UIKit.clear(right)
+	right.add_child(UIKit.header("Credits"))
+	var body := UIKit.vbox(8)
+	var sc := UIKit.scroll(body)
+	UIKit.expand(sc, true, true)
+	right.add_child(sc)
+	var para := func(t: String, size := 15, col := UIKit.INK) -> void:
+		var l := UIKit.lbl(t, size, col)
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD
+		body.add_child(l)
+	para.call("Dicehollow", 20, UIKit.GOLD)
+	para.call("Built with the Godot Engine (MIT licence, godotengine.org).", 14)
+	para.call("Art, music and sound", 18, UIKit.GOLD)
+	para.call("Every map texture, token, prop, sound effect, music loop and ambient sound is drawn or synthesised by the game's own code at run time. There are no image or audio files.", 14)
+	para.call("Fonts", 18, UIKit.GOLD)
+	for f in CREDIT_FONTS:
+		para.call("%s: %s" % [f[0], f[1]], 14)
+		var txt := FileAccess.get_file_as_string(f[2])
+		if txt != "":
+			var lic := UIKit.rich("[font_size=11]" + txt.replace("[", "[lb]") + "[/font_size]", true)
+			lic.name = "Licence" + str(f[0]).replace(" ", "")
+			body.add_child(lic)
+	var back := UIKit.btn("← Back to Options", _show_options)
+	right.add_child(back)
+
+const CREDIT_FONTS := [
+	["Cinzel", "Copyright 2020 The Cinzel Project Authors (github.com/NDISCOVER/Cinzel). SIL Open Font License 1.1.", "res://assets/fonts/Cinzel-OFL.txt"],
+	["Source Sans 3", "Copyright 2010-2020 Adobe, with Reserved Font Name 'Source'. SIL Open Font License 1.1.", "res://assets/fonts/SourceSans3-OFL.txt"]]
 
 func _form_row(parent: Control, label: String, ctrl: Control) -> Control:
 	var h = UIKit.hbox(10)
@@ -411,6 +602,8 @@ func _all_characters() -> Array:
 	for p in CharacterStore.premades():
 		p.name = "[Premade] " + p.name
 		chars.append(p)
+	for p in starter_heroes():
+		chars.append(p.duplicate(true))
 	return chars
 
 ## The character pickers (Join, Solo, Adventure) list `chars` (from _all_characters) in the same folders,
@@ -421,8 +614,11 @@ static func picker_groups(chars: Array, lib: Dictionary) -> Array:
 	var saved: Array = []
 	var where := {}
 	var premade: Array = []
+	var starter: Array = []
 	for i in chars.size():
-		if str(chars[i].get("id", "")) == "":
+		if chars[i].has("starter") and str(chars[i].get("id", "")) == "":
+			starter.append(i)
+		elif str(chars[i].get("id", "")) == "":
 			premade.append(i)
 		else:
 			saved.append(chars[i])
@@ -434,6 +630,8 @@ static func picker_groups(chars: Array, lib: Dictionary) -> Array:
 		out.append({"title": g.title, "folder": g.folder, "items": g.chars.map(func(c): return where[str(c.id)])})
 	if out.size() == 1 and not out[0].folder:
 		out[0].title = "Your characters"
+	if not starter.is_empty():
+		out.append({"title": "Starter heroes (level 1)", "folder": false, "items": starter})
 	if not premade.is_empty():
 		out.append({"title": "Premades", "folder": false, "items": premade})
 	return out
@@ -626,12 +824,13 @@ func _rejoin() -> void:
 
 func _show_solo() -> void:
 	UIKit.clear(right)
-	right.add_child(UIKit.header("Solo Test Battle"))
-	right.add_child(UIKit.lbl("Pick up to six heroes. You control everyone; monsters play themselves.", 14, UIKit.MUTED))
+	right.add_child(UIKit.header("Test a character"))
+	right.add_child(UIKit.lbl("A practice fight: pick up to six heroes. You control everyone; monsters play themselves.", 14, UIKit.MUTED))
 	var chars = _all_characters()
 	var picks: Array = []
+	# The level-5 premades by default: the sample encounters are built for them.
 	for i in chars.size():
-		if i >= chars.size() - 6 and picks.size() < 4:
+		if str(chars[i].name).begins_with("[Premade] ") and picks.size() < 4:
 			picks.append(i)
 	var sc = UIKit.scroll(character_checklist(chars, picks))
 	sc.custom_minimum_size = Vector2(0, 260)
@@ -654,26 +853,184 @@ func _show_solo() -> void:
 	go.custom_minimum_size = Vector2(0, 44)
 	right.add_child(go)
 
-## Adventure mode on its own (no DM, no network): saved solo games on an endless Adventure map. The saved
-## adventures are listed first (continue one, load one of its save slots, or delete it); below, a new one.
+## Adventures: the saved adventures (continue one, load one of its save slots, or delete it) and a New adventure
+## button. With none saved yet, it goes straight to picking a hero.
 func _show_adventure() -> void:
+	var saved: Array = CharacterStore.list_adventures()
+	if saved.is_empty():
+		_show_new_adventure()
+		return
 	UIKit.clear(right)
-	right.add_child(UIKit.header("Adventure"))
-	var intro = UIKit.lbl("Play like a computer RPG, no DM needed. You control the party; monsters play themselves. The land goes on forever and gets more dangerous the farther you go. Towns have shops, an inn and work on offer; fights start when a group spots you; XP is awarded automatically. The game saves as you go, and you can keep extra saves in slots (💾 Saves in the game).", 14, UIKit.MUTED)
+	right.add_child(UIKit.header("Adventures"))
+	var nb := UIKit.btn("＋  New adventure", _show_new_adventure, "Pick a hero and set out on a new adventure (your saved ones stay)")
+	nb.custom_minimum_size = Vector2(0, 44)
+	nb.add_theme_font_size_override("font_size", 17)
+	right.add_child(nb)
+	right.add_child(UIKit.lbl("Your adventures", 16, UIKit.GOLD))
+	var alist := UIKit.vbox(4)
+	for g in saved:
+		alist.add_child(_adventure_row(str(g)))
+	var asc = UIKit.scroll(alist)
+	UIKit.expand(asc, true, true)
+	right.add_child(asc)
+	var tip := UIKit.lbl("The game saves itself as you play; 💾 Saves in the game keeps extra copies in slots.", 13, UIKit.MUTED)
+	tip.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(tip)
+
+## The four level-1 starter heroes, made once per menu.
+var _starters: Array = []
+
+func starter_heroes() -> Array:
+	if _starters.is_empty():
+		_starters = CharacterStore.starters()
+	return _starters
+
+## Difficulty dots for a starter card: ●○○ Easy, ●●○ Medium, ●●● Harder.
+static func difficulty_text(d: int) -> String:
+	return "●".repeat(d) + "○".repeat(3 - d) + "  " + ["Easy", "Medium", "Harder"][clampi(d, 1, 3) - 1]
+
+## The party a starter card sets out with: the picked hero first, under the name typed in, and the other three
+## starters as companions the player also controls.
+static func starter_party(starters: Array, pick: int, hero_name: String) -> Array:
+	var out: Array = []
+	var hero: Dictionary = starters[pick].duplicate(true)
+	if hero_name.strip_edges() != "":
+		hero.name = hero_name.strip_edges()
+	out.append(hero)
+	for i in starters.size():
+		if i != pick:
+			out.append(starters[i].duplicate(true))
+	return out
+
+## New adventure, step by step: pick one of four hero cards, check the name, Start. Where the party sets out and
+## how resting works sit folded under Adventure options; Make my own and Bring a party are the ways round it.
+var new_pick := 0
+var new_cards: Array = []
+
+func _show_new_adventure() -> void:
+	UIKit.clear(right)
+	var heroes := starter_heroes()
+	right.add_child(UIKit.header("Pick your hero"))
+	var grid := GridContainer.new()
+	grid.columns = 4 if right.size.x <= 0 or right.size.x >= 900 else 2
+	grid.add_theme_constant_override("h_separation", 10)
+	grid.add_theme_constant_override("v_separation", 10)
+	right.add_child(grid)
+	new_cards = []
+	var name_box := LineEdit.new()
+	var typed := [false]
+	for i in heroes.size():
+		var idx := i
+		var card := _starter_card(heroes[i], func():
+			new_pick = idx
+			_mark_cards()
+			if not typed[0]:
+				name_box.text = str(heroes[idx].name))
+		grid.add_child(card)
+		new_cards.append(card)
+	new_pick = clampi(new_pick, 0, heroes.size() - 1)
+	_mark_cards()
+	name_box.text = str(heroes[new_pick].name)
+	name_box.placeholder_text = "Your hero's name"
+	name_box.text_changed.connect(func(_t): typed[0] = true)
+	_form_row(right, "Your hero's name", name_box)
+	var comp := UIKit.lbl("The other three come along as your companions: you play the whole party, and they level up with you.", 14, UIKit.MUTED)
+	comp.autowrap_mode = TextServer.AUTOWRAP_WORD
+	right.add_child(comp)
+	# Polish chat 4: a first adventure starts with the intro (Opening), unless skipped; once it is over, never again.
+	var skip_intro := [Hints.intro_done()]
+	if not skip_intro[0]:
+		var sk := UIKit.check("Skip the intro", false, func(on): skip_intro[0] = on)
+		sk.name = "SkipIntro"
+		sk.tooltip_text = "Your first adventure starts with a short guided intro: walk, talk, a first fight, loot, level 2 (about 10 minutes). Tick this to set out as usual instead, from where Adventure options says."
+		right.add_child(sk)
+	# Everything else has a default; the curious can change it here.
+	var opts := UIKit.section(right, "Adventure options", "menu.adv_options", false)
+	var aname: LineEdit = _form_row(opts, "Adventure name", UIKit.line(_free_adventure_name()))
+	var start_sel := ["town"]
+	var so: OptionButton = _form_row(opts, "Where you set out", UIKit.option(Adventure.STARTS, "town", func(id): start_sel[0] = str(id)))
+	so.tooltip_text = START_TIP
+	var rest_sel := ["safe"]
+	_form_row(opts, "Resting", UIKit.option(REST_OPTIONS, "safe", func(id): rest_sel[0] = str(id)))
+	var go := UIKit.btn("▶  Start", func():
+		var nm := aname.text.strip_edges()
+		if nm.validate_filename() == "":
+			_show_error("Give the adventure a name under Adventure options (it's saved under that name).")
+			return
+		if not CharacterStore.campaign_summary(nm).is_empty():
+			_show_error("There is already an adventure called \"%s\": pick another name under Adventure options, or continue it from Adventures." % nm)
+			return
+		var start: String = start_sel[0] if skip_intro[0] else Opening.KIND
+		if skip_intro[0] and not Hints.intro_done():
+			Hints.set_intro_done(true)
+		_start_adventure(nm, starter_party(heroes, new_pick, name_box.text), start, rest_sel[0])
+		get_tree().change_scene_to_file("res://scenes/battle.tscn"), "Set out with this party")
+	go.custom_minimum_size = Vector2(0, 52)
+	go.add_theme_font_size_override("font_size", 22)
+	go.add_theme_color_override("font_color", UIKit.GOLD)
+	go.name = "StartButton"
+	right.add_child(go)
+	var links := UIKit.hbox(16)
+	for item in [["Make my own hero", _open_characters, "Build your own character in the Characters screen, then come back and use Bring a party"],
+			["Bring a party", _show_party, "Set out with up to four of your own characters or the level-5 premades"]]:
+		var l := UIKit.btn(item[0], item[1], item[2])
+		l.flat = true
+		l.add_theme_color_override("font_color", UIKit.GOLD)
+		links.add_child(l)
+	right.add_child(links)
+
+const START_TIP := "Town: in a town square with work on offer. Ambush: robbers attack on the road (their strongbox is nearby), and the road leads to a town. Wilds: by a gnome mine dug down toward the Underdark, where a gnome has a job for you. Goblin camp: a deadly war band with its chief's hoard, close by. Open country: a town to the east."
+const REST_OPTIONS := [["safe", "Rest anywhere no enemy is near"], ["inn", "Short rests anywhere safe, long rests only at an inn"]]
+
+## One starter card: portrait, name, class, one line of play style and its difficulty. A toggle button, so the
+## whole card is the click target (and a tap target on a phone).
+func _starter_card(ch: Dictionary, on_pick: Callable) -> Button:
+	var info: Dictionary = ch.get("starter_info", {})
+	var b := Button.new()
+	b.toggle_mode = true
+	b.custom_minimum_size = Vector2(200, 250)
+	UIKit.expand(b)
+	b.tooltip_text = "%s, %s" % [str(ch.name), Rules.class_summary(ch)]
+	b.pressed.connect(on_pick)
+	var v := UIKit.vbox(4)
+	v.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	v.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT, Control.PRESET_MODE_MINSIZE, 10)
+	b.add_child(v)
+	var img := PortraitTemplates.render(str(info.get("icon", "sword")), Color(str(ch.get("color", "#7a5cff"))), 96)
+	if img != null:
+		var tr := TextureRect.new()
+		tr.texture = ImageTexture.create_from_image(img)
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		tr.custom_minimum_size = Vector2(0, 100)
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(tr)
+	var cls := str(Data.cls(str(ch.classes[0].id)).get("name", ch.classes[0].id))
+	for line in [[cls, 20, UIKit.GOLD], [str(ch.name), 14, UIKit.INK], [str(info.get("style", "")), 13, UIKit.MUTED],
+			[difficulty_text(int(info.get("difficulty", 1))), 13, UIKit.INK]]:
+		var l := UIKit.lbl(line[0], line[1], line[2])
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD
+		l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		v.add_child(l)
+	return b
+
+func _mark_cards() -> void:
+	for i in new_cards.size():
+		var b: Button = new_cards[i]
+		b.set_pressed_no_signal(i == new_pick)
+		var picked := i == new_pick
+		b.add_theme_stylebox_override("normal", UIKit.sb(Color("#2a2238") if picked else Color("#1d1828"), UIKit.GOLD if picked else Color("#3a3150"), 3 if picked else 1, 10))
+		b.add_theme_stylebox_override("pressed", b.get_theme_stylebox("normal"))
+		b.add_theme_stylebox_override("hover", UIKit.sb(Color("#2f2740"), UIKit.GOLD if picked else Color("#6a5a8a"), 3 if picked else 2, 10))
+
+## Bring a party: a new adventure with up to four of your own characters or the premades (the old Adventure
+## form). A name that is already saved continues that adventure instead.
+func _show_party() -> void:
+	UIKit.clear(right)
+	right.add_child(UIKit.header("Bring a party"))
+	var intro = UIKit.lbl("Set out with up to four of your own characters (level 1 works best: the land levels up with you). You control the whole party; monsters play themselves.", 14, UIKit.MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD
 	right.add_child(intro)
-	# The saved adventures, most recently played first.
-	var saved: Array = CharacterStore.list_adventures()
-	if not saved.is_empty():
-		right.add_child(UIKit.lbl("Your adventures", 16, UIKit.GOLD))
-		var alist := UIKit.vbox(4)
-		for g in saved:
-			alist.add_child(_adventure_row(str(g)))
-		var asc = UIKit.scroll(alist)
-		asc.custom_minimum_size = Vector2(0, mini(saved.size(), 3) * 58)
-		right.add_child(asc)
-		right.add_child(HSeparator.new())
-		right.add_child(UIKit.lbl("New adventure", 16, UIKit.GOLD))
 	var aname: LineEdit = _form_row(right, "Adventure name", UIKit.line("My Adventure"))
 	aname.text = _free_adventure_name()
 	var saved_lbl = UIKit.lbl("", 13, UIKit.GOLD)
@@ -683,26 +1040,28 @@ func _show_adventure() -> void:
 	var fresh := UIKit.vbox(8)
 	UIKit.expand(fresh, true, true)
 	right.add_child(fresh)
-	fresh.add_child(UIKit.lbl("Pick up to four heroes (level 1 works best: the land levels up with you).", 14, UIKit.MUTED))
 	var chars = _all_characters()
 	var picks: Array = []
 	var order: Array = range(chars.size())
-	# Level-1 characters first in the default picks.
+	# Level-1 characters first in the default picks (the starters, unless you have your own).
 	for i in order:
-		if picks.size() < 4 and Rules.total_level(chars[i]) <= 1:
+		if picks.size() < 4 and Rules.total_level(chars[i]) <= 1 and str(chars[i].get("id", "")) != "":
+			picks.append(i)
+	for i in order:
+		if picks.size() < 4 and Rules.total_level(chars[i]) <= 1 and not i in picks:
 			picks.append(i)
 	for i in order:
 		if picks.size() < 4 and not i in picks:
 			picks.append(i)
 	var sc = UIKit.scroll(character_checklist(chars, picks))
-	sc.custom_minimum_size = Vector2(0, 120 if not saved.is_empty() else 200)
+	sc.custom_minimum_size = Vector2(0, 200)
 	UIKit.expand(sc, true, true)
 	fresh.add_child(sc)
 	var start_sel := ["random"]
 	var so: OptionButton = _form_row(fresh, "Where you set out", UIKit.option(Adventure.STARTS, "random", func(id): start_sel[0] = str(id)))
-	so.tooltip_text = "Town: in a town square with work on offer. Ambush: robbers attack on the road (their strongbox is nearby), and the road leads to a town. Wilds: by a cave down into the Underdark, where a gnome has a job for you. Goblin camp: a deadly war band with its chief's hoard, close by. Open country: a town to the east."
+	so.tooltip_text = START_TIP
 	var rest_sel := ["safe"]
-	_form_row(fresh, "Resting", UIKit.option([["safe", "Rest anywhere no enemy is near"], ["inn", "Short rests anywhere safe, long rests only at an inn"]], "safe", func(id): rest_sel[0] = str(id)))
+	_form_row(fresh, "Resting", UIKit.option(REST_OPTIONS, "safe", func(id): rest_sel[0] = str(id)))
 	var go = UIKit.btn("Set Out", func(): pass)
 	go.custom_minimum_size = Vector2(0, 44)
 	right.add_child(go)
@@ -779,6 +1138,7 @@ func _adventure_row(g: String) -> Control:
 			return
 		CharacterStore.delete_campaign(g)
 		_show_error("Deleted the adventure \"%s\"." % g)
+		_refresh_play()
 		_show_adventure())
 	row.add_child(db)
 	return row
@@ -874,3 +1234,23 @@ func _open_characters() -> void:
 func _fit() -> void:
 	position = Vector2.ZERO
 	size = get_viewport_rect().size
+	_apply_compact(UIKit.is_compact(size))
+
+## Tighter margins, a smaller title and a narrower left column on a phone-shaped screen.
+func _apply_compact(on: bool) -> void:
+	if menu_margin == null or (on == compact and left_col.get_meta("done", false)):
+		return
+	compact = on
+	left_col.set_meta("done", true)
+	var m := 16 if on else 48
+	for side in ["left", "right", "top", "bottom"]:
+		menu_margin.add_theme_constant_override("margin_" + side, m)
+	(menu_margin.get_child(0) as BoxContainer).add_theme_constant_override("separation", 14 if on else 30)
+	left_col.custom_minimum_size.x = 290 if on else 380
+	left_col.add_theme_constant_override("separation", 8 if on else 14)
+	title_lbl.add_theme_font_size_override("font_size", 40 if on else 58)
+	var w := 270 if on else 320
+	play_btn.custom_minimum_size = Vector2(w, 60 if on else 72)
+	play_sub.custom_minimum_size.x = w
+	for b in nav_btns:
+		b.custom_minimum_size = Vector2(w, 44)

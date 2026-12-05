@@ -80,16 +80,21 @@ func hit_react(col: Color, strength := 1.0) -> void:
 	_flash_col = col
 	_shake = maxf(_shake, strength)
 
+## The creature whose turn it is bobs gently (pixels up).
+func _bob() -> float:
+	return absf(sin(_pulse * 0.55)) * 3.0 if is_current and not data.get("dead", false) else 0.0
+
 func _process(delta: float) -> void:
 	if is_current or is_targetable:
 		_pulse += delta * 4.0
+		sprite.position = _sprite_base + _jitter + Vector2(0, -_bob())
 		queue_redraw()
 	if _flash > 0.0 or _shake > 0.0:
 		_flash = maxf(0.0, _flash - delta * 4.0)
 		_shake = maxf(0.0, _shake - delta * 5.0)
 		_jitter = Vector2(randf_range(-1, 1), randf_range(-1, 1)) * 5.0 * _shake if _shake > 0.0 else Vector2.ZERO
 		sprite.modulate = Color.WHITE.lerp(_flash_col, _flash)
-		sprite.position = _sprite_base + _jitter
+		sprite.position = _sprite_base + _jitter + Vector2(0, -_bob())
 		queue_redraw()
 
 func _draw() -> void:
@@ -102,8 +107,11 @@ func _draw() -> void:
 	var r = size * 0.5 - 5.0
 	var team_col = Color("#4aa3ff") if data.get("team", "") == "party" else Color("#ff5a4a")
 	var col = Color(data.get("color", "#777777"))
-	# Shadow.
-	draw_circle(c + Vector2(3, 5), r + 2, Color(0, 0, 0, 0.45))
+	# Shadow: soft, on the ground; it stays put and shrinks a little while the token bobs.
+	var lift := _bob()
+	draw_circle(c + Vector2(3, 5), r + 3 - lift * 0.4, Color(0, 0, 0, 0.18))
+	draw_circle(c + Vector2(3, 5), r + 1 - lift * 0.4, Color(0, 0, 0, 0.3))
+	draw_set_transform(_jitter + Vector2(0, -lift))
 	if is_current:
 		var g = 0.5 + 0.5 * sin(_pulse)
 		draw_circle(c, r + 7 + g * 2, Color(1, 0.85, 0.35, 0.25 + 0.2 * g))

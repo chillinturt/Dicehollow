@@ -1,0 +1,186 @@
+[
+ {"id":"unicorn","name":"Unicorn","size":"large","type":"celestial","alignment":"lawful good","cr":5,"xp":1800,"ac":12,"ac_note":"","hp":67,"hit_dice":"9d10+18","speed":50,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":18,"dex":14,"con":15,"int":11,"wis":17,"cha":16},"prof":3,"saves":{},"skills":{},"resist":[],"immune":["poison"],"vulnerable":[],"condition_immune":["charmed","paralyzed","poisoned"],
+  "senses":"darkvision 60 ft., passive Perception 13","languages":"Celestial, Elvish, Sylvan, telepathy 60 ft.",
+  "traits":[
+   {"name":"Charge","desc":"Moving 20+ ft straight toward a target before a horn hit adds 2d8 piercing; the target makes a DC 15 Str save or falls prone.","tag":"charge"},
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 14). At will: detect evil and good, druidcraft, pass without trace. 1/day each: calm emotions, dispel evil and good, entangle."},
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"},
+   {"name":"Magic Weapons","desc":"Its weapon attacks are magical."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Hooves","Horn"],"desc":"One hooves attack and one horn attack."},
+   {"name":"Hooves","kind":"melee","to_hit":7,"reach":5,"damage":[{"dice":"2d6+4","type":"bludgeoning"}]},
+   {"name":"Horn","kind":"melee","to_hit":7,"reach":5,"damage":[{"dice":"1d8+4","type":"piercing"}]},
+   {"name":"Healing Touch","kind":"special","desc":"3/day. Touches another creature with its horn: the target regains 11 (2d8 + 2) hit points, and all diseases and poisons afflicting it are removed. The DM tracks the uses and applies the healing."},
+   {"name":"Teleport","kind":"special","desc":"1/day. Magically teleports itself and up to three willing creatures it can see within 5 ft, with what they wear and carry, to a location it is familiar with up to 1 mile away."}],
+  "bonus_actions":[],"reactions":[],
+  "legendary_actions":[
+   {"name":"Hooves","cost":1,"kind":"use","action":"Hooves"},
+   {"name":"Shimmering Shield","cost":2,"kind":"special","desc":"The unicorn creates a shimmering, magical field around itself or another creature it can see within 60 ft. The target gains a +2 bonus to AC until the end of the unicorn's next turn (the DM applies the bonus)."},
+   {"name":"Heal Self","cost":3,"kind":"special","desc":"The unicorn magically regains 11 (2d8 + 2) hit points (the DM applies the healing)."}],
+  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["detect_evil_and_good","druidcraft","pass_without_trace"],"spells":["calm_emotions","dispel_evil_and_good","entangle"]},
+  "icon":"horse","token_color":"#e8e4f4"},
+
+ {"id":"dryad","name":"Dryad","size":"medium","type":"fey","alignment":"neutral","cr":1,"xp":200,"ac":11,"ac_note":"16 with barkskin","hp":22,"hit_dice":"5d8","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":10,"dex":12,"con":11,"int":14,"wis":15,"cha":18},"prof":2,"saves":{},"skills":{"perception":4,"stealth":5},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 14","languages":"Elvish, Sylvan",
+  "traits":[
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 14). At will: druidcraft. 3/day each: entangle, goodberry. 1/day each: barkskin, pass without trace, shillelagh. The game gives it each of these once per day, so the second and third castings of entangle and goodberry are the DM's to add."},
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"},
+   {"name":"Speak with Beasts and Plants","desc":"Can communicate with beasts and plants as if they shared a language."},
+   {"name":"Tree Stride","desc":"Once on its turn, it can use 10 ft of its movement to step magically into one living tree within its reach and emerge from a second living tree within 60 ft of the first, appearing in an unoccupied space within 5 ft of the second tree. Both trees must be Large or bigger (not automated: the DM moves it)."}],
+  "actions":[
+   {"name":"Club","kind":"melee","to_hit":2,"reach":5,"damage":[{"dice":"1d4","type":"bludgeoning"}],"desc":"With Shillelagh: +6 to hit and 1d8 + 4 bludgeoning (magical)."},
+   {"name":"Fey Charm","kind":"save","save":"wis","dc":14,"range":30,"condition":"charmed","duration_rounds":600,"desc":"One humanoid or beast it can see within 30 ft is magically charmed. The charmed creature regards the dryad as a trusted friend to be heeded and protected. The charm lasts 24 hours (the game keeps it for an hour), or until the dryad dies, is on a different plane, or ends it as a bonus action. If the dryad or its companions do anything harmful to the target, it can repeat the save, ending the effect on a success. A creature that succeeds is immune to this dryad's Fey Charm for 24 hours. It can have no more than one humanoid and up to three beasts charmed at a time."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["druidcraft"],"spells":["entangle","goodberry","barkskin","pass_without_trace","shillelagh"]},
+  "token_color":"#5f8f3a"},
+
+ {"id":"satyr","name":"Satyr","size":"medium","type":"fey","alignment":"chaotic neutral","cr":0.5,"xp":100,"ac":14,"ac_note":"leather armor","hp":31,"hit_dice":"7d8","speed":40,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":12,"dex":16,"con":11,"int":12,"wis":10,"cha":14},"prof":2,"saves":{},"skills":{"perception":2,"performance":6,"stealth":5},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 12","languages":"Common, Elvish, Sylvan",
+  "traits":[
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"}],
+  "actions":[
+   {"name":"Ram","kind":"melee","to_hit":3,"reach":5,"damage":[{"dice":"2d4+1","type":"bludgeoning"}]},
+   {"name":"Shortsword","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d6+3","type":"piercing"}]},
+   {"name":"Shortbow","kind":"ranged","to_hit":5,"range":80,"long_range":320,"damage":[{"dice":"1d6+3","type":"piercing"}]},
+   {"name":"Panpipes","kind":"special","desc":"Plays one magical melody: Charming Melody (charmed), Frightening Strain (frightened) or Gentle Lullaby (falls asleep, unconscious; waking if it takes damage or another creature uses an action to shake it). Each creature of its choice within 60 ft that can hear the pipes makes a DC 12 Wisdom save or is affected for 1 minute, repeating the save at the end of each of its turns. A creature that succeeds, or whose effect ends, is immune to these panpipes for 24 hours."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#8a6a3a"},
+
+ {"id":"blink_dog","name":"Blink Dog","size":"medium","type":"fey","alignment":"lawful good","cr":0.25,"xp":50,"ac":13,"ac_note":"","hp":22,"hit_dice":"4d8+4","speed":40,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":12,"dex":17,"con":12,"int":10,"wis":13,"cha":11},"prof":2,"saves":{},"skills":{"perception":3,"stealth":5},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 13","languages":"Blink Dog, understands Sylvan but can't speak it",
+  "traits":[
+   {"name":"Keen Hearing and Smell","desc":"Advantage on Perception checks that rely on hearing or smell.","tag":"keen_senses"}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":3,"reach":5,"damage":[{"dice":"1d6+1","type":"piercing"}]},
+   {"name":"Teleport","kind":"special","recharge":4,"desc":"Recharge 4-6. Magically teleports, along with what it wears or carries, up to 40 ft to an unoccupied space it can see. Before or after teleporting, it can make one bite attack (the DM moves it)."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"wolf","token_color":"#c9b27a"},
+
+ {"id":"pixie","name":"Pixie","size":"tiny","type":"fey","alignment":"neutral good","cr":0.25,"xp":50,"ac":15,"ac_note":"","hp":1,"hit_dice":"1d4-1","speed":10,"fly":30,"swim":0,"climb":0,
+  "scores":{"str":2,"dex":20,"con":8,"int":10,"wis":14,"cha":15},"prof":2,"saves":{},"skills":{"perception":4,"stealth":7},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 14","languages":"Sylvan",
+  "traits":[
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"},
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 12), needing only its pixie dust as a component. At will: druidcraft. 1/day each: confusion, dancing lights, detect evil and good, detect thoughts, dispel magic, entangle, fly, phantasmal force, polymorph, sleep."}],
+  "actions":[
+   {"name":"Superior Invisibility","kind":"special","desc":"Magically turns invisible until its concentration ends (as if concentrating on a spell). Anything it wears or carries is invisible with it."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"cha","dc":12,"attack":4,"slots":[],"at_will":["druidcraft"],"spells":["confusion","dancing_lights","detect_evil_and_good","detect_thoughts","dispel_magic","entangle","fly","phantasmal_force","polymorph","sleep"]},
+  "token_color":"#b88ae0"},
+
+ {"id":"treant","name":"Treant","size":"huge","type":"plant","alignment":"chaotic good","cr":9,"xp":5000,"ac":16,"ac_note":"natural armor","hp":138,"hit_dice":"12d12+60","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":23,"dex":8,"con":21,"int":12,"wis":16,"cha":12},"prof":4,"saves":{},"skills":{},"resist":["bludgeoning","piercing"],"immune":[],"vulnerable":["fire"],"condition_immune":[],
+  "senses":"passive Perception 13","languages":"Common, Druidic, Elvish, Sylvan",
+  "traits":[
+   {"name":"False Appearance","desc":"While motionless, it is indistinguishable from a normal tree.","tag":"false_appearance"},
+   {"name":"Siege Monster","desc":"Deals double damage to objects and structures."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Slam","Slam"],"desc":"Two slam attacks."},
+   {"name":"Slam","kind":"melee","to_hit":10,"reach":5,"damage":[{"dice":"3d6+6","type":"bludgeoning"}]},
+   {"name":"Rock","kind":"ranged","to_hit":10,"range":60,"long_range":180,"damage":[{"dice":"4d10+6","type":"bludgeoning"}]},
+   {"name":"Animate Trees","kind":"special","desc":"1/day. Magically animates one or two trees it can see within 60 ft. Each tree has the treant's statistics, except its Intelligence and Charisma are 1, it can't speak, and its only action option is Slam. An animated tree acts as the treant's ally. It stays animate for 1 day or until it dies, until the treant dies or is more than 120 ft from it, or until the treant ends the effect as a bonus action, and then takes root if possible. The game can't animate trees yet: the DM can add treant tokens for them."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#4a5a2a"},
+
+ {"id":"night_hag","name":"Night Hag","size":"medium","type":"fiend","alignment":"neutral evil","cr":5,"xp":1800,"ac":17,"ac_note":"natural armor","hp":112,"hit_dice":"15d8+45","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":18,"dex":15,"con":16,"int":16,"wis":14,"cha":16},"prof":3,"saves":{},"skills":{"deception":6,"insight":5,"perception":5,"stealth":5},"resist":["cold","fire","bludgeoning","piercing","slashing"],"immune":[],"vulnerable":[],"condition_immune":["charmed"],
+  "senses":"darkvision 120 ft., passive Perception 16","languages":"Abyssal, Common, Infernal, Primordial",
+  "traits":[
+   {"name":"Mundane Weapon Resistance","desc":"Its resistance to bludgeoning, piercing and slashing applies only to nonmagical attacks that are not silvered."},
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 14, +6 to hit). At will: detect magic, magic missile. 2/day each: plane shift (self only), ray of enfeeblement, sleep. The game gives it ray of enfeeblement and sleep once per day each (the second casting is the DM's to add); plane shift is left to the DM, as the game's spell would let it banish others."},
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"},
+   {"name":"Night Hag Items","desc":"Carries a heartstone and a soul bag. Without its heartstone it can't use Etherealness or plane shift."}],
+  "actions":[
+   {"name":"Claws","kind":"melee","to_hit":7,"reach":5,"damage":[{"dice":"2d8+4","type":"slashing"}],"desc":"Hag form only."},
+   {"name":"Change Shape","kind":"special","desc":"Magically polymorphs into a Small or Medium female humanoid, or back into its true form. Its statistics are the same in each form. Anything it wears or carries isn't transformed. It reverts to its true form if it dies."},
+   {"name":"Etherealness","kind":"special","desc":"Magically enters the Ethereal Plane from the Material Plane, or vice versa, using its heartstone (the game has no Ethereal Plane yet: the DM removes or returns its token)."},
+   {"name":"Nightmare Haunting","kind":"special","desc":"1/day. While on the Ethereal Plane, it touches a sleeping humanoid on the Material Plane. A protection from evil and good cast on the target prevents this contact, as does a magic circle. While the contact lasts, the target has dreadful visions. If they last at least 1 hour, the target gains no benefit from its rest, and its hit point maximum is reduced by 5 (1d10). If this reduces its hit point maximum to 0, the target dies, and if it was evil, its soul is trapped in the hag's soul bag. The reduction lasts until removed by greater restoration or similar magic. Not automated: the DM resolves it between sessions or during a rest."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["detect_magic","magic_missile"],"spells":["ray_of_enfeeblement","sleep"]},
+  "icon":"hat","token_color":"#4a3a5a"},
+
+ {"id":"awakened_tree","name":"Awakened Tree","size":"huge","type":"plant","alignment":"unaligned","cr":2,"xp":450,"ac":13,"ac_note":"natural armor","hp":59,"hit_dice":"7d12+14","speed":20,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":19,"dex":6,"con":15,"int":10,"wis":10,"cha":7},"prof":2,"saves":{},"skills":{},"resist":["bludgeoning","piercing"],"immune":[],"vulnerable":["fire"],"condition_immune":[],
+  "senses":"passive Perception 10","languages":"one language known by its creator",
+  "traits":[
+   {"name":"False Appearance","desc":"While motionless, it is indistinguishable from a normal tree.","tag":"false_appearance"}],
+  "actions":[
+   {"name":"Slam","kind":"melee","to_hit":6,"reach":10,"damage":[{"dice":"3d6+4","type":"bludgeoning"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#5a6a32"},
+
+ {"id":"awakened_shrub","name":"Awakened Shrub","size":"small","type":"plant","alignment":"unaligned","cr":0,"xp":10,"ac":9,"ac_note":"","hp":10,"hit_dice":"3d6","speed":20,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":3,"dex":8,"con":11,"int":10,"wis":10,"cha":6},"prof":2,"saves":{},"skills":{},"resist":["piercing"],"immune":[],"vulnerable":["fire"],"condition_immune":[],
+  "senses":"passive Perception 10","languages":"one language known by its creator",
+  "traits":[
+   {"name":"False Appearance","desc":"While motionless, it is indistinguishable from a normal shrub.","tag":"false_appearance"}],
+  "actions":[
+   {"name":"Rake","kind":"melee","to_hit":1,"reach":5,"damage":[{"dice":"1d4-1","type":"slashing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#6f8a3e"},
+
+ {"id":"quickling","name":"Quickling","size":"tiny","type":"fey","alignment":"chaotic evil","cr":1,"xp":200,"ac":16,"ac_note":"","hp":10,"hit_dice":"3d4+3","speed":120,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":4,"dex":23,"con":13,"int":10,"wis":12,"cha":7},"prof":2,"saves":{},"skills":{"acrobatics":8,"perception":5,"sleight_of_hand":8,"stealth":8},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 15","languages":"Common, Sylvan",
+  "traits":[
+   {"name":"Blurred Movement","desc":"Attack rolls against it have disadvantage unless it is incapacitated or its speed is 0. (The game uses its displacement rule, which also lapses for a round after it is hurt.)","tag":"displacement"},
+   {"name":"Evasion","desc":"When subjected to an effect that allows a Dexterity save for half damage, it takes no damage on a success and half on a failure (the DM applies this: monster traits can't grant Evasion yet)."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Dagger","Dagger","Dagger"],"desc":"Three dagger attacks."},
+   {"name":"Dagger","kind":"melee","to_hit":8,"reach":5,"damage":[{"dice":"1d4+6","type":"piercing"}]},
+   {"name":"Thrown Dagger","kind":"ranged","to_hit":8,"range":20,"long_range":60,"damage":[{"dice":"1d4+6","type":"piercing"}]}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#3a7a6a"},
+
+ {"id":"redcap","name":"Redcap","size":"small","type":"fey","alignment":"chaotic evil","cr":3,"xp":700,"ac":13,"ac_note":"natural armor","hp":45,"hit_dice":"6d6+24","speed":25,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":18,"dex":13,"con":18,"int":10,"wis":12,"cha":9},"prof":2,"saves":{},"skills":{"athletics":6,"perception":3},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 13","languages":"Common, Sylvan",
+  "traits":[
+   {"name":"Iron Boots","desc":"While moving, it has disadvantage on Dexterity (Stealth) checks."},
+   {"name":"Outsize Strength","desc":"While grappling, it is considered to be Medium. Also, wielding a heavy weapon doesn't impose disadvantage on its attack rolls."}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Wicked Sickle","Wicked Sickle","Wicked Sickle"],"desc":"Three Wicked Sickle attacks."},
+   {"name":"Wicked Sickle","kind":"melee","to_hit":6,"reach":5,"damage":[{"dice":"2d4+4","type":"slashing"}]},
+   {"name":"Ironbound Pursuit","kind":"save","save":"dex","dc":14,"range":5,"damage":[{"dice":"3d10+4","type":"bludgeoning"}],"half_on_save":false,"condition":"prone","duration_rounds":99,"desc":"It moves up to its speed to a creature it can see and kicks it with its iron boots: on a failed save the target takes 3d10 + 4 bludgeoning and is knocked prone. (The free move isn't automated: it kicks a creature next to it.)"}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#a02a2a"},
+
+ {"id":"faerie_dragon_violet","name":"Faerie Dragon (Violet)","size":"tiny","type":"dragon","alignment":"chaotic good","cr":2,"xp":450,"ac":15,"ac_note":"","hp":14,"hit_dice":"4d4+4","speed":10,"fly":60,"swim":0,"climb":0,
+  "scores":{"str":3,"dex":20,"con":13,"int":14,"wis":12,"cha":16},"prof":2,"saves":{},"skills":{"arcana":4,"perception":3,"stealth":7},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"darkvision 60 ft., passive Perception 13","languages":"Draconic, Sylvan",
+  "traits":[
+   {"name":"Limited Telepathy","desc":"Can magically communicate simple ideas, emotions and images telepathically with any creature within 60 ft that can understand a language."},
+   {"name":"Magic Resistance","desc":"Advantage on saves against spells and other magical effects.","tag":"magic_resistance"},
+   {"name":"Innate Spellcasting","desc":"Charisma (DC 13), needing no material components. 1/day each: dancing lights, mage hand, minor illusion, color spray, mirror image, suggestion, major image, hallucinatory terrain, polymorph (a violet faerie dragon, the oldest, knows them all)."}],
+  "actions":[
+   {"name":"Bite","kind":"melee","to_hit":7,"reach":5,"damage":[{"dice":"1","type":"piercing"}]},
+   {"name":"Euphoria Breath","kind":"special","recharge":5,"desc":"Recharge 5-6. Exhales a puff of euphoria gas at one creature within 5 ft. The target makes a DC 11 Wisdom save or, for 1 minute, can't take reactions and rolls a d6 at the start of each of its turns: on 1-4 it moves its full speed in a random direction and does nothing else; on 5-6 it doesn't move and its only action is to repeat the save, ending the effect on a success."}],
+  "bonus_actions":[
+   {"name":"Superior Invisibility","kind":"special","desc":"Magically turns invisible until its concentration ends (as if concentrating on a spell). Anything it wears or carries is invisible with it."}],
+  "reactions":[],"legendary_actions":[],
+  "spellcasting":{"ability":"cha","dc":13,"attack":5,"slots":[],"at_will":[],"spells":["dancing_lights","mage_hand","minor_illusion","color_spray","mirror_image","suggestion","major_image","hallucinatory_terrain","polymorph"]},
+  "icon":"dragon","token_color":"#8a4ad0"},
+
+ {"id":"poacher","name":"Poacher","size":"medium","type":"humanoid","alignment":"any alignment","cr":0.5,"xp":100,"ac":13,"ac_note":"leather armor","hp":16,"hit_dice":"3d8+3","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":11,"dex":14,"con":12,"int":11,"wis":13,"cha":11},"prof":2,"saves":{},"skills":{"nature":4,"perception":5,"stealth":6,"survival":5},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 15","languages":"any one language (usually Common)",
+  "traits":[
+   {"name":"Keen Hearing and Sight","desc":"Advantage on Perception checks that rely on hearing or sight.","tag":"keen_senses"}],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Shortsword","Shortsword"],"desc":"Two melee attacks or two ranged attacks."},
+   {"name":"Shortsword","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]},
+   {"name":"Longbow","kind":"ranged","to_hit":4,"range":150,"long_range":600,"damage":[{"dice":"1d8+2","type":"piercing"}]},
+   {"name":"Net","kind":"special","desc":"Ranged weapon attack, +4 to hit, range 5/15 ft, one Large or smaller creature. On a hit the target is restrained until it is freed: it or a creature within reach can use an action to make a DC 10 Strength check to free it, and dealing 5 slashing damage to the net (AC 10) frees it too. The DM rolls the attack and applies the condition."}],
+  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"hood","token_color":"#5a6a3a"},
+
+ {"id":"poacher_captain","name":"Poacher Captain","size":"medium","type":"humanoid","alignment":"any non-lawful alignment","cr":2,"xp":450,"ac":15,"ac_note":"studded leather","hp":65,"hit_dice":"10d8+20","speed":30,"fly":0,"swim":0,"climb":0,
+  "scores":{"str":15,"dex":16,"con":14,"int":14,"wis":11,"cha":14},"prof":2,"saves":{"str":4,"dex":5,"wis":2},"skills":{"athletics":4,"deception":4},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
+  "senses":"passive Perception 10","languages":"any two languages",
+  "traits":[],
+  "actions":[
+   {"name":"Multiattack","kind":"multiattack","sequence":["Scimitar","Scimitar","Dagger"],"desc":"Two scimitar attacks and one dagger attack, or two thrown daggers."},
+   {"name":"Scimitar","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d6+3","type":"slashing"}]},
+   {"name":"Dagger","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d4+3","type":"piercing"}]},
+   {"name":"Thrown Dagger","kind":"ranged","to_hit":5,"range":20,"long_range":60,"damage":[{"dice":"1d4+3","type":"piercing"}]}],
+  "bonus_actions":[],
+  "reactions":[
+   {"name":"Parry","kind":"special","desc":"Adds 2 to AC against one melee attack that would hit, if it can see the attacker and holds a melee weapon."}],
+  "legendary_actions":[],"icon":"hood","token_color":"#4e3a22"}
+]

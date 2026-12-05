@@ -661,15 +661,101 @@ func _hands() -> void:
 	while Session.engine.current().get("id", "") != cid:
 		Session.engine.end_turn()
 	var sw := Session.engine.find_action(c, "inv:swap:set")
-	check(not sw.is_empty() and sw.cost == "free", "Swap Weapons is on the hotbar as a free object interaction")
+	check(not sw.is_empty() and sw.cost == "action", "Swap Weapons (greatsword away, javelin out) is two object interactions: the free one, then an action")
 	Session.request({"type": "action", "cid": cid, "aid": "inv:swap:set", "params": {}})
 	c = Session.engine.C(cid)
 	check("w_javelin" in atk_ids(c) and not "w_greatsword" in atk_ids(c), "after the swap the token attacks with the javelin")
-	check(c.turn.get("obj_used", false) and int(c.turn.action) == 1, "it used the object interaction, not the action")
-	check(Session.engine.find_action(c, "inv:swap:set").cost == "action", "swapping back this turn takes the action")
+	check(c.turn.get("obj_used", false) and int(c.turn.action) == 0, "it used the object interaction and the action (Use an Object)")
+	Session.request({"type": "action", "cid": cid, "aid": "inv:swap:set", "params": {}})
+	check("w_javelin" in atk_ids(Session.engine.C(cid)), "swapping back this turn can't be done: no free interaction or action left")
 	check(Session.sheets[cid].inventory.any(func(e): return str(e.id) == "javelin" and e.get("eq", false)), "the swap is saved to the sheet")
+	# Next turn, through the inventory window: dropping the javelin is free, drawing the greatsword is the
+	# free interaction, and putting on the shield then takes the action.
+	Session.engine.end_turn()
+	while Session.engine.current().get("id", "") != cid:
+		Session.engine.end_turn()
+	c = Session.engine.C(cid)
+	var jav := uid_of(c, "javelin")
+	Session._handle(1, {"type": "inv", "cid": cid, "op": "drop", "uid": jav, "qty": 1})
+	c = Session.engine.C(cid)
+	check(not c.turn.get("obj_used", false) and int(c.turn.action) == 1, "dropping a weapon costs nothing")
+	Session._handle(1, {"type": "inv", "cid": cid, "op": "equip", "uid": uid_of(c, "greatsword"), "on": true})
+	c = Session.engine.C(cid)
+	check(Inventory.find(c, uid_of(c, "greatsword")).get("eq", false) and not c.turn.get("obj_used", false) and int(c.turn.action) == 1, "outside Adventure mode the DM handles gear for free")
 	Session.request({"type": "dm_end_combat"})
 	CharacterStore.delete_character("inv_test_hands")
+	_hands_2014()
+
+## Weapon swapping by the 2014 rules (PHB p.146, 165, 190), and the host paying in Adventure mode.
+func _hands_2014() -> void:
+	print("== drawing and stowing by the 2014 rules")
+	var h := {"inventory": [], "coins": {}, "feats": []}
+	var ls := Inventory.add(h, "longsword", 1)
+	var sh := Inventory.add(h, "shield", 1)
+	var gs := Inventory.add(h, "greatsword", 1)
+	var p := Inventory.hand_plan(h, {"op": "equip", "uid": str(ls.uid), "on": true}, false)
+	check(p.obj and int(p.actions) == 0 and p.ok, "drawing a longsword into an empty hand: the free object interaction")
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(ls.uid), "on": true}, true)
+	check(not p.obj and int(p.actions) == 1, "after the free one, drawing takes the Use an Object action")
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(sh.uid), "on": true}, false)
+	check(not p.obj and int(p.actions) == 1, "putting on a shield is an action, not the free interaction")
+	Inventory.apply_op(h, {"op": "equip", "uid": str(ls.uid), "on": true})
+	Inventory.apply_op(h, {"op": "equip", "uid": str(sh.uid), "on": true})
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(sh.uid), "on": false}, false)
+	check(not p.obj and int(p.actions) == 1, "taking off a shield is an action")
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(gs.uid), "on": true}, false)
+	check(not p.ok and int(p.actions) == 2, "sword and board to greatsword (sword away, shield off, greatsword out) is more than a turn allows")
+	var mace := Inventory.add(h, "mace", 1)
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(mace.uid), "on": true}, false)
+	check(p.obj and int(p.actions) == 1 and p.ok, "longsword away and mace out: two interactions, the free one and an action")
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(ls.uid), "on": false}, false)
+	check(p.obj and int(p.actions) == 0, "putting the longsword away: one interaction")
+	p = Inventory.hand_plan(h, {"op": "wset", "uid": str(sh.uid), "alt": true}, false)
+	check(not p.free and int(p.actions) == 1, "moving the worn shield into the other weapon set takes it off: an action")
+	p = Inventory.hand_plan(h, {"op": "wset", "uid": str(gs.uid), "alt": true}, false)
+	check(p.free, "putting a packed weapon in the other weapon set changes nothing in hand: free")
+	var ring := Inventory.add(h, "ring_of_protection", 1)
+	p = Inventory.hand_plan(h, {"op": "equip", "uid": str(ring.uid), "on": true}, false)
+	check(p.obj and int(p.actions) == 0, "putting on a ring is an object interaction")
+	# Two one-handed weapons at once: two interactions, or one with Dual Wielder.
+	var tw := {"inventory": [], "coins": {}, "feats": []}
+	var ss := Inventory.add(tw, "shortsword", 2)
+	p = Inventory.hand_plan(tw, {"op": "equip", "uid": str(ss.uid), "on": true}, false)
+	check(p.obj and int(p.actions) == 1, "drawing a pair of shortswords: two interactions")
+	tw.feats = ["dual_wielder"]
+	p = Inventory.hand_plan(tw, {"op": "equip", "uid": str(ss.uid), "on": true}, false)
+	check(p.obj and int(p.actions) == 0, "with Dual Wielder both come out with one interaction")
+	# Adventure mode: the host plays the party and pays like a player, unless Admin mode is on.
+	Session.start_offline("DM", 20, 12)
+	Session.auto_monsters = false
+	var g := premade("Grukka")
+	g.id = "inv_test_hands2"
+	var cid := Session.add_character(g, 1, Vector2i(3, 3))
+	Session.add_monster("goblin", Vector2i(10, 3))
+	Session.state.stream = MapStream.make({"adventure": true})
+	Session.state.stream.on = false   # Adventure rules without the map growing
+	Session.admin_mode = false
+	Session.request({"type": "dm_start_combat"})
+	while Session.engine.current().get("id", "") != cid:
+		Session.engine.end_turn()
+	var c: Dictionary = Session.engine.C(cid)
+	var gsu := uid_of(c, "greatsword")
+	Session._handle(1, {"type": "inv", "cid": cid, "op": "equip", "uid": gsu, "on": false})
+	c = Session.engine.C(cid)
+	check(c.turn.get("obj_used", false) and int(c.turn.action) == 1, "Adventure host: putting the greatsword away is the free interaction")
+	var shu := str(Inventory.add(c, "shield", 1).uid)
+	Session._handle(1, {"type": "inv", "cid": cid, "op": "equip", "uid": shu, "on": true})
+	c = Session.engine.C(cid)
+	check(int(c.turn.action) == 0 and Inventory.find(c, shu).get("eq", false), "and putting on a shield takes the action")
+	Session._handle(1, {"type": "inv", "cid": cid, "op": "equip", "uid": gsu, "on": true})
+	check(not Inventory.find(Session.engine.C(cid), gsu).get("eq", false), "with no action left, the greatsword stays put away")
+	Session.admin_mode = true
+	Session._handle(1, {"type": "inv", "cid": cid, "op": "equip", "uid": gsu, "on": true})
+	check(Inventory.find(Session.engine.C(cid), gsu).get("eq", false), "in Admin mode the host has the DM's free hand again")
+	Session.admin_mode = false
+	Session.request({"type": "dm_end_combat"})
+	Session.state.erase("stream")
+	CharacterStore.delete_character("inv_test_hands2")
 
 # ---------------------------------------------------------------- 5. attunement takes a rest
 
@@ -1233,7 +1319,7 @@ func _labels(n: Node, out: Array) -> Array:
 
 func _polish() -> void:
 	print("== polish")
-	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.23.0", "the version is 0.23.0 (clients must match the host)")
+	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.24.0", "the version is 0.24.0 (clients must match the host)")
 	var ch := premade("Grukka")
 	Inventory.add(ch, "cloak_of_protection", 1)
 	Inventory.add(ch, "gem_50", 2)

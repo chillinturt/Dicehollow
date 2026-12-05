@@ -234,7 +234,7 @@ static func stackable(entry: Dictionary) -> bool:
 	return true
 
 static func _same_stack(a: Dictionary, b: Dictionary) -> bool:
-	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts", "venom"]:
+	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts", "venom", "court"]:
 		if str(a.get(k, "")) != str(b.get(k, "")):
 			return false
 	return bool(a.get("eq", false)) == bool(b.get("eq", false)) and bool(a.get("alt", false)) == bool(b.get("alt", false)) \
@@ -275,7 +275,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 	var e := {"id": id, "qty": qty}
 	for k in extra:
 		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest", "conj", "until", "creation",
-				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool", "venom", "price"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
+				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool", "venom", "price", "court"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
@@ -308,7 +308,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price"]:
+	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price", "court"]:
 		if src.has(k):
 			extra[k] = src[k]
 	return add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
@@ -868,6 +868,114 @@ static func swap_sets(h: Dictionary) -> void:
 		o.erase("alt")
 		o.eq = true
 
+## What is in hand, by uid: {"n": weapons held (a stack of light weapons is two), "shield", "two" (two-handed),
+## "name"}.
+static func _held_units(h: Dictionary) -> Dictionary:
+	var out := {}
+	for o in held(h, false):
+		var w := weapon_def(o)
+		out[str(o.uid)] = {"n": 2 if int(o.get("qty", 1)) >= 2 and "light" in w.get("props", []) else 1,
+			"shield": is_shield(o), "two": "two_handed" in w.get("props", []), "name": display_name(o)}
+	return out
+
+## The object interactions and actions it takes to go from holding `before` to holding `after` (both from
+## _held_units), by the 2014 rules (PHB p.146, 190): drawing or stowing one weapon is one object interaction
+## (the first in a turn is free, each more is the Use an Object action); donning or doffing a shield is an
+## action; with Dual Wielder (PHB p.165) one interaction draws two one-handed weapons, or stows two.
+## Returns {"interactions", "shields", "drawn": [names], "stowed": [names], "doffed"/"donned": [names]}.
+static func hand_change(before: Dictionary, after: Dictionary, dual_wielder := false) -> Dictionary:
+	var draw1 := 0
+	var draw2 := 0
+	var stow1 := 0
+	var stow2 := 0
+	var shields := 0
+	var drawn: Array = []
+	var stowed: Array = []
+	var donned: Array = []
+	var doffed: Array = []
+	var uids: Array = before.keys()
+	for u in after:
+		if not u in uids:
+			uids.append(u)
+	for u in uids:
+		var b: Dictionary = before.get(u, {})
+		var a: Dictionary = after.get(u, {})
+		var info: Dictionary = a if not a.is_empty() else b
+		if info.get("shield", false):
+			if b.is_empty() != a.is_empty():
+				shields += 1
+				(donned if b.is_empty() else doffed).append(str(info.name))
+			continue
+		var d := int(a.get("n", 0)) - int(b.get("n", 0))
+		if d > 0:
+			drawn.append(str(info.name))
+			if info.get("two", false):
+				draw2 += d
+			else:
+				draw1 += d
+		elif d < 0:
+			stowed.append(str(info.name))
+			if info.get("two", false):
+				stow2 -= d
+			else:
+				stow1 -= d
+	var n := draw2 + stow2
+	if dual_wielder:
+		n += ceili(draw1 / 2.0) + ceili(stow1 / 2.0)
+	else:
+		n += draw1 + stow1
+	return {"interactions": n, "shields": shields, "drawn": drawn, "stowed": stowed, "donned": donned, "doffed": doffed}
+
+## What doing inventory operation `op` (equip, swap or wset) costs `c` in a fight, worked out on a copy of
+## the inventory. Returns {"err"} if it can't be done at all, else {"obj": uses the free object interaction,
+## "actions": actions it takes, "ok": false if that is more than one action this turn, "why": the explanation,
+## "free": costs nothing}. Putting on a ring, cloak or the like (no hands) is one object interaction.
+static func hand_plan(c: Dictionary, op: Dictionary, obj_used: bool) -> Dictionary:
+	var copy := {"inventory": list(c).duplicate(true)}
+	var before := _held_units(copy)
+	var e0 := find(copy, str(op.get("uid", "")))
+	var worn_before: bool = e0.get("eq", false)
+	var err := apply_op(copy, op, {"in_combat": true})
+	if err != "":
+		return {"err": err}
+	var ch := hand_change(before, _held_units(copy), "dual_wielder" in c.get("feats", []))
+	var n := int(ch.interactions)
+	# Wearable things that take no hands (a ring, a cloak, an amulet): one object interaction.
+	if str(op.get("op", "")) == "equip" and not e0.is_empty() and hands_of(e0) == 0 and bool(find(copy, str(e0.uid)).get("eq", false)) != worn_before:
+		n += 1
+	var obj := n > 0 and not obj_used
+	var actions := int(ch.shields) + n - (1 if obj else 0)
+	var bits: Array = []
+	if n > int(ch.interactions):
+		bits.append(("take off " if worn_before else "put on ") + display_name(e0))
+	if not ch.stowed.is_empty():
+		bits.append("put away " + " and ".join(ch.stowed))
+	if not ch.doffed.is_empty():
+		bits.append("take off " + " and ".join(ch.doffed))
+	if not ch.drawn.is_empty():
+		bits.append("draw " + " and ".join(ch.drawn))
+	if not ch.donned.is_empty():
+		bits.append("put on " + " and ".join(ch.donned))
+	var cost_bits: Array = []
+	if n > 0:
+		cost_bits.append("%d object interaction%s" % [n, "" if n == 1 else "s"])
+	if int(ch.shields) > 0:
+		cost_bits.append("%d action%s for the shield" % [int(ch.shields), "" if int(ch.shields) == 1 else "s"])
+	var why := ""
+	if not bits.is_empty():
+		var s := ", ".join(bits)
+		why = "%s%s: %s" % [s.left(1).to_upper(), s.substr(1), " + ".join(cost_bits)]
+		if actions <= 0:
+			why += " (your free one)."
+		elif obj:
+			why += " (your free one, then %d action%s)." % [actions, "" if actions == 1 else "s"]
+		else:
+			why += " (%d action%s%s)." % [actions, "" if actions == 1 else "s", "; you've had your free object interaction" if n > 0 else ""]
+	var ok := actions <= 1
+	if not ok:
+		why += " That's more than one turn's worth: do it in steps over your turns, or drop what's in hand (free) instead of putting it away."
+	return {"obj": obj, "actions": actions, "ok": ok, "why": why, "free": n == 0 and int(ch.shields) == 0}
+
 static func set_text(arr: Array) -> String:
 	if arr.is_empty():
 		return "empty hands"
@@ -1197,12 +1305,38 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 			"magic":
 				# Scrolls aren't sold blank: each shop has its own named scrolls (shop.scrolls, roll_scrolls).
 				ok = k == "magic" and not d.has("scroll") and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0
+			"runesmith":
+				# A dwarven runesmith (Adventure towns): magic weapons, armour, shields and rings only.
+				ok = k == "magic" and str(d.get("type", "")) in ["weapon", "armor", "shield", "ring", "ammunition"] \
+					and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0
+			"bowyer":
+				# An elven bowyer: bows, arrows, quivers and magic ammunition.
+				ok = id in ["shortbow", "longbow", "arrows", "quiver"] or (k == "magic" and str(d.get("type", "")) == "ammunition" \
+					and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0)
+			"tinker":
+				# A gnome tinker (Adventure towns, world generation 6): every artisan's tool and kit, and gadgets.
+				ok = (cat == "tool" and str(d.get("tool", "")) in ["artisan", "kit"]) or id in TINKER_GOODS
+			"trophy":
+				# An orc trophy trader: hunting gear and hides (it buys venom dear: see buy_rate).
+				ok = id in TROPHY_GOODS
+			"trader":
+				# A lizardfolk trader, in place of a general store: swamp gear, antitoxin, nets and javelins.
+				ok = id in TRADER_GOODS
+			"night":
+				# A tiefling night market: magic (no blank scrolls) and the DMG's poisons, sold nowhere else.
+				ok = (k == "magic" and not d.has("scroll") and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0) 					or id in NIGHT_POISONS
 			"everything":
 				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest", "elixir"]) or id == "potion_healing"
 		if ok:
 			out.append(id)
 	out.sort_custom(func(a, b): return [_cat_rank(Data.item(a)), str(Data.item(a).name)] < [_cat_rank(Data.item(b)), str(Data.item(b).name)])
 	return out
+
+## What the peoples' own shops carry (world generation 6), besides their rules above.
+const TINKER_GOODS := ["alchemists_fire", "acid_vial", "ball_bearings", "caltrops", "hunting_trap", "oil", "lantern_hooded", "lantern_bullseye", "tinderbox", "magnifying_glass", "spyglass", "lock", "manacles", "chain"]
+const TROPHY_GOODS := ["hunting_trap", "net", "mat_hide", "poisoners_kit", "leatherworkers_tools", "javelin", "spear", "handaxe", "whip", "rope_hempen", "sack"]
+const TRADER_GOODS := ["antitoxin", "net", "javelin", "spear", "dart", "blowgun", "blowgun_needles", "rations", "waterskin", "rope_hempen", "herbalism_kit", "healers_kit", "oil", "torch", "fishing_tackle", "pole", "mat_hide", "mat_herbs", "potion_healing"]
+const NIGHT_POISONS := ["serpent_venom", "wyvern_poison", "crawler_mucus"]
 
 static func _cat_rank(d: Dictionary) -> int:
 	match str(d.get("kind", "")):
@@ -1212,17 +1346,32 @@ static func _cat_rank(d: Dictionary) -> int:
 		"magic": return 4 + RARITIES.find(str(d.get("rarity", "common")))
 	return 3
 
-## What the shop asks for one (list price × the DM's markup percent).
+## What the shop asks for one: list price × the DM's markup percent, × the town's price for this party (shop.adj:
+## kin -10, outsiders +10, Adventure towns) and × the shop's own price for the item (shop.price_mod {id: percent},
+## a dwarven smith's plate and splint).
 static func shop_price(entry: Dictionary, shop: Dictionary) -> int:
-	return maxi(1, int(round(unit_price(entry) * float(shop.get("markup", 100)) / 100.0)))
+	var pct := float(shop.get("markup", 100)) * (100.0 + float(shop.get("adj", 0))) / 100.0
+	var pm = shop.get("price_mod", {})
+	if pm is Dictionary and pm.has(str(entry.get("id", ""))):
+		pct *= float(pm[str(entry.id)]) / 100.0
+	elif pm is Dictionary and pm.has("cat:" + str(def(entry).get("cat", "-"))) and not is_magic(def(entry)):
+		pct *= float(pm["cat:" + str(def(entry).cat)]) / 100.0   # a halfling store's gear and food at 80%
+	return maxi(1, int(round(unit_price(entry) * pct / 100.0)))
 
 ## The share of the list price (percent) a shop pays for `entry`: half for gear in good condition (PHB p.144)
 ## unless the DM sets another rate; magic items at the shop's lower magic rate (25% unless the DM sets it);
 ## gems, art objects and other trade goods keep their full value (PHB p.144).
 static func buy_rate(entry: Dictionary, shop: Dictionary) -> int:
 	var d := def(entry)
+	# A people's own rate for a kind of goods (shop.buy_mod {cat: percent}: dwarves pay 75% for raw materials).
+	var bm = shop.get("buy_mod", {})
 	if str(d.get("cat", "")) in ["treasure", "component"]:   # gems and costly components are trade goods
-		return 100
+		# (a people that prizes them pays over the odds: deep gnomes 110% for gems and art; never under full value)
+		return maxi(100, int(bm.get(str(d.cat), 100))) if bm is Dictionary else 100
+	if bm is Dictionary and bm.has(str(entry.get("id", ""))) and not is_magic(d):
+		return int(bm[str(entry.id)])   # an orc trophy trader's 125% for harvested venom
+	if bm is Dictionary and bm.has(str(d.get("cat", ""))) and not is_magic(d):
+		return int(bm[str(d.cat)])
 	if is_magic(d):
 		return int(shop.get("magic_buyback", 25))
 	return int(shop.get("buyback", 50))
@@ -1427,7 +1576,7 @@ const SCROLL_WEIGHTS := [2.0, 4.0, 3.0, 2.0, 1.2, 0.8, 0.6, 0.45, 0.3, 0.2]
 ## each, up to the level its rarity allows (`top` >= 0 overrides it). Every town has its own list, so a player
 ## hunts for the scroll they want instead of buying a random one. `rich` (a grand bazaar): the top three levels
 ## turn up three times as often.
-static func roll_scrolls(rng: RandomNumberGenerator, magic_max := "uncommon", n := 8, top := -1, rich := false) -> Dictionary:
+static func roll_scrolls(rng: RandomNumberGenerator, magic_max := "uncommon", n := 8, top := -1, rich := false, bias := {}) -> Dictionary:
 	if top < 0:
 		top = int(SCROLL_TOP.get(magic_max, 3))
 	top = clampi(top, 0, 9)
@@ -1449,10 +1598,37 @@ static func roll_scrolls(rng: RandomNumberGenerator, magic_max := "uncommon", n 
 			if roll <= 0.0:
 				lv = L
 				break
-		var sid := random_scroll_spell(rng, lv)
+		var sid := random_scroll_spell(rng, lv) if bias.is_empty() else _biased_scroll_spell(rng, lv, bias)
 		if sid != "" and not out.has(sid):
 			out[sid] = rng.randi_range(1, 3 if rich and lv <= 3 else 2)
 	return out
+
+## A scroll spell of `level`, leaning to a people's magic: three spells drawn, one kept, each weighted by
+## bias.classes (the best of its classes) times bias.schools.
+static func _biased_scroll_spell(rng: RandomNumberGenerator, level: int, bias: Dictionary) -> String:
+	var picks: Array = []
+	var ws: Array = []
+	var tot := 0.0
+	for i in 3:
+		var sid := random_scroll_spell(rng, level)
+		if sid == "":
+			continue
+		var sp := Data.spell(sid)
+		var w := 1.0
+		for c in sp.get("classes", []):
+			w = maxf(w, float(bias.get("classes", {}).get(str(c), 1.0)))
+		w *= float(bias.get("schools", {}).get(str(sp.get("school", "")), 1.0))
+		picks.append(sid)
+		ws.append(w)
+		tot += w
+	if picks.is_empty():
+		return ""
+	var roll := rng.randf() * tot
+	for i in picks.size():
+		roll -= float(ws[i])
+		if roll <= 0.0:
+			return picks[i]
+	return picks[-1]
 
 ## The item id of a scroll of spell `sid` ("spell_scroll_3").
 static func scroll_id_for(sid: String) -> String:
@@ -1493,28 +1669,67 @@ static func scroll_fit(h: Dictionary, sid: String) -> Dictionary:
 ## each town is worth a look. Cheap basics (up to 5 gp) are always there; the rest is there about 3 times in 5.
 ## Magic items come in ones and twos; given the town's `magic_max`, its rarest kinds turn up most often, and a
 ## grand bazaar (`bazaar`) has far more of everything, in ones to threes. Returns {"stock", "qty"}.
-static func vary_stock(stock: Array, rng: RandomNumberGenerator, kind: String, magic_max := "", bazaar := false) -> Dictionary:
+## World generation 5 towns pass their people's `mods` (TownPeoples.shop_mods): "always" ids are always there,
+## "others" is the chance for any other non-basic goods (0.6), "favour_types" magic item types turn up 1.6 times
+## as often, "rarity_up" is the chance for magic one rarity above the town's best (the stock list then includes
+## them), and "extra" [[id, chance]] adds goods the shop kind doesn't usually carry.
+static func vary_stock(stock: Array, rng: RandomNumberGenerator, kind: String, magic_max := "", bazaar := false, mods := {}) -> Dictionary:
 	var out: Array = []
 	var qty := {}
 	var top := RARITIES.find(magic_max)
+	var always: Array = mods.get("always", [])
+	var others := float(mods.get("others", 0.6))
+	var favour: Array = mods.get("favour_types", [])
+	var fav_ids: Array = mods.get("favour", [])
+	var fav_rar: Array = mods.get("favour_rarities", [])
+	var magic_shop := kind in ["magic", "runesmith", "night"]
 	for id in stock:
 		var d := Data.item(str(id))
 		var basic := (int(d.get("price", 0)) <= 500 and not is_magic(d)) or str(id) in ["potion_healing", "healers_kit", "spellbook", "component_pouch"]
-		if kind == "magic":
+		if str(id) in always:
+			out.append(id)
+			continue
+		# World generation 6: goods a people favours are there 9 times in 10 (an orc smith's martial weapons, a
+		# dragonborn curio shop's elemental items): an id, or "category:<weapon category>".
+		if not fav_ids.is_empty() and (str(id) in fav_ids or ("category:" + str(d.get("category", "-"))) in fav_ids):
+			if rng.randf() < 0.9:
+				out.append(id)
+				if is_magic(d):
+					qty[id] = 1
+			continue
+		if magic_shop or (kind == "bowyer" and is_magic(d)):
 			# A town's magic leans to the best it can get: the rarest items are there most often, trinkets less.
 			var ch := 0.35
 			if top >= 0:
-				var gap := maxi(0, top - RARITIES.find(str(d.get("rarity", "common"))))
+				var r := RARITIES.find(str(d.get("rarity", "common")))
+				var gap := maxi(0, top - r)
 				ch = ([0.65, 0.6, 0.45, 0.3] if bazaar else [0.4, 0.35, 0.25, 0.15])[mini(gap, 3)]
+				if r > top:
+					ch = float(mods.get("rarity_up", 0.0))
+			if not favour.is_empty() and str(d.get("type", "")) in favour:
+				ch = minf(0.95, ch * 1.6)
+			if not fav_rar.is_empty() and str(d.get("rarity", "")) in fav_rar:
+				ch = minf(0.95, ch * 1.6)   # a gnome curio shop's trinkets
 			if bazaar and str(id) == "potion_healing":
 				ch = 1.0
 			if rng.randf() < ch:
 				out.append(id)
 				qty[id] = rng.randi_range(1, 3 if bazaar else 2)
-		elif basic or rng.randf() < 0.6:
+		elif basic or rng.randf() < others:
 			out.append(id)
 			if not basic and rng.randf() < 0.2:
 				qty[id] = rng.randi_range(1, 3)
+	# A people's "always" goods are there even where the shop's usual list leaves them out (a dragonborn village
+	# curio shop's potion of resistance, above its common cap).
+	for id in always:
+		if not str(id) in out and not Data.item(str(id)).is_empty():
+			out.append(str(id))
+			if is_magic(Data.item(str(id))):
+				qty[str(id)] = 1
+	for pair in mods.get("extra", []):
+		if pair is Array and pair.size() >= 2 and not Data.item(str(pair[0])).is_empty() and not pair[0] in out and rng.randf() < float(pair[1]):
+			out.append(str(pair[0]))
+			qty[str(pair[0])] = 1
 	# A grand bazaar always has a few of the rarest things it deals in.
 	if kind == "magic" and bazaar and top >= 0:
 		var best: Array = stock.filter(func(i): return RARITIES.find(str(Data.item(str(i)).get("rarity", ""))) == top and not i in out)
@@ -1523,7 +1738,7 @@ static func vary_stock(stock: Array, rng: RandomNumberGenerator, kind: String, m
 			out.append(id)
 			qty[id] = 1
 	# A magic shop always has something on its shelves.
-	if kind == "magic" and out.is_empty() and not stock.is_empty():
+	if magic_shop and out.is_empty() and not stock.is_empty():
 		var id = stock[rng.randi() % stock.size()]
 		out.append(id)
 		qty[id] = 1
@@ -1532,12 +1747,13 @@ static func vary_stock(stock: Array, rng: RandomNumberGenerator, kind: String, m
 ## What a smithy or an apothecary in a dangerous town keeps under the counter for adventurers who can pay:
 ## [[item id, how many], ...]. A smithy (from rare towns on) has a few magic weapons and armour a rarity below
 ## the town's best; an apothecary has stronger healing potions and a few magic potions.
-static func town_extras(kind: String, magic_max: String, rng: RandomNumberGenerator) -> Array:
+static func town_extras(kind: String, magic_max: String, rng: RandomNumberGenerator, mods := {}) -> Array:
 	var top := RARITIES.find(magic_max)
 	var out: Array = []
 	if top < RARITIES.find("rare"):
 		return out
 	var pool: Array = []
+	var up_pool: Array = []
 	for d in Data.items.values():
 		if not is_magic(d) or d.has("scroll"):
 			continue
@@ -1549,6 +1765,8 @@ static func town_extras(kind: String, magic_max: String, rng: RandomNumberGenera
 				if str(d.get("base_kind", "")) in ["weapon", "armor", "shield"] or str(d.get("type", "")) in ["weapon", "armor", "shield", "ammunition"]:
 					if r <= top - 1:
 						pool.append(str(d.id))
+					elif r == top and float(mods.get("rarity_up", 0.0)) > 0.0:
+						up_pool.append(str(d.id))
 			"alchemist":
 				if str(d.get("type", "")) == "potion" and not str(d.id).ends_with("_healing") and r <= top - 1:
 					pool.append(str(d.id))
@@ -1557,7 +1775,12 @@ static func town_extras(kind: String, magic_max: String, rng: RandomNumberGenera
 		out.append(["potion_superior_healing", rng.randi_range(1, 3)])
 		if top >= RARITIES.find("very_rare"):
 			out.append(["potion_supreme_healing", rng.randi_range(1, 2)])
+	up_pool.sort()
 	for i in rng.randi_range(2, 4):
+		# A dwarven smith's magic rolls one rarity higher a quarter of the time ("rarity_up").
+		if not up_pool.is_empty() and rng.randf() < float(mods.get("rarity_up", 0.0)):
+			out.append([up_pool.pop_at(rng.randi() % up_pool.size()), 1])
+			continue
 		if pool.is_empty():
 			break
 		out.append([pool.pop_at(rng.randi() % pool.size()), 1])
@@ -2346,12 +2569,17 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 	if not eng.s.in_combat and not c.get("ammo_recover", []).is_empty():
 		out.append(eng._act("inv:recover:ammo", "Recover Ammunition", "object", "free", "self", 0,
 			"Spend a minute searching the battlefield for what you shot: %s (half of it, PHB p.146)." % _ammo_list(c.ammo_recover), {"cat": "basic"}))
-	# Swap to the other weapon set: one object interaction (free once a turn), an action if a shield goes on or off.
+	# Swap to the other weapon set: each weapon put away or drawn is an object interaction (the first in a
+	# turn free, then the Use an Object action) and a shield on or off is an action (hand_plan).
 	if has_other_set(c):
-		var sw_cost := "action" if eng.s.in_combat and swap_moves_shield(c) else interact
+		var sw_cost := "free"
+		var sw_why := ""
+		if eng.s.in_combat:
+			var plan := hand_plan(c, {"op": "swap"}, t.get("obj_used", false))
+			sw_cost = "action" if int(plan.get("actions", 0)) > 0 else "free"
+			sw_why = " " + str(plan.get("why", ""))
 		out.append(eng._act("inv:swap:set", "Swap Weapons", "object", sw_cost, "self", 0,
-			"Put away %s and ready %s. Your free object interaction%s." % [set_text(held(c, false)), set_text(held(c, true)),
-			" (a shield goes on or off: that takes an action, PHB p.146)" if swap_moves_shield(c) else ""], {"cat": "basic"}))
+			"Put away %s and ready %s.%s" % [set_text(held(c, false)), set_text(held(c, true)), sw_why], {"cat": "basic"}))
 	# A burning torch or candle has left the pack: it can still be put out.
 	for le in c.get("effects", []):
 		if str(le.get("light_uid", "")).begins_with("burning_"):
@@ -2684,6 +2912,11 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 			eng.log_line("  That was the last bead.")
 			take(c, str(e.uid), 1)
 		return true
+	if int(e.charges) <= 0 and bool(d.get("vanish", false)):
+		# A fey court's charm (Feywild): its last use spent, it fades away.
+		eng.log_line("[color=#d8b8ff]The %s's magic is spent, and it fades away.[/color]" % display_name(e))
+		take(c, str(e.uid), 1)
+		return true
 	if int(e.charges) <= 0 and not d.has("charges_roll"):
 		# DMG: a wand whose last charge is spent crumbles to ash on a d20 roll of 1.
 		var r := Dice.d(20)
@@ -2844,9 +3077,16 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		if not has_other_set(c):
 			return false
 		if eng.s.in_combat:
-			if str(a.cost) == "free":
+			var plan := hand_plan(c, {"op": "swap"}, c.turn.get("obj_used", false))
+			if plan.has("err") or not plan.ok:
+				eng.log_line("[color=#888]%s[/color]" % str(plan.get("err", plan.get("why", ""))))
+				return false
+			if int(plan.actions) > 0 and not eng.can_pay(c, "action"):
+				eng.log_line("[color=#888]%s %s has no action left.[/color]" % [str(plan.why), c.name])
+				return false
+			if plan.obj:
 				c.turn.obj_used = true
-			else:
+			if int(plan.actions) > 0:
 				eng.pay(c, "action")
 		var was := set_text(held(c, false))
 		swap_sets(c)

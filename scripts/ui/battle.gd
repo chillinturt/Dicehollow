@@ -82,6 +82,7 @@ var bg_top_chk: CheckBox
 var place_mid := ""
 var place_ally := false
 var hot_cat := "all"
+var hot_more := false       # the hotbar's More fold is open (polish chat 2; [ui] hot_more)
 var free_move := false
 var follow_gap := 10   # feet behind, for the next Follow pick (marching order)
 var painting := false
@@ -102,6 +103,42 @@ var touch_held := false           # the long press already happened
 var touch_gap := 0.0              # pinch: distance between the two fingers last time (0 = start afresh)
 var touch_mid := Vector2.ZERO     # pinch: the point between them last time
 var touch_armed := Vector2i(-1, -1)   # tap-again-to-confirm: the cell the last tap previewed
+# Phones (polish chat 6): a map-first layout below UIKit.COMPACT_W x COMPACT_H design pixels. The top bar keeps the
+# initiative, 🌍 Map, End Turn and a ☰ menu; the hotbar is one row of big buttons with a More drawer; the details,
+# log and chat (and the character card) fold into a pull-up sheet over the bottom bar.
+var compact := false
+var force_compact := -1           # tests: 1 / 0 force the phone / desktop layout; -1 decides by the screen
+var sheet_open := false           # the pull-up sheet is up
+var sheet_handle: Button
+var sheet_body: VBoxContainer     # what the sheet shows when up (details, log, chat)
+var sheet_top: HBoxContainer      # the character card and turn economy, in the sheet on a phone
+var sheet_scroll: ScrollContainer
+var right_head: HBoxContainer
+var title_box: VBoxContainer
+var top_btns: VBoxContainer       # the desktop top-right buttons and volume
+var top_row: HBoxContainer        # the buttons inside it
+var phone_row: HBoxContainer      # phone: 🌍 Map, End Turn, ☰
+var bar_row: HBoxContainer        # bottom bar: card | hotbar | economy
+var hot_col: VBoxContainer
+var hot_scroll: ScrollContainer
+var econ_col: VBoxContainer
+var hot_row: HBoxContainer        # phone: one row of big buttons
+var hot_row_scroll: ScrollContainer
+var phone_bar: HBoxContainer       # phone: the row (scrolling) and the More button pinned at its end
+var phone_more_box: HBoxContainer
+var more_drawer: PanelContainer   # phone: every action of a tab, above the bar
+var more_flow: HFlowContainer
+var more_open := false
+var drawer_tabs: HBoxContainer
+var flash_lbl: Label              # phone: the latest log note, shown over the map for a moment
+var _flash_tw: Tween
+var move_ok_btn: Button           # touch: ✓ Move here at the end of a previewed path
+var enemy_card: PanelContainer    # a tapped (or clicked) enemy: who it is, the odds, and Attack
+var enemy_card_cid := ""
+var _card_aim := ""               # the enemy the card's Attack is aimed at, while a slot or choice popup is open
+var _scale_used := 1.0
+const PHONE_BTN_H := 52
+const SHEET_HANDLE_H := 46
 var event_queue: Array = []
 var playing := false
 var last_turn_id := ""
@@ -225,6 +262,8 @@ var saves_btn: Button
 var saves_win: DialogPanel
 var saves_panel: SaveSlotsPanel
 var admin_on := false      # solo adventure: Admin mode (DM tools as a debug panel); [ui] adv_admin
+var _await_loot := {}      # a chest opened or a body searched from the map: open its loot window when it arrives
+var _classic := -1         # cached [ui] classic_bar: -1 not loaded, 0 off, 1 on (object actions back on the hotbar)
 var dm_search: LineEdit    # DM tools: find a setting by name
 var dm_results: ScrollContainer
 var dm_results_box: VBoxContainer
@@ -284,6 +323,8 @@ const FOG_HIDE := 11
 
 func _ready() -> void:
 	RenderingServer.set_default_clear_color(UIKit.BG)
+	# The hand cursor over a usable thing (_hover_usable) never outlives the battle screen.
+	tree_exiting.connect(func(): Input.set_default_cursor_shape(Input.CURSOR_ARROW))
 	map_view = MapViewScript.new()
 	add_child(map_view)
 	tokens_root = Node2D.new()
@@ -333,16 +374,19 @@ func _ready() -> void:
 	for line in Session.vstate.get("log", []):
 		log_rt.append_text("\n" + line)
 	_refresh_ui()
+	_hint_tick([])   # the opening's card and ring (polish chat 4)
 	if Session.role == "player":
 		_flash("Waiting for the DM…" if Session.vstate.combatants.is_empty() else "Connected.")
 
 # ================================================================ HUD construction
 
 func _build_hud() -> void:
+	# Phones draw the whole screen bigger (about 6 mm buttons); the [ui] ui_scale option overrides it.
+	_scale_used = UIKit.apply_ui_scale(get_window())
 	hud = CanvasLayer.new()
 	add_child(hud)
 	ui = Control.new()
-	ui.theme = UIKit.theme()
+	ui.theme = UIKit.touch_theme() if UIKit.wants_touch() else UIKit.theme()
 	ui.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ui.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	hud.add_child(ui)
@@ -355,6 +399,7 @@ func _build_hud() -> void:
 	var th = UIKit.hbox(14)
 	top.add_child(th)
 	var tv = UIKit.vbox(2)
+	title_box = tv
 	tv.custom_minimum_size = Vector2(250, 0)
 	title_lbl = UIKit.lbl(Session.game_name if Session.game_name != "" else "Dicehollow", 20, UIKit.GOLD)
 	round_lbl = UIKit.lbl("", 14, UIKit.MUTED)
@@ -378,7 +423,9 @@ func _build_hud() -> void:
 	isc.add_child(init_row)
 	th.add_child(isc)
 	var tb = UIKit.vbox(4)
+	top_btns = tb
 	var tbr = UIKit.hbox(4)
+	top_row = tbr
 	tbr.add_child(UIKit.expand(UIKit.btn("Leave", _leave, "Leave the game")))
 	tbr.add_child(UIKit.expand(UIKit.btn("Center", func(): _center_on(control_cid if control_cid != "" else selected_cid), "Center the view on your character")))
 	places_btn = UIKit.btn("🗺 Places", func(): _open_places(), "The places the party knows: look at the ground explored there")
@@ -407,6 +454,10 @@ func _build_hud() -> void:
 	tb.add_child(tbr)
 	tb.add_child(_build_volume())
 	th.add_child(tb)
+	# Phone: the Map and End Turn buttons and the ☰ menu (filled in _apply_compact).
+	phone_row = UIKit.hbox(6)
+	phone_row.visible = false
+	th.add_child(phone_row)
 	# Right column: inspect + log + chat.
 	var rightp = UIKit.panel(null, Color("#17131f"))
 	rightp.anchor_left = 1.0
@@ -420,19 +471,43 @@ func _build_hud() -> void:
 	rightp.add_child(rv)
 	# Its title row: what the column is for, and » to fold the whole column away (F2).
 	var rh = UIKit.hbox(4)
+	right_head = rh
 	rh.add_child(UIKit.expand(UIKit.lbl("Details", 14, UIKit.GOLD)))
 	var rhide = UIKit.btn("»", func(): _set_panel("side", false), "Hide this panel to see more of the map (F2). The « tab on the right edge brings it back.")
 	rhide.custom_minimum_size = Vector2(30, 0)
 	rh.add_child(rhide)
 	rv.add_child(rh)
+	# Phone: the handle that pulls the sheet up and down (in place of the title row).
+	sheet_handle = UIKit.btn("▴  Details · log", func(): _set_sheet(not sheet_open), "Pull up the details, the combat log and the chat")
+	sheet_handle.name = "SheetHandle"
+	sheet_handle.custom_minimum_size = Vector2(0, SHEET_HANDLE_H - 8)
+	sheet_handle.visible = false
+	rv.add_child(sheet_handle)
+	# The sheet's contents scroll as a whole on a short phone screen (on a desktop the scroll is switched off).
+	sheet_scroll = ScrollContainer.new()
+	sheet_scroll.name = "SheetScroll"
+	sheet_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	sheet_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	UIKit.expand(sheet_scroll, true, true)
+	rv.add_child(sheet_scroll)
+	var sheet_inner := UIKit.vbox(6)
+	UIKit.expand(sheet_inner, true, true)
+	sheet_scroll.add_child(sheet_inner)
+	sheet_top = UIKit.hbox(10)
+	sheet_top.visible = false
+	sheet_inner.add_child(sheet_top)
+	sheet_body = UIKit.vbox(6)
+	UIKit.expand(sheet_body, true, true)
+	sheet_inner.add_child(sheet_body)
 	inspect_box = UIKit.vbox(4)
 	var isc2 = UIKit.scroll(inspect_box)
 	isc2.custom_minimum_size = Vector2(0, 250)
 	isc2.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	isc2.size_flags_stretch_ratio = 1.1
-	rv.add_child(isc2)
+	isc2.name = "InspectScroll"
+	sheet_body.add_child(isc2)
 	# The log folds away too, leaving the whole column to the selected creature.
-	var logv := UIKit.section(rv, "Combat log", "hud.log", true, "The story of the fight: every roll, hit and spell.")
+	var logv := UIKit.section(sheet_body, "Combat log", "hud.log", true, "The story of the fight: every roll, hit and spell.")
 	UIKit.expand(logv, true, true)
 	log_rt = UIKit.rich("", false)
 	log_rt.scroll_following = true
@@ -458,7 +533,7 @@ func _build_hud() -> void:
 		chat_in.clear())
 	UIKit.expand(chat_in)
 	crow.add_child(chat_in)
-	rv.add_child(crow)
+	sheet_body.add_child(crow)
 	_fill_chat_to()
 	# Bottom bar: character card, hotbar, economy. It grows upwards if its contents ever need more room.
 	var bottom = UIKit.panel(null, Color("#17131f"))
@@ -471,28 +546,50 @@ func _build_hud() -> void:
 	bottom_bar = bottom
 	ui.add_child(bottom)
 	var bh = UIKit.hbox(10)
+	bar_row = bh
 	bottom.add_child(bh)
 	card_box = UIKit.hbox(8)
 	card_box.custom_minimum_size = Vector2(340, 0)
 	bh.add_child(card_box)
 	var hv = UIKit.vbox(4)
+	hot_col = hv
 	UIKit.expand(hv, true, true)
 	cat_row = UIKit.hbox(4)
 	hv.add_child(cat_row)
-	for cat in [["all", "All"], ["attack", "Attacks"], ["spell", "Spells"], ["feature", "Features"], ["basic", "Actions"]]:
+	for cat in [["all", "All"], ["attack", "Attacks"], ["spell", "Spells"], ["feature", "Features"], ["basic", "Actions"], ["toggle", "Options"]]:
 		var key: String = cat[0]
 		var b = UIKit.btn(cat[1], func(): hot_cat = key; Sfx.play("click", 0.0); _refresh_hotbar())
 		b.toggle_mode = true
 		b.set_meta("cat", key)
+		if key == "toggle":
+			b.tooltip_text = "Switches you set once and leave: Knock Out (instead of killing), Great Weapon Master, Sharpshooter, Reckless Attack, maneuvers, Metamagic and the like."
 		cat_row.add_child(b)
+	if not _test_run():
+		hot_more = bool(_ui_get("hot_more", false))
 	hotbar = HFlowContainer.new()
 	hotbar.add_theme_constant_override("h_separation", 5)
 	hotbar.add_theme_constant_override("v_separation", 5)
 	var hsc = UIKit.scroll(hotbar)
+	hot_scroll = hsc
 	UIKit.expand(hsc, true, true)
 	hv.add_child(hsc)
+	# Phone: one row of big buttons that scrolls sideways (filled by _refresh_hotbar instead of the flow).
+	hot_row = UIKit.hbox(6)
+	hot_row.name = "PhoneHotbar"
+	hot_row_scroll = ScrollContainer.new()
+	hot_row_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	hot_row_scroll.custom_minimum_size = Vector2(0, PHONE_BTN_H + 4)
+	hot_row_scroll.add_child(hot_row)
+	UIKit.expand(hot_row_scroll, true, false)
+	phone_bar = UIKit.hbox(6)
+	phone_bar.visible = false
+	phone_bar.add_child(hot_row_scroll)
+	phone_more_box = UIKit.hbox(0)
+	phone_bar.add_child(phone_more_box)
+	hv.add_child(phone_bar)
 	bh.add_child(hv)
 	var ev = UIKit.vbox(6)
+	econ_col = ev
 	ev.custom_minimum_size = Vector2(170, 0)
 	econ_lbl = UIKit.rich("", true)
 	econ_lbl.custom_minimum_size = Vector2(170, 80)
@@ -664,15 +761,19 @@ func _build_hud() -> void:
 	stage_bar.visible = false
 	confirm_btn.visible = false
 	# Symbols used on the hotbar, for newer players (hidden with tips off).
+	# Kept short so the six tabs and it fit beside the card; the tooltip spells it out.
 	cat_row.add_child(UIKit.expand(Control.new()))
-	legend_lbl = UIKit.lbl("◇ cantrip   L1 spell level   ◐ bonus action   1–0 keys", 12, UIKit.MUTED)
+	legend_lbl = UIKit.lbl("◇ cantrip  L1 level  ◐ bonus  1–0 keys", 12, UIKit.MUTED)
 	legend_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	legend_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+	legend_lbl.tooltip_text = "◇ a cantrip   L1 a spell's level   ◐ uses your bonus action   1–0 the number keys that press the first ten buttons"
 	legend_lbl.visible = _tips_on()
 	cat_row.add_child(legend_lbl)
 	# Dice rolls, in the bottom-left corner of the map (see DiceTray; each player picks what it shows).
 	dice_tray = DiceTray.new()
 	ui.add_child(dice_tray)
 	dice_tray.visible = bool(_ui_get("dice_tray", true))
+	_build_phone_bits()
 	dm_shown = bool(_ui_get("dm_panel", true))
 	side_shown = bool(_ui_get("side_panel", true))
 	if _solo_adventure():
@@ -685,6 +786,7 @@ func _build_hud() -> void:
 		dm_shown = admin_on and dm_shown
 		if not admin_on and not Session.auto_monsters:
 			Session.request({"type": "dm_auto_monsters", "on": true})
+	Session.admin_mode = admin_on and _solo_adventure()
 	_apply_panels()
 
 ## A narrow tab on the left or right edge of the screen that brings a hidden panel back.
@@ -705,6 +807,8 @@ func _left_edge() -> float:
 
 func _right_edge() -> float:
 	var vp := ui.get_viewport_rect().size
+	if compact:
+		return vp.x - 6.0
 	return vp.x - (RIGHT_W + 6.0 if side_shown else EDGE_W + 6.0)
 
 ## The View menu in the top bar: which panels show, the log, beginner tips, and folding every section.
@@ -714,28 +818,10 @@ func _build_view_menu() -> MenuButton:
 	view_menu.flat = false
 	view_menu.tooltip_text = "Show or hide panels, fold sections away, beginner tips"
 	var pm: PopupMenu = view_menu.get_popup()
-	if Session.is_dm():
-		pm.add_check_item("DM tools (left)   F1", 0)
-	if _solo_adventure():
-		pm.add_check_item("Admin mode: DM tools, for fixing or testing", 12)
-		pm.set_item_tooltip(pm.get_item_index(12), "Adventure mode is played from the party's side, with no DM. Admin mode brings back the DM tools (spawn monsters, edit the map, end a fight, heal...) as a debug panel.")
-	pm.add_check_item("Details panel (right)   F2", 1)
-	pm.add_check_item("Combat log", 2)
-	pm.add_check_item("Dice tray", 3)
-	pm.add_check_item("Beginner tips", 4)
-	pm.add_separator()
-	pm.add_item("Map only: hide both panels   F3", 5)
-	pm.add_item("Show every panel", 6)
-	pm.add_separator()
-	pm.add_item("Open every section", 7)
-	pm.add_item("Fold every section", 8)
-	pm.add_separator()
-	pm.add_item("Draw on the map   P", 9)
-	pm.add_item("Clear my drawings", 10)
-	if Session.is_dm():
-		pm.add_item("Clear every drawing", 11)
+	_fill_view_menu(pm)
 	pm.about_to_popup.connect(func():
-		var marks := {0: dm_shown, 1: side_shown, 2: UIKit.section_open("hud.log"), 3: dice_tray != null and dice_tray.visible, 4: _tips_on(), 12: admin_on}
+		_fill_view_menu(pm)
+		var marks := {0: dm_shown, 1: side_shown, 2: UIKit.section_open("hud.log"), 3: dice_tray != null and dice_tray.visible, 4: _tips_on(), 12: admin_on, 13: _classic_bar(), 14: Hints.toast_on(), 121: Sfx.muted, 122: Music.muted}
 		var di := pm.get_item_index(0)
 		if di >= 0:
 			pm.set_item_disabled(di, _player_view())
@@ -746,8 +832,61 @@ func _build_view_menu() -> MenuButton:
 	pm.id_pressed.connect(_on_view_menu)
 	return view_menu
 
+var _menu_btns: Array = []   # phone: the top-bar buttons the ☰ menu lists (ids 100+)
+
+## The ☰ View menu's items. On a phone the top bar's own buttons (Leave, Center, Journal, Quests, Saves...) come
+## first, with sound switches, since the bar keeps only 🌍 Map and End Turn.
+func _fill_view_menu(pm: PopupMenu) -> void:
+	pm.clear()
+	pm.add_theme_font_size_override("font_size", 18 if compact else 15)
+	_menu_btns = []
+	if compact:
+		for b in _menu_buttons():
+			pm.add_item(str(b.text), 100 + _menu_btns.size())
+			_menu_btns.append(b)
+		pm.add_check_item("Mute sound", 121)
+		pm.add_check_item("Mute music", 122)
+		pm.add_separator("View")
+	# A solo adventure is played from the party's side: the DM tools hide behind Admin mode, under Advanced.
+	if Session.is_dm() and not _solo_adventure():
+		pm.add_check_item("DM tools (left)   F1", 0)
+	# A phone has no side column or dice tray: the sheet holds the details and log.
+	if not compact:
+		pm.add_check_item("Details panel (right)   F2", 1)
+	pm.add_check_item("Combat log", 2)
+	if not compact:
+		pm.add_check_item("Dice tray", 3)
+	pm.add_check_item("Beginner tips", 4)
+	pm.add_check_item("Roll results by the token", 14)
+	pm.set_item_tooltip(pm.get_item_index(14), "Each attack, save and check shows its maths for a moment beside the creature that rolled: \"d20 14 + 5 = 19 vs AC 15: Hit\".")
+	pm.add_check_item("Classic action bar (object actions too)", 13)
+	pm.set_item_tooltip(pm.get_item_index(13), "Off: chests, doors, bodies and weapons on the ground are used by clicking them on the map (right-click or long press for every option); Cunning Dash and the like fold into one button with a ▾; Disengage, Help, Ready, Grapple and Shove sit under More; switches such as Knock Out live on the Options tab. On: every action has its own button, as it used to.")
+	if not compact:
+		pm.add_separator()
+		pm.add_item("Map only: hide both panels   F3", 5)
+		pm.add_item("Show every panel", 6)
+	pm.add_separator()
+	pm.add_item("Open every section", 7)
+	pm.add_item("Fold every section", 8)
+	pm.add_separator()
+	pm.add_item("Draw on the map   P", 9)
+	pm.add_item("Clear my drawings", 10)
+	if Session.is_dm() and not _solo_adventure():
+		pm.add_item("Clear every drawing", 11)
+	if _solo_adventure():
+		pm.add_separator("Advanced")
+		pm.add_check_item("Admin mode: DM tools, for fixing or testing", 12)
+		pm.set_item_tooltip(pm.get_item_index(12), "Adventure mode is played from the party's side, with no DM. Admin mode brings back the DM tools (spawn monsters, edit the map, end a fight, heal...) as a debug panel; F1 shows or hides them.")
+
 func _on_view_menu(id: int) -> void:
+	if id >= 100 and id < 100 + _menu_btns.size():
+		var mbtn: Button = _menu_btns[id - 100]
+		if is_instance_valid(mbtn):
+			mbtn.pressed.emit()
+		return
 	match id:
+		121: Sfx.set_muted(not Sfx.muted)
+		122: Music.set_muted(not Music.muted)
 		0: _set_panel("dm", not dm_shown)
 		1: _set_panel("side", not side_shown)
 		2: _set_log(not UIKit.section_open("hud.log"))
@@ -766,6 +905,12 @@ func _on_view_menu(id: int) -> void:
 		10: Session.request({"type": "draw_clear"})
 		11: Session.request({"type": "draw_clear", "all": true})
 		12: _set_admin(not admin_on)
+		14: Hints.set_toast(not Hints.toast_on())
+		13:
+			_classic = 0 if _classic_bar() else 1
+			_ui_set("classic_bar", _classic == 1)
+			_inspect_key = "~"
+			_refresh_ui()
 
 ## Drawing on the map (P): drag to draw a line everyone sees; Shift+click a line to erase it (your own, or as the DM
 ## anyone's); [ and ] change the colour.
@@ -833,11 +978,40 @@ func _apply_panels() -> void:
 		dm_box.visible = dm_shown
 	if dm_stub != null:
 		dm_stub.visible = dm_box != null and not dm_shown and not _player_view()
-	right_panel.visible = side_shown
+	right_panel.visible = side_shown or compact
 	if side_stub != null:
-		side_stub.visible = not side_shown
-	bottom_bar.offset_right = -(RIGHT_W + 6) if side_shown else -(EDGE_W + 6)
+		side_stub.visible = not side_shown and not compact
+	if compact:
+		bottom_bar.offset_right = -6
+	else:
+		bottom_bar.offset_right = -(RIGHT_W + 6) if side_shown else -(EDGE_W + 6)
+	_player_wording()
 	_layout_hud()
+
+## Solo play talks to a player, not a DM: the Notes button becomes the party's Journal, the Quests tooltip drops
+## "write and run your own quests", and with nobody else connected the chat line is a dice roller with no
+## whisper picker. Admin mode (or a real DM at a table) gets the DM wording back.
+func _player_wording() -> void:
+	if notes_btn == null or not is_instance_valid(notes_btn):
+		return
+	var pv := _player_view()
+	if Session.is_dm():
+		notes_btn.text = "📜 Journal" if pv else "📜 Notes"
+		notes_btn.tooltip_text = "Your notes and the party's journal" if pv else "Your notes on this scene, the campaign journal, and handouts to show the players"
+	quests_btn.tooltip_text = "The party's quests: who gave them, how they stand, where to go and the reward" + (". Write and run your own quests here." if _dm() else "")
+	var alone := _alone()
+	if chat_to != null:
+		chat_to.visible = not alone
+	if chat_in != null:
+		chat_in.placeholder_text = "Roll dice: /roll 2d6+3, /roll 1d20+5 adv" if alone else "Chat, /w Name to whisper, /roll 2d6+3"
+		chat_in.tooltip_text = "Type a roll and press Enter: /roll 1d20+5, /roll 2d6+3, /roll 1d20 adv" if alone else ""
+
+## Nobody else is connected: the solo player (or a DM testing alone).
+func _alone() -> bool:
+	for pid in Session.players:
+		if int(pid) != Session.my_peer():
+			return false
+	return true
 
 ## A per-player HUD setting in user://settings.cfg [ui].
 func _ui_get(key: String, default):
@@ -856,13 +1030,17 @@ func _ui_set(key: String, value) -> void:
 func _layout_hud() -> void:
 	if top_bar == null:
 		return
+	_check_compact()
 	var vp := ui.get_viewport_rect().size
 	var top_h := top_bar.size.y
 	var bottom_top := vp.y - bottom_bar.size.y
-	right_panel.offset_top = top_h + 6
+	if compact:
+		_layout_sheet(vp, top_h)
+	else:
+		_layout_column(top_h)
 	if dm_box != null:
 		dm_box.position = Vector2(8, top_h + 6)
-		dm_box.size = Vector2(DM_W, maxf(200.0, bottom_top - top_h - 12))
+		dm_box.size = Vector2(minf(DM_W, vp.x - 16.0) if compact else float(DM_W), maxf(200.0, (_map_bottom() if compact else bottom_top) - top_h - 12))
 	var mid_y := top_h + (bottom_top - top_h) * 0.5 - 36.0
 	if dm_stub != null:
 		dm_stub.position = Vector2(2, mid_y)
@@ -874,6 +1052,7 @@ func _layout_hud() -> void:
 	# The "Your turn" banner sits below where the action prompt goes.
 	banner.offset_top = top_h + 70
 	_place_prompt()
+	_place_hint()
 	_place_stage()
 
 ## Centres the action prompt over the map, just under the top bar, wrapping it if the map is narrow.
@@ -906,7 +1085,7 @@ func _place_stage() -> void:
 	var left := _left_edge()
 	var right := _right_edge()
 	stage_bar.reset_size()
-	stage_bar.position = Vector2(left + maxf(0.0, (right - left - stage_bar.size.x) * 0.5), vp.y - bottom_bar.size.y - stage_bar.size.y - 10.0)
+	stage_bar.position = Vector2(left + maxf(0.0, (right - left - stage_bar.size.x) * 0.5), _map_bottom() - stage_bar.size.y - 10.0 + 0.0 * vp.y)
 
 ## The DM started or stopped working on a scene away from the party: a different map is on screen.
 func _on_backstage(e: Dictionary) -> void:
@@ -958,6 +1137,10 @@ func _build_dm() -> void:
 	var acv := UIKit.check("Walls give cover automatically", bool(Session.state.get("auto_cover", true)), func(p): Session.request({"type": "dm_auto_cover", "on": p}))
 	acv.tooltip_text = "DMG p.251: walls, closed doors and solid objects between an attacker and its target give half cover (+2 AC and DEX saves) or three-quarters cover (+5). Creatures in the way don't count. Untick to use only the cover you set by hand on a creature."
 	turns.add_child(acv)
+	if Adventure.on(Session.state):
+		var fwv := UIKit.check("Feywild time warp", bool(Session.state.get("fey_warp", true)), func(p): Session.request({"type": "dm_fey_warp", "on": p}))
+		fwv.tooltip_text = "DMG p.50: leaving the Feywild after a day or more there, each character makes a DC 10 Wisdom save; if anyone fails, a d20 on the time warp table decides whether days there became minutes, hours or years in the world. Untick for time to run the same in both."
+		turns.add_child(fwv)
 	turns.add_child(UIKit.btn("Remove defeated monsters", func(): Session.request({"type": "dm_clear_dead"})))
 	var ctab: VBoxContainer = cv
 	cv = UIKit.section(ctab, "Rests", "dm.combat.rests", true)
@@ -1937,7 +2120,7 @@ func _sheet_opts(cid: String) -> Dictionary:
 	var c: Dictionary = Session.vengine.C(cid)
 	var mine := _can_control(c)
 	var local := _local_copy(cid) if mine else {}
-	var note := "Drawing a weapon is your free object interaction; a shield takes an action. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
+	var note := "Drawing or putting away a weapon is an object interaction (one free a turn, each more an action); a shield on or off takes an action; dropping is free. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
 	return {"live": c, "editable": mine, "advancement": Session.advancement(), "history": local.get("history", []),
 		"pending": Session.pending_levels(cid), "history_remote": mine and int(c.get("owner", 1)) != Session.my_peer(),
 		"inv_holder": func(): return Session.vengine.C(cid), "inv_opts": _inv_opts(cid, mine, note)}
@@ -2133,6 +2316,7 @@ func _on_state(events: Array) -> void:
 			_on_backstage(e)
 	_place_stage()
 	map_view.set_state(Session.vstate)
+	Music.follow(Session.vstate)
 	_refresh_gear_windows()
 	_update_fog()
 	_sync_tokens(events)
@@ -2140,6 +2324,8 @@ func _on_state(events: Array) -> void:
 	if not playing:
 		_play_events()
 	_refresh_ui()
+	_refresh_usable()
+	_hint_tick(events)
 	if arrived:
 		# A new scene: say where the party is and look at its characters.
 		_show_banner("📍 " + str(Session.vstate.get("name", "")))
@@ -2270,7 +2456,8 @@ func _play_events() -> void:
 				_spawn_float(e)
 				Sfx.play(_float_sfx(e))
 				_check_hurt(str(e.get("cid", "")), str(e.get("text", "")))
-				await get_tree().create_timer(0.12).timeout
+				# A kill is a big moment: a beat longer before the next thing happens.
+				await get_tree().create_timer(0.35 if str(e.get("text", "")) in ["Slain", "Dead"] else 0.12).timeout
 			"fx":
 				var snd = str(e.get("sfx", _fx_sfx(e)))
 				Sfx.play(snd)
@@ -2283,6 +2470,9 @@ func _play_events() -> void:
 					dice_tray.mark_undone()
 				Sfx.play("click", 0.0)
 			"dice":
+				# The roll as one line by the token (polish chat 4); a natural 20 holds the game a moment.
+				if _roll_toast(e):
+					await get_tree().create_timer(0.35).timeout
 				if _show_dice(e):
 					Sfx.play("dice")
 					# Attacks, saves and checks: hold the result (the log line, HIT/Miss) until the dice land.
@@ -2379,6 +2569,17 @@ func _build_volume() -> Control:
 		Sfx.play("dice"))
 	dice_btn.custom_minimum_size = Vector2(84, 0)
 	h.add_child(dice_btn)
+	# Music on/off (its volume is in Options on the main menu).
+	var music_btn: Button = UIKit.btn("", func(): Music.toggle_muted(), "Music and ambience on/off (volume: Options on the main menu)")
+	music_btn.name = "MusicToggle"
+	music_btn.custom_minimum_size = Vector2(40, 0)
+	h.add_child(music_btn)
+	var msync = func():
+		music_btn.text = "🎵"
+		music_btn.modulate = Color.WHITE if not Music.muted and Music.volume > 0.0 else Color(1, 1, 1, 0.45)
+	msync.call()
+	Music.settings_changed.connect(msync)
+	h.tree_exiting.connect(func(): Music.settings_changed.disconnect(msync))
 	var mute_btn = UIKit.btn("", func(): Sfx.toggle_muted(), "Sound effects on/off")
 	mute_btn.custom_minimum_size = Vector2(40, 0)
 	h.add_child(mute_btn)
@@ -2590,6 +2791,7 @@ func _dm() -> bool:
 ## Off again, the fog goes back to the party's view.
 func _set_admin(on: bool) -> void:
 	admin_on = on
+	Session.admin_mode = on
 	_ui_set("adv_admin", on)
 	if not on:
 		fog_preview = true
@@ -2718,6 +2920,7 @@ func _refresh_ui() -> void:
 		_fill_places_list()
 	if dm_tabs != null and dm_tabs.get_tab_title(dm_tabs.current_tab) == "Party":
 		_refresh_dm()
+	_refresh_phone()
 
 ## Whose roll-fixing settings the menu shows: the selected character if you control it (the DM picks one
 ## to change), otherwise the creature you're playing.
@@ -3244,12 +3447,31 @@ func _refresh_card() -> void:
 		# Adventure mode: the party rests without a DM.
 		if Adventure.on(Session.state) and _can_control(c) and c.kind == "pc" and not Session.state.in_combat:
 			var inn: bool = str(Session.state.stream.get("rest", "safe")) == "inn"
-			var rb = UIKit.btn("🏕 Rest", func(): _adventure_rest_menu(cid),
-				"Rest the party here: a short rest (1 hour) or a long rest (8 hours). Not with enemies nearby%s." % ("; long rests only at an inn" if inn else ""))
-			pcol.add_child(rb)
-		# Marching order (Follow): walk after another creature of your side when it moves outside combat.
-		if _can_control(c) and c.has("pos") and not _follow_leaders(c).is_empty():
-			pcol.add_child(_follow_button(c))
+			var rs_now = Session.vstate.get("resting", {})
+			if rs_now is Dictionary and not rs_now.is_empty():
+				# A rest is paused for restcasting: this button brings its window back (with ✔ Finish the rest).
+				var fb = UIKit.btn("🌙 Finish resting", func(): _open_restcast(),
+					"The rest is paused before it ends: open the 🌙 Restcasting window to cast or work first, then press ✔ Finish the rest.")
+				fb.add_theme_color_override("font_color", Color("#c8a0ff"))
+				pcol.add_child(fb)
+			else:
+				var rb = UIKit.btn("🏕 Rest", func(): _adventure_rest_menu(cid),
+					"Rest the party here: a short rest (1 hour) or a long rest (8 hours). Not with enemies nearby%s." % ("; long rests only at an inn" if inn else ""))
+				pcol.add_child(rb)
+			# By road to a town the party has been to: from a town, or beside a signpost or milestone.
+			if Adventure.roads_on(Session.state.stream) and not Adventure.travel_origin(Session.state, c).has("why"):
+				var trb = UIKit.btn("🛣 Travel", func(): _travel_menu(cid),
+					"Take the road to a town you've been to. The clock moves on by the walking time (3 miles an hour), and there's a 1 in 6 chance every 4 hours of trouble on the way.")
+				trb.add_theme_color_override("font_color", Color("#d9c08a"))
+				pcol.add_child(trb)
+		# Look around (the Search action): for hidden traps and secret doors nearby.
+		if _can_control(c) and c.kind == "pc" and not _classic_bar():
+			var sa: Dictionary = Session.vengine.find_action(c, "search")
+			if not sa.is_empty():
+				var lab = UIKit.btn("👁 Look around", func(): Session.request({"type": "action", "cid": cid, "aid": "search", "params": {}}),
+					"Search for hidden traps and secret doors within %d ft that you can see: a Wisdom (Perception) check. Your passive Perception notices things anyway; this looks harder. Takes an action in a fight." % MapObjects.SEARCH_FT)
+				lab.disabled = not bool(sa.get("enabled", true)) or (_in_fight(c) and not Session.vengine.is_turn_of(c))
+				pcol.add_child(lab)
 		# A storage chest within reach: store things in it or take them back.
 		if _can_control(c) and c.kind == "pc":
 			var near: Array = MapObjects.storage_near(Session.vengine, c)
@@ -3265,7 +3487,8 @@ func _refresh_card() -> void:
 				var who: Dictionary = folk[0]
 				var nid := str(who.get("nid", ""))
 				var mark := Quests.npc_mark(Session.vstate, who)
-				var tb2 = UIKit.btn("💬 %s%s" % ["Read the board" if str(who.k) == "board" else "Talk to " + str(who.get("name", "")).split(" ")[0], "  " + mark if mark != "" else ""],
+				var tb2 = UIKit.btn("💬 %s%s" % [{"board": "Read the board", "signpost": "Read the signpost", "waymark": "Read the milestone", "tower_stair": "The watchtower", "shrine": "The shrine",
+					"standing_stone": "The standing stones", "toll_post": "Answer the bandits"}.get(str(who.k), "Talk to " + str(who.get("name", "")).split(" ")[0]), "  " + mark if mark != "" else ""],
 					func(): _open_talk(cid, nid), "Talk with %s%s." % [Quests.npc_heading(who), (" (%d others nearby: click one on the map)" % (folk.size() - 1)) if folk.size() > 1 else ""])
 				if mark != "":
 					tb2.add_theme_color_override("font_color", UIKit.GOLD)
@@ -3294,6 +3517,10 @@ func _refresh_card() -> void:
 			if lb.disabled:
 				lb.tooltip_text = "Level up after the fight."
 			pcol.add_child(lb)
+	# Marching order (Follow): walk after another creature of your side when it moves outside combat. Any creature
+	# you control: heroes, and their familiars, steeds, companions and other summons too.
+	if _can_control(c) and c.has("pos") and not _follow_leaders(c).is_empty():
+		pcol.add_child(_follow_button(c))
 	card_box.add_child(pcol)
 	var v = UIKit.vbox(2)
 	UIKit.expand(v)
@@ -3397,72 +3624,201 @@ func _refresh_card() -> void:
 
 func _refresh_hotbar() -> void:
 	UIKit.clear(hotbar)
-	for b in cat_row.get_children().filter(func(nd): return nd is Button):
-		b.button_pressed = b.get_meta("cat") == hot_cat
+	UIKit.clear(hot_row)
+	UIKit.clear(phone_more_box)
 	var c = Session.vengine.C(control_cid)
 	if c.is_empty():
+		_refresh_cat_row([])
 		_set_end_glow(false)
+		if compact:
+			_set_drawer(false)
 		return
 	var actions = Session.vengine.get_actions(c)
-	var order = {"attack": 0, "spell": 1, "feature": 2, "toggle": 3, "basic": 4}
-	actions.sort_custom(func(a, b): return [order.get(a.cat, 9), int(a.get("level", 0)), a.name] < [order.get(b.cat, 9), int(b.get("level", 0)), b.name])
+	# Chests, doors, bodies and weapons on the ground are used on the map now (polish chat 1), and Search is
+	# the hero card's Look around: off the bar, unless the classic bar is on.
+	if not _classic_bar():
+		actions = actions.filter(func(a): return not (MapObjects.is_map_verb(a) or str(a.id) == "search"))
+	_refresh_cat_row(actions)
 	# Nothing left that spends an action or bonus action: nudge the player towards End Turn.
 	var eng: CombatEngine = Session.vengine
 	var spent: bool = Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and \
 		not actions.any(func(a): return a.enabled and a.cost in ["action", "attack", "bonus", "haste"])
 	_set_end_glow(spent)
+	# Polish chat 2: merged buttons, the More fold and the Options tab (HotbarPlan).
+	var plan: Dictionary = HotbarPlan.build(actions, hot_cat, _classic_bar(), bool(Session.vstate.get("in_combat", false)))
+	var shown: Array = plan.main.duplicate()
+	if hot_more:
+		shown.append_array(plan.more)
 	var n := 0
-	for a in actions:
-		var cat: String = a.cat
-		if hot_cat != "all" and cat != hot_cat and not (hot_cat == "feature" and cat == "toggle"):
-			continue
-		var txt: String = a.name
-		if cat == "spell":
-			txt = ("◇ " if int(a.level) == 0 else "L%d " % int(a.level)) + txt
-		if a.cost == "bonus": txt += "  ◐"
-		if a.kind == "toggle":
-			txt += ": " + (a.value_text if a.value_text != "" else ("ON" if a.on else "off"))
-		var b = Button.new()
-		b.text = txt
-		b.custom_minimum_size = Vector2(0, 34)
-		var col: Color = CAT_COLORS.get(cat, Color.GRAY)
-		var on: bool = a.kind == "toggle" and a.get("on", false)
-		b.add_theme_stylebox_override("normal", UIKit.sb(col.darkened(0.55 if not on else 0.1), col, 1 if not on else 2, 5, 8))
-		b.add_theme_stylebox_override("hover", UIKit.sb(col.darkened(0.3), Color.WHITE, 1, 5, 8))
-		b.add_theme_stylebox_override("pressed", UIKit.sb(col, Color.WHITE, 2, 5, 8))
-		b.add_theme_stylebox_override("disabled", UIKit.sb(Color("#1a1722"), Color("#2e2a38"), 1, 5, 8))
-		b.disabled = not a.enabled and a.kind != "toggle"
-		var tipt = "%s\n%s" % [a.name, a.desc]
-		if a.cost != "free":
-			tipt += "\nCost: %s" % {"attack": "one attack (uses your action)", "action": "action", "bonus": "bonus action", "reaction": "reaction", "haste": "Haste action", "free": "free (uses movement)" if a.id == "stand" else "free"}.get(a.cost, a.cost)
-		if int(a.get("range", 0)) > 0:
-			tipt += "   Range: %d ft" % int(a.range)
-		if a.get("concentration", false):
-			tipt += "   (Concentration)"
-		if not a.enabled and a.reason != "":
-			tipt += "\n[%s]" % a.reason
-		# The first ten buttons answer to the number keys; a small number in the corner says which.
-		if n < 10:
-			var key := str((n + 1) % 10)
-			tipt += "\nShortcut: %s" % key
-			for st in ["normal", "hover", "pressed", "disabled"]:
-				var sbx: StyleBoxFlat = b.get_theme_stylebox(st)
-				sbx.content_margin_left = 22
-			var kl := UIKit.lbl(key, 11, Color(1, 1, 1, 0.45 if b.disabled else 0.7))
-			kl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			kl.set_anchors_preset(Control.PRESET_LEFT_WIDE)
-			kl.offset_left = 7
-			kl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-			b.add_child(kl)
+	# The first turn's arrows (a hint): on the first attack, and on End Turn.
+	var arrows: bool = _hint_arrows and Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c)
+	var arrowed := false
+	end_btn.text = "End Turn  ◀" if arrows else "End Turn"
+	if compact:
+		_refresh_phone_bar(actions, arrows)
+		return
+	for e in shown:
+		var b := _hot_button(e.a, n)
 		n += 1
-		b.tooltip_text = tipt
-		b.set_meta("reason", str(a.get("reason", "")))
-		b.set_meta("action_name", str(a.name))
-		var act: Dictionary = a
+		if arrows and not arrowed and str(e.a.get("cat", "")) == "attack" and e.a.get("enabled", true):
+			arrowed = true
+			b.text = "▶ " + b.text
+			b.add_theme_color_override("font_color", UIKit.GOLD)
+			b.name = "ArrowedAttack"
+		var ent: Dictionary = e
 		b.pressed.connect(func():
 			Sfx.play("select", 0.0)
-			_on_action_pressed(act))
-		hotbar.add_child(b)
+			_press_entry(ent))
+		if e.split:
+			# Dash / Disengage / Hide with a bonus-action copy: the ▾ spends the action instead (or the other way round).
+			var row := HBoxContainer.new()
+			row.add_theme_constant_override("separation", 0)
+			row.add_child(b)
+			var arrow := UIKit.btn("▾", func(): _variant_menu(ent), "Choose how to %s: with your bonus action or your action." % str(e.a.name))
+			arrow.set_meta("aux", true)
+			arrow.custom_minimum_size = Vector2(28, 34)
+			row.add_child(arrow)
+			hotbar.add_child(row)
+		else:
+			hotbar.add_child(b)
+	if not plan.more.is_empty():
+		var names: PackedStringArray = []
+		for e in plan.more:
+			names.append(str(e.a.name))
+		var mb := UIKit.btn("▴ Less" if hot_more else "⋯ More (%d)" % plan.more.size(), _toggle_more,
+			("Hide %s again." if hot_more else "Show the actions you need less often: %s.") % ", ".join(names))
+		mb.set_meta("aux", true)
+		mb.custom_minimum_size = Vector2(0, 34)
+		hotbar.add_child(mb)
+
+## Open or close the hotbar's More fold (remembered in [ui] hot_more).
+func _toggle_more() -> void:
+	hot_more = not hot_more
+	Sfx.play("click", 0.0)
+	if not _test_run():
+		_ui_set("hot_more", hot_more)
+	_refresh_hotbar()
+
+## The tab row: which tab is pressed, and the Options tab (switches) with how many are on.
+func _refresh_cat_row(actions: Array) -> void:
+	var any_toggle: bool = actions.any(func(a): return str(a.get("kind", "")) == "toggle")
+	if hot_cat == "toggle" and not any_toggle:
+		hot_cat = "all"
+	for b in cat_row.get_children().filter(func(nd): return nd is Button):
+		b.button_pressed = b.get_meta("cat") == hot_cat
+		if b.get_meta("cat") == "toggle":
+			b.visible = any_toggle
+			var on: int = HotbarPlan.options_on(actions)
+			# A gold count of the switches that are on, kept short so the tab row fits beside the card.
+			b.text = "Options" if on == 0 else "Options %d" % on
+			if on > 0:
+				b.add_theme_color_override("font_color", UIKit.GOLD)
+			else:
+				b.remove_theme_color_override("font_color")
+			b.tooltip_text = "Switches you set once and leave: Knock Out (instead of killing), Great Weapon Master, Sharpshooter, Reckless Attack, maneuvers, Metamagic and the like.%s" % ("" if on == 0 else "
+%d switched on." % on)
+
+## One hotbar button, styled by category, with its tooltip and (for the first ten) its number key.
+func _hot_button(a: Dictionary, n: int) -> Button:
+	var cat: String = a.cat
+	var txt: String = a.name
+	if cat == "spell":
+		txt = ("◇ " if int(a.level) == 0 else "L%d " % int(a.level)) + txt
+	if a.cost == "bonus": txt += "  ◐"
+	if a.kind == "toggle":
+		txt += ": " + (a.value_text if a.value_text != "" else ("ON" if a.on else "off"))
+	var b = Button.new()
+	b.text = txt
+	b.custom_minimum_size = Vector2(0, 34)
+	var col: Color = CAT_COLORS.get(cat, Color.GRAY)
+	var on: bool = a.kind == "toggle" and a.get("on", false)
+	b.add_theme_stylebox_override("normal", UIKit.sb(col.darkened(0.55 if not on else 0.1), col, 1 if not on else 2, 5, 8))
+	b.add_theme_stylebox_override("hover", UIKit.sb(col.darkened(0.3), Color.WHITE, 1, 5, 8))
+	b.add_theme_stylebox_override("pressed", UIKit.sb(col, Color.WHITE, 2, 5, 8))
+	b.add_theme_stylebox_override("disabled", UIKit.sb(Color("#1a1722"), Color("#2e2a38"), 1, 5, 8))
+	b.disabled = not a.enabled and a.kind != "toggle"
+	var tipt = "%s\n%s" % [a.name, a.desc]
+	if a.cost != "free":
+		tipt += "\nCost: %s" % {"attack": "one attack (uses your action)", "action": "action", "bonus": "bonus action", "reaction": "reaction", "haste": "Haste action", "free": "free (uses movement)" if a.id == "stand" else "free"}.get(a.cost, a.cost)
+	if int(a.get("range", 0)) > 0:
+		tipt += "   Range: %d ft" % int(a.range)
+	if a.get("concentration", false):
+		tipt += "   (Concentration)"
+	if not a.enabled and a.reason != "":
+		tipt += "\n[%s]" % a.reason
+	# The first ten buttons answer to the number keys; a small number in the corner says which.
+	if n < 10:
+		var key := str((n + 1) % 10)
+		tipt += "\nShortcut: %s" % key
+		for st in ["normal", "hover", "pressed", "disabled"]:
+			var sbx: StyleBoxFlat = b.get_theme_stylebox(st)
+			sbx.content_margin_left = 22
+		var kl := UIKit.lbl(key, 11, Color(1, 1, 1, 0.45 if b.disabled else 0.7))
+		kl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		kl.set_anchors_preset(Control.PRESET_LEFT_WIDE)
+		kl.offset_left = 7
+		kl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		b.add_child(kl)
+	b.tooltip_text = tipt
+	b.set_meta("reason", str(a.get("reason", "")))
+	b.set_meta("action_name", str(a.name))
+	return b
+
+## The hotbar's real action buttons in the order shown (not the ▾ or More buttons): what the number keys press.
+func _hot_buttons() -> Array:
+	var out: Array = []
+	for nd in ((hot_row as Container) if compact else (hotbar as Container)).get_children():
+		if nd is Button and not nd.has_meta("aux"):
+			out.append(nd)
+		elif nd is HBoxContainer and nd.get_child_count() > 0 and nd.get_child(0) is Button:
+			out.append(nd.get_child(0))
+	return out
+
+## A press of a hotbar button: the action behind it, or for Help and Shove the question of which (asked only when
+## more than one applies).
+func _press_entry(e: Dictionary) -> void:
+	if e.pick.is_empty():
+		return
+	if not e.choose:
+		_on_action_pressed(e.pick)
+		return
+	var on: Array = e.variants.filter(func(v): return v.enabled)
+	if str(e.id) == "help":
+		var fits: Array = on.filter(func(v): return _help_fits(v))
+		if fits.size() == 1:
+			_on_action_pressed(fits[0])
+			return
+	_choose_variant(e, on, str(e.a.name))
+
+## The ▾ beside a merged Dash / Disengage / Hide: spend the bonus action or the action.
+func _variant_menu(e: Dictionary) -> void:
+	_choose_variant(e, e.variants.filter(func(v): return v.enabled), "%s with…" % str(e.a.name))
+
+func _choose_variant(e: Dictionary, vs: Array, title: String) -> void:
+	if vs.is_empty():
+		return
+	var items: Array = []
+	for v in vs:
+		items.append([str(v.id), HotbarPlan.variant_label(e, v)])
+	UIKit.popup_choice(ui, title, items, func(id):
+		for v in vs:
+			if str(v.id) == str(id):
+				_on_action_pressed(v)
+				return)
+
+## Can this form of Help be used right now: an enemy within 5 ft to distract, or an ally within 5 ft to help?
+func _help_fits(v: Dictionary) -> bool:
+	var eng: CombatEngine = Session.vengine
+	var c: Dictionary = eng.C(control_cid)
+	if c.is_empty():
+		return false
+	if str(v.id) == "help":
+		return eng.enemies_of(c).any(func(o): return eng.alive(o) and eng.dist(c, o) <= 5)
+	return eng.allies_of(c, false).any(func(o): return eng.alive(o) and eng.dist(c, o) <= 5)
+
+## True in a run of one of the res://tests/ scenes (nothing is written to the player's settings).
+func _test_run() -> bool:
+	return Array(OS.get_cmdline_args()).any(func(x): return str(x).begins_with("res://tests/"))
 
 ## A slow golden pulse on End Turn while there is nothing left to spend an action or bonus action on.
 var _end_glow: Tween
@@ -3942,15 +4298,19 @@ func _fill_chat_to() -> void:
 		if int(pid) == keep:
 			pick = chat_to.item_count - 1
 	chat_to.select(pick)
+	_player_wording()
 
 # ================================================================ handouts, notes, pings
 
 ## The DM's Notes window, or a player's Handouts window.
 func _open_notes(show_id := "") -> void:
 	if not is_instance_valid(notes_win):
-		notes_win = DialogPanel.new("📜 Notes" if Session.is_dm() else "📜 Handouts", Vector2(940, 640))
+		notes_win = DialogPanel.new(("📜 Journal" if _player_view() else "📜 Notes") if Session.is_dm() else "📜 Handouts", Vector2(940, 640))
 		notes_panel = NotesPanel.new(Session.is_dm())
 		notes_win.body.add_child(notes_panel)
+		# Solo play has no players to show handouts to.
+		if _player_view():
+			notes_panel.tabs.set_tab_hidden(2, true)
 		ui.add_child(notes_win)
 	elif show_id == "":
 		notes_win.close()
@@ -4114,6 +4474,13 @@ func _add_guide(dm: bool) -> void:
 		"[color=#a59cb5]Alt+click pings a square for everyone · R ruler · P draw · pick a name beside the chat to whisper[/color]"
 	if dm:
 		txt += "\n[color=#a59cb5]DM: Shift+click moves freely · H hides · Del removes · 📜 Notes for handouts[/color]"
+	if compact or OS.has_feature("mobile"):
+		# A finger, not a mouse and keyboard (polish chat 6).
+		txt = "[color=#8fd0ff]1. Move:[/color] tap a lit square, then ✓ Move here. A [color=#ff9c8f]red path[/color] means an enemy gets a free swing.\n" + \
+			"[color=#5cc892]2. Act:[/color] tap an enemy for your odds and Attack, or an action on the bar, then a target.\n" + \
+			"[color=#ffb347]3. Per turn:[/color] one action, one bonus action (◐), your movement. One reaction a round.\n" + \
+			"[color=#ffd166]4. End Turn[/color] (top right). A long press cancels an action.\n" + \
+			"[color=#a59cb5]Drag to pan · pinch to zoom · long press a chest or door for every option · ☰ for the journal, quests and saves[/color]"
 	var r := UIKit.rich(txt)
 	r.add_theme_font_size_override("normal_font_size", 13)
 	r.selection_enabled = false
@@ -4364,6 +4731,7 @@ func _preview_at(cell: Vector2i) -> void:
 	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
 	map_view.hover = cell
+	_hover_usable(c, cell)
 	map_view.path_cells = []
 	map_view.path_danger = false
 	map_view.area_cells = []
@@ -4436,7 +4804,7 @@ func _preview_at(cell: Vector2i) -> void:
 		if not o2.is_empty():
 			_show_tip(_creature_tip(o2))
 		elif not obj_here.is_empty() and not (Session.vstate.in_combat and reach.has(cell)):
-			_show_tip(MapObjects.tip(obj_here[0], _dm()) + ("\n[color=#a59cb5]Actions tab: Attack Object, Pick Up, Open…[/color]" if _tips_on() else ""))
+			_show_tip(MapObjects.tip(obj_here[0], _dm()) + ("\n[color=#a59cb5]Click to use it · right-click for every option[/color]" if _tips_on() else ""))
 		elif Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and reach.has(cell) and not reach[cell].get("occupied", false):
 			var path: Array = eng.path_to(c, cell, reach)
 			map_view.path_cells = [c.pos] + path
@@ -4835,6 +5203,8 @@ func _set_mode(m: String) -> void:
 			mode_lbl.text = "Drawing in %s: drag to draw · Shift+click a line to erase it · [ ] colour (P or Esc to stop)" % Drawings.COLOR_NAMES[draw_col]
 			map_view.draft_color = Color(Drawings.COLORS[draw_col])
 	cancel_btn.text = "✕ Cancel" if m in ["target", "aim_light"] else "✕ Stop"
+	if m == "target" and _card_aim != "":
+		_card_autotarget.call_deferred()   # the enemy card's Attack, after a slot or choice popup
 	_place_prompt.call_deferred()
 	_refresh_highlights()
 
@@ -4846,7 +5216,7 @@ func _user_cancel() -> void:
 
 ## Number keys 1-9 and 0 press the first ten hotbar buttons in the order they are shown.
 func _press_hotkey(slot: int) -> void:
-	var buttons: Array = hotbar.get_children().filter(func(n): return n is Button)
+	var buttons: Array = _hot_buttons()
 	if slot >= buttons.size():
 		return
 	var b: Button = buttons[slot]
@@ -4874,6 +5244,8 @@ func _cancel_mode() -> void:
 	prompt_box.visible = false
 	confirm_btn.visible = false
 	tip.visible = false
+	_card_aim = ""
+	_disarm_move()
 	_refresh_highlights()
 
 ## Show the ruler to everyone else: at most every RULER_SEND_MS while it moves (now = true sends at once), and
@@ -4925,7 +5297,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
 			if mode != "":
 				_user_cancel()
-			else:
+			elif not _thing_menu(_cell_under_mouse()):
 				panning = true
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and not mb.pressed:
 			panning = false
@@ -5069,6 +5441,9 @@ func _process(delta: float) -> void:
 		if rtk.data.has("mount") and tokens.has(str(rtk.data.mount)):
 			var mtk = tokens[str(rtk.data.mount)]
 			rtk.position = mtk.position + _rider_offset(rtk.data, mtk.data)
+	_place_move_ok()
+	if enemy_card != null and not compact:
+		_place_enemy_card()
 	if touches.size() == 1 and not (touch_moved or touch_multi or touch_held) and Time.get_ticks_msec() - touch_start_ms >= TOUCH_HOLD_MS:
 		touch_held = true
 		_touch_hold(touch_start)
@@ -5174,12 +5549,14 @@ func _touch_tap(p: Vector2) -> void:
 	if mode in TOUCH_DRAG_MODES or _align_open():
 		return   # the pretend mouse already did those
 	var cell := _touch_cell(p)
+	if mode == "":
+		_close_enemy_card()
 	_preview_at(cell)
+	# The first tap shows the path (or the area) with ✓ Move here at its end; a second tap there does it too.
 	if _tap_needs_confirm(cell) and cell != touch_armed:
-		touch_armed = cell
-		_flash("Tap again to %s." % ("move here" if mode == "" else "cast it there"))
+		_arm_move(cell)
 		return
-	touch_armed = Vector2i(-1, -1)
+	_disarm_move()
 	_on_left_click(cell, false, false)
 
 func _tap_needs_confirm(cell: Vector2i) -> bool:
@@ -5200,15 +5577,21 @@ func _touch_hold(p: Vector2) -> void:
 	if mode in TOUCH_DRAG_MODES or _align_open():
 		return
 	Input.vibrate_handheld(30)
-	touch_armed = Vector2i(-1, -1)
+	_disarm_move()
 	if mode != "":
 		_user_cancel()
 		return
 	var cell := _touch_cell(p)
 	_preview_at(cell)
+	# A chest, door, body or weapon: every option for it (what right-click does with a mouse).
+	if _thing_menu(cell, p):
+		return
 	var o = _creature_at_pointer(cell)
 	if not o.is_empty():
-		_show_tip(_creature_tip(o))
+		if _card_wanted(Session.vengine.C(control_cid), o):
+			_open_enemy_card(o)
+		else:
+			_show_tip(_creature_tip(o))
 
 ## A hidden monster (DM only) whose space covers `cell`.
 func _hidden_at(cell: Vector2i) -> Dictionary:
@@ -5219,6 +5602,11 @@ func _hidden_at(cell: Vector2i) -> Dictionary:
 
 func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 	var eng: CombatEngine = Session.vengine
+	if mode == "":
+		_close_enemy_card()
+		if more_open:
+			_set_drawer(false)
+			_refresh_hotbar()
 	match mode:
 		"paint":
 			painting = true
@@ -5303,9 +5691,13 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 		selected_cid = o.id
 		selected_ids = []
 		sel_obj = Vector2i(-1, -1)
+		# An enemy: a small card with the odds and an Attack button (polish chat 6).
+		var card: bool = _card_wanted(c, o)
 		if _can_control(o) and not _is_hidden(o.id) and (not Session.vstate.in_combat or eng.is_turn_of(o)):
 			control_cid = o.id
 		_refresh_ui()
+		if card:
+			_open_enemy_card(o)
 		return
 	# An NPC (Quests): click to talk with them (one of your characters has to be near enough; the DM listens in).
 	var npc := Quests.npc_at(Session.vstate, cell)
@@ -5320,6 +5712,9 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 	if _dm() and _is_hidden(selected_cid) and eng.in_bounds(cell):
 		Session.request({"type": "dm_move_hidden", "cid": selected_cid, "to": cell})
 		return
+	# A chest, door, body or weapon on the ground: the click does its main verb (polish chat 1).
+	if not shift and not ctrl and not c.is_empty() and _can_control(c) and _use_thing_at(c, cell):
+		return
 	if c.is_empty() or not _can_control(c) or not eng.in_bounds(cell):
 		return
 	if Session.vstate.in_combat and not eng.is_turn_of(c) and not (_dm() and (free_move or shift)):
@@ -5327,6 +5722,228 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 		_flash("It's not %s's turn." % c.name)
 		return
 	Session.request({"type": "move", "cid": c.id, "to": cell, "free": free_move or shift})
+
+# ================================================================ using things on the map (polish chat 1)
+# One verb per object: a click on a chest, door, body or weapon does its main verb; right-click (a long press on a
+# phone) lists every verb that applies now. A locked chest or door asks: disarm first, pick, force or smash.
+
+func _classic_bar() -> bool:
+	if _classic < 0:
+		_classic = 1 if bool(_ui_get("classic_bar", false)) else 0
+	return _classic == 1
+
+## In the fight's turn order (a party member outside an Adventure fight moves and acts freely).
+func _in_fight(c: Dictionary) -> bool:
+	var st: Dictionary = Session.vstate
+	if not st.get("in_combat", false):
+		return false
+	return not (st.get("fight_only", false) and Adventure.on(st) and str(c.get("team", "")) == "party" and not c.get("id", "") in st.get("order", []))
+
+## Things the creature I play can use from where it stands (a chest, door, body or weapon within 10 ft, in sight):
+## the map frames them softly in gold, so the eye finds them (polish chat 5).
+func _refresh_usable() -> void:
+	var eng: CombatEngine = Session.vengine
+	var c: Dictionary = eng.C(control_cid)
+	var cells: Array = []
+	if not c.is_empty() and c.has("pos") and _can_control(c) and not (_in_fight(c) and not eng.is_turn_of(c)):
+		var near: Array = []
+		for o in Session.vstate.get("objects", []):
+			if o is Dictionary and o.get("pos", null) is Vector2i and _cheb(o.pos, c.pos) <= 2:
+				near.append(o.pos)
+		for b in MapObjects.corpses(eng):
+			var m: Dictionary = eng.C(str(b.cid))
+			if not m.is_empty() and m.get("pos", null) is Vector2i and _cheb(m.pos, c.pos) <= 2:
+				near.append(m.pos)
+		if not near.is_empty():
+			var acts: Array = eng.get_actions(c)
+			for p in near:
+				if cells.has(p) or not Fog.cell_visible(fog_view, eng, p):
+					continue
+				var r: Dictionary = MapObjects.verbs_at(eng, c, p, acts)
+				if not r.is_empty() and not r.main.is_empty() and r.main.get("reach", false):
+					cells.append(p)
+	if cells != map_view.usable_cells:
+		map_view.usable_cells = cells
+		map_view.queue_redraw()
+
+static func _cheb(a: Vector2i, b: Vector2i) -> int:
+	return maxi(absi(a.x - b.x), absi(a.y - b.y))
+
+## The pointer over something it can use: a brighter frame and the hand cursor.
+func _hover_usable(c: Dictionary, cell: Vector2i) -> void:
+	var on := false
+	if mode == "" and not c.is_empty() and _can_control(c) and _creature_at_pointer(cell).is_empty():
+		var eng: CombatEngine = Session.vengine
+		if eng.in_bounds(cell) and Fog.cell_visible(fog_view, eng, cell):
+			var r: Dictionary = MapObjects.verbs_at(eng, c, cell)
+			on = not r.is_empty() and not r.main.is_empty()
+	map_view.use_hover = cell if on else Vector2i(-1, -1)
+	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND if on else Input.CURSOR_ARROW)
+
+## A click on a thing: its main verb. False when the click should walk instead (nothing to use there, or in a
+## fight it's out of reach or not this creature's turn: the click moves, as before).
+func _use_thing_at(c: Dictionary, cell: Vector2i) -> bool:
+	var eng: CombatEngine = Session.vengine
+	if not eng.in_bounds(cell) or not Fog.cell_visible(fog_view, eng, cell):
+		return false
+	var r: Dictionary = MapObjects.verbs_at(eng, c, cell)
+	if r.is_empty() or r.main.is_empty():
+		return false
+	if _in_fight(c) and (not r.main.reach or not eng.is_turn_of(c)):
+		return false
+	_do_verb(c, r, r.main)
+	return true
+
+## Right-click or long press on a thing: the list of everything it can do now. False when there's nothing there.
+func _thing_menu(cell: Vector2i, at := Vector2(-1, -1)) -> bool:
+	var eng: CombatEngine = Session.vengine
+	var c: Dictionary = eng.C(control_cid)
+	if c.is_empty() or not _can_control(c) or not eng.in_bounds(cell) or not Fog.cell_visible(fog_view, eng, cell):
+		return false
+	if not _creature_at_pointer(cell).is_empty():
+		return false
+	var r: Dictionary = MapObjects.verbs_at(eng, c, cell)
+	if r.is_empty():
+		return false
+	_verb_menu(c, r, r.verbs, _thing_name(r), "menu", at)
+	return true
+
+func _thing_name(r: Dictionary) -> String:
+	var o: Dictionary = r.get("obj", {})
+	return str(o.get("name", "Body")) if str(o.get("k", "")) == "corpse" else MapObjects.name_of(o)
+
+## Do verb `v` on the thing in `r` (MapObjects.verbs_at): a prompt for a locked lid or a choice, else the request.
+func _do_verb(c: Dictionary, r: Dictionary, v: Dictionary) -> void:
+	var nm := _thing_name(r)
+	if v.get("locked", false):
+		Sfx.play("click", 0.0)
+		_flash("The %s is locked." % nm.to_lower())
+		_verb_menu(c, r, v.get("choices", []), "Locked: %s" % nm, "lock")
+		return
+	if v.has("choices"):
+		_verb_menu(c, r, v.choices, nm, "choice")
+		return
+	if not v.get("enabled", true):
+		Sfx.play("error", 0.0)
+		_flash(str(v.reason) if str(v.get("reason", "")) != "" else "%s can't do that now." % c.name)
+		return
+	if not v.get("reach", true) and _in_fight(c):
+		Sfx.play("error", 0.0)
+		_flash("The %s is out of reach." % nm.to_lower())
+		return
+	Sfx.play("click", 0.0)
+	if v.id == "stash":
+		if v.reach:
+			_open_stash(str(c.id), str(r.obj.id))
+		else:
+			_await_loot = {"obj": str(r.obj.id), "cid": str(c.id), "ms": Time.get_ticks_msec()}
+			Session.request({"type": "move", "cid": c.id, "to": r.cell})
+		return
+	Session.request({"type": "use_object", "cid": c.id, "aid": v.id, "at": v.get("cell", r.cell), "walk": true, "window": true})
+	if v.base in ["obj_open", "obj_picklock", "obj_force"] and str(r.obj.get("k", "")) != "corpse":
+		_await_loot = {"obj": str(r.obj.get("id", "")), "cid": str(c.id), "ms": Time.get_ticks_msec()}
+	elif v.base == "obj_search":
+		_await_loot = {"body": str(r.obj.get("cid", "")), "cid": str(c.id), "ms": Time.get_ticks_msec()}
+
+## The small list by the pointer. kind: "menu" (everything, plus Inspect), "lock" (a locked lid's choices),
+## "choice" (Wield or Pack), "attack" (the ways to break it).
+func _verb_menu(c: Dictionary, r: Dictionary, verbs: Array, title: String, kind := "menu", at := Vector2(-1, -1)) -> PopupMenu:
+	var pm := PopupMenu.new()
+	pm.name = "VerbMenu"
+	pm.add_theme_font_size_override("font_size", 18 if OS.has_feature("mobile") else 15)
+	pm.add_separator(title)
+	var picks: Array = []
+	var fighting := _in_fight(c)
+	var attack: Array = []
+	for v in verbs:
+		if kind == "menu" and v.get("group", "") == "attack":
+			attack.append(v)
+			continue
+		picks.append({"v": v})
+		var txt := "%s  %s" % [str(v.get("icon", "•")), str(v.label)]
+		if kind == "lock" and v.get("small", false):
+			txt = "      %s" % str(v.label)
+		pm.add_item(txt, picks.size() - 1)
+		var why := ""
+		if not v.get("enabled", true):
+			why = str(v.get("reason", ""))
+			if why == "":
+				why = "not now"
+		elif not v.get("reach", true) and fighting:
+			why = "out of reach"
+		if why != "" and not v.has("choices"):
+			var idx := pm.get_item_index(picks.size() - 1)
+			pm.set_item_disabled(idx, true)
+			pm.set_item_text(idx, "%s  (%s)" % [txt, why])
+	if attack.size() == 1:
+		picks.append({"v": attack[0]})
+		pm.add_item("%s  %s" % [str(attack[0].icon), str(attack[0].label)], picks.size() - 1)
+	elif attack.size() > 1:
+		picks.append({"sub": attack})
+		pm.add_item("⚔  Attack it…", picks.size() - 1)
+	if kind == "menu":
+		picks.append({"inspect": true})
+		pm.add_item("🔍  Inspect", picks.size() - 1)
+	elif kind == "lock":
+		if verbs.is_empty():
+			pm.add_item("Nothing %s can do about the lock" % str(c.get("name", "")), -1)
+		picks.append({"cancel": true})
+		pm.add_item("Leave it shut", picks.size() - 1)
+	pm.id_pressed.connect(func(i: int):
+		if i < 0 or i >= picks.size():
+			return
+		var p: Dictionary = picks[i]
+		if p.has("sub"):
+			_verb_menu.call_deferred(c, r, p.sub, "Attack the %s" % title.to_lower(), "attack", at)
+		elif p.has("inspect"):
+			_inspect_thing(r)
+		elif p.has("v"):
+			_do_verb(c, r, p.v))
+	pm.popup_hide.connect(pm.queue_free)
+	ui.add_child(pm)
+	# Beside the thing itself (just right of its square), so a prompt never opens far from what it's about.
+	var pos: Vector2 = at if at.x >= 0 else get_viewport().get_canvas_transform() * ((Vector2(r.get("cell", Vector2i.ZERO)) + Vector2(1.05, 0.0)) * CELL)
+	pm.popup(Rect2i(Vector2i(pos), Vector2i(260, 0)))
+	return pm
+
+## What the thing is, in the log and as a tip (Inspect).
+func _inspect_thing(r: Dictionary) -> void:
+	var o: Dictionary = r.get("obj", {})
+	var txt := ""
+	if str(o.get("k", "")) == "corpse":
+		var m: Dictionary = Session.vengine.C(str(o.get("cid", "")))
+		txt = "[b]%s[/b]" % _bb(str(o.get("name", "Body"))) + ("\n" + _creature_tip(m) if not m.is_empty() else "")
+	else:
+		txt = MapObjects.tip(o, _dm())
+	_show_tip(txt)
+	log_rt.append_text("\n" + txt)
+
+## The loot window for a chest just opened or a body just searched from the map, once the server's answer shows it.
+func _check_await_loot() -> void:
+	if _await_loot.is_empty():
+		return
+	if Time.get_ticks_msec() - int(_await_loot.get("ms", 0)) > 8000:
+		_await_loot = {}
+		return
+	var eng: CombatEngine = Session.vengine
+	var c: Dictionary = eng.C(str(_await_loot.cid))
+	if c.is_empty():
+		_await_loot = {}
+		return
+	var found: Dictionary = {}
+	if _await_loot.has("obj"):
+		var o := MapObjects.by_id(Session.vstate, str(_await_loot.obj))
+		if not o.is_empty() and MapObjects.is_storage(o) and (str(o.get("k", "")) == "stash" or not MapObjects.store_empty(o)) and MapObjects._in_reach(eng, c, o, 5):
+			found = o
+	elif _await_loot.has("body"):
+		var m: Dictionary = eng.C(str(_await_loot.body))
+		if not m.is_empty():
+			for q in MapObjects.list(Session.vstate):
+				if str(q.get("k", "")) == "pile" and MapObjects.is_storage(q) and q.pos in eng.occupied_cells(m):
+					found = q
+	if not found.is_empty():
+		_await_loot = {}
+		_open_stash(str(c.id), str(found.id))
 
 func _target_click(cell: Vector2i) -> void:
 	var eng: CombatEngine = Session.vengine
@@ -5396,6 +6013,7 @@ func _show_banner(text: String) -> void:
 
 func _flash(text: String) -> void:
 	log_rt.append_text("\n[color=#a59cb5][i]%s[/i][/color]" % text)
+	_phone_flash(text)
 
 func _leave() -> void:
 	Session.leave()
@@ -5435,7 +6053,7 @@ func _open_inventory(cid: String) -> DialogPanel:
 	inv_cid = cid
 	var mine := _can_control(c)
 	inv_win = DialogPanel.new("Inventory — %s" % c.name, Vector2(660, 660))
-	var note := "Drawing a weapon is your free object interaction; a shield takes an action. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
+	var note := "Drawing or putting away a weapon is an object interaction (one free a turn, each more an action); a shield on or off takes an action; dropping is free. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
 	inv_panel = InventoryPanel.new(func(): return Session.vengine.C(inv_cid), _inv_opts(cid, mine, note))
 	_wire_inventory(inv_panel, func(): return inv_cid)
 	var sc = UIKit.scroll(inv_panel)
@@ -5501,7 +6119,10 @@ func _open_stash(cid: String, oid: String) -> DialogPanel:
 		q.type = "stash"
 		q.cid = stash_cid
 		q.obj = stash_obj
-		Session.request(q))
+		Session.request(q)
+		# Took the lot: nothing more to choose, so the loot window gets out of the way.
+		if str(q.get("op", "")) == "take_all" and is_instance_valid(stash_win):
+			stash_win.close())
 	var sc = UIKit.scroll(stash_panel)
 	UIKit.expand(sc, true, true)
 	stash_win.body.add_child(sc)
@@ -5609,7 +6230,13 @@ func _follow_button(c: Dictionary) -> Button:
 		txt = "👣 After %s, %d ft" % [str(lead.name).split(" ")[0], Follow.gap_of(c)]
 	elif not behind.is_empty():
 		txt = "👣 Leading %d" % behind.size()
+	elif c.get("stay", false):
+		txt = "👣 Staying put"
+	elif Follow.party_on(Session.state) and str(c.get("team", "")) == "party":
+		txt = "👣 With the party"
 	var tip := "Marching order: follow another party member. When it walks outside combat, %s walks after it along its trail and stops that far behind; whoever follows %s comes next. Set up a column (front, middle, rear) and walk only the leader." % [c.name, c.name]
+	if Follow.party_on(Session.state):
+		tip = "The party keeps together: whoever you walk outside a fight leads, and the rest of your party comes along behind. Pick Stay put to leave %s where it is, or set up a column by hand.\n" % c.name + tip
 	if not behind.is_empty():
 		tip += "\nFollowing %s: %s." % [c.name, ", ".join(behind)]
 	if Session.state.in_combat:
@@ -5644,6 +6271,13 @@ func _follow_menu(cid: String) -> void:
 			pm.set_item_tooltip(idx, why)
 	if not lead.is_empty():
 		pm.add_item("Stop following", 1)
+	pm.add_check_item("Stay put while the others walk", 3)
+	pm.set_item_checked(pm.get_item_index(3), c.get("stay", false))
+	pm.set_item_tooltip(pm.get_item_index(3), "%s stays where it is when you walk someone else; walk it yourself whenever you like." % c.name)
+	if Session.is_dm():
+		pm.add_check_item("Whole party keeps together", 4)
+		pm.set_item_checked(pm.get_item_index(4), Follow.party_on(Session.state))
+		pm.set_item_tooltip(pm.get_item_index(4), "On: whoever you walk outside a fight leads, and the rest of the party you control comes along behind, nearest first. Off: each hero walks alone unless it follows someone.")
 	pm.add_separator("Distance behind")
 	for i in Follow.GAPS.size():
 		var g: int = Follow.GAPS[i]
@@ -5667,7 +6301,32 @@ func _follow_menu(cid: String) -> void:
 			Session.request({"type": "follow", "cid": cid, "leader": ""})
 		elif id == 2:
 			Session.request({"type": "form_column", "cid": cid, "gap": follow_gap})
+		elif id == 3:
+			Session.request({"type": "stay", "cid": cid, "on": not Session.vengine.C(cid).get("stay", false)})
+		elif id == 4:
+			Session.request({"type": "party_follow", "on": not Follow.party_on(Session.state)})
 		pm.hide())
+	pm.popup_hide.connect(pm.queue_free)
+	ui.add_child(pm)
+	pm.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i.ZERO))
+
+## Road travel (Adventure "travelling by road"): the towns the party has been to that a road reaches from here.
+func _travel_menu(cid: String) -> void:
+	var c: Dictionary = Session.vengine.C(cid)
+	var origin: Dictionary = Adventure.travel_origin(Session.state, c)
+	var opts: Array = Adventure.travel_options(Session.state.stream, origin)
+	var pm := PopupMenu.new()
+	pm.add_theme_font_size_override("font_size", 15)
+	pm.add_separator("Take the road to…")
+	if opts.is_empty():
+		pm.add_item("No town you've been to is on a road from here yet", 0)
+		pm.set_item_disabled(0, true)
+	for i in mini(opts.size(), 30):
+		var r: Dictionary = opts[i]
+		pm.add_item("%s  —  %s" % [str(r.name), Adventure.travel_text(r)], 100 + i)
+	pm.id_pressed.connect(func(id: int):
+		if id >= 100:
+			Session.request({"type": "road_travel", "cid": cid, "to": str(opts[id - 100].key)}))
 	pm.popup_hide.connect(pm.queue_free)
 	ui.add_child(pm)
 	pm.popup(Rect2i(Vector2i(get_viewport().get_mouse_position()), Vector2i.ZERO))
@@ -5875,6 +6534,7 @@ func _mark_quests_btn() -> void:
 
 ## Keep open inventory and shop windows in step with the game (only rebuilt when something changed).
 func _refresh_gear_windows() -> void:
+	_check_await_loot()
 	if is_instance_valid(inv_win):
 		if Session.vengine.C(inv_cid).is_empty():
 			inv_win.close()
@@ -6387,12 +7047,16 @@ func _rest_mine() -> Array:
 
 func _open_restcast() -> void:
 	if is_instance_valid(rest_win) and not rest_win.is_queued_for_deletion():
+		if rest_win.minimized:
+			rest_win.set_minimized(false)
 		_fill_restcast()
 		return
 	rest_win = DialogPanel.new("🌙 Restcasting", Vector2(720, 640))
+	# Everything scrolls except the ✔ Finish / ✖ Interrupt row, pinned at the bottom so it's always on screen.
 	var v = UIKit.vbox(8)
-	UIKit.expand(v, true, true)
-	rest_win.body.add_child(v)
+	var vsc = UIKit.scroll(v)
+	vsc.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	rest_win.body.add_child(vsc)
 	var intro = UIKit.lbl("The hours of the rest have passed. Before it ends, each resting character may spend up to 59:59 on strenuous activity: casting spells, downtime, fighting. A full hour interrupts the rest (PHB p.186). Slots spent now come back when the rest is finished, and spells cast now last from now (Goodberry's berries keep 24 hours, Mage Armor's 8 hours and Longstrider's hour start now, Aid...). Rituals need no slot but take 10 minutes longer.", 13, UIKit.MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	v.add_child(intro)
@@ -6474,7 +7138,7 @@ func _open_restcast() -> void:
 		Session.request({"type": "rest_end", "cid": _rest_end_cid()}), "End the rest now: everyone who rested gets its benefits (slots, hit points, features). Do this when every caster is done.")))
 	rest_end_row.add_child(UIKit.expand(UIKit.btn("✖ Interrupt", func():
 		Session.request({"type": "rest_end", "cid": _rest_end_cid(), "interrupt": true}), "Call the rest off: the hours are gone and nobody recovers anything.")))
-	v.add_child(rest_end_row)
+	rest_win.body.add_child(rest_end_row)
 	ui.add_child(rest_win)
 	_fill_restcast()
 
@@ -6646,3 +7310,743 @@ func _refresh_restcast() -> void:
 		if key != str(rest_win.get_meta("key", "")):
 			rest_win.set_meta("key", key)
 			_fill_restcast()
+
+# ================================================================ hints, the opening and the roll toast (polish chat 4)
+
+var hint_card: PanelContainer
+var hint_head: Label
+var hint_lbl: RichTextLabel
+var hint_got: Button
+var hint_off: Button
+var hint_skip: Button
+var hint_queue: Array = []   # [[id, fill]] waiting their turn (Hints.detect)
+var hint_now := ""           # the hint showing: an id, "intro" (the opening's step), or ""
+var _hint_memo := {}
+var goal_ring: Node2D
+var _goal_tw: Tween
+var _hint_arrows := false    # the first turn: arrows on an attack and on End Turn
+
+## After every state: the opening's goal ring, new hints, and the card.
+func _hint_tick(events: Array) -> void:
+	var st: Dictionary = Session.vstate
+	_update_goal_ring()
+	# Once the opening is over (finished or skipped) this player isn't offered it again.
+	if Opening.on(st.get("stream", {})) and not Opening.active(st.stream) and not _test_run() and not Hints.intro_done():
+		Hints.set_intro_done(true)
+	var skip := {}
+	for h in hint_queue:
+		skip[h[0]] = true
+	if hint_now != "":
+		skip[hint_now] = true
+	var due: Array = Hints.detect(st, Session.vengine, func(c): return _can_control(c), _hint_memo, events, skip)
+	if Hints.enabled() and _tips_on():
+		hint_queue.append_array(due)
+	else:
+		hint_queue.clear()
+	_show_next_hint()
+
+## The card shows the next hint waiting, else the opening's step, else nothing. A hint stays until Got it.
+func _show_next_hint() -> void:
+	if hint_now != "" and hint_now != "intro":
+		_place_hint()
+		return
+	if not hint_queue.is_empty():
+		var h: Array = hint_queue.pop_front()
+		Hints.mark(str(h[0]), not _test_run())
+		_show_hint(str(h[0]), Hints.text(str(h[0]), h[1]))
+		return
+	var st: Dictionary = Session.vstate
+	if Opening.active(st.get("stream", {})):
+		_show_hint("intro", Opening.step_text(st))
+		return
+	_hide_hint()
+
+func _show_hint(id: String, text: String) -> void:
+	if hint_card == null:
+		_build_hint_card()
+	hint_now = id
+	var intro := id == "intro"
+	hint_head.text = ("Intro %d/6" % Opening.step_no(Session.vstate.stream)) if intro else "💡 Tip"
+	hint_lbl.text = text
+	hint_got.visible = not intro
+	hint_off.visible = not intro
+	hint_skip.visible = intro and Session.is_server()
+	hint_card.visible = true
+	if id == "your_turn":
+		_hint_arrows = true
+		_refresh_hotbar()
+	_place_hint()
+
+func _hide_hint() -> void:
+	hint_now = ""
+	if hint_card != null:
+		hint_card.visible = false
+
+## Got it: the next hint (or the opening's step), and the first-turn arrows go.
+func _hint_dismiss() -> void:
+	Sfx.play("click", 0.0)
+	if hint_now == "your_turn" and _hint_arrows:
+		_hint_arrows = false
+		_refresh_hotbar()
+	hint_now = ""
+	_show_next_hint()
+
+func _build_hint_card() -> void:
+	hint_card = UIKit.panel(null, Color("#2a2338"), UIKit.GOLD)
+	hint_card.name = "HintCard"
+	var h := UIKit.hbox(12)
+	hint_head = UIKit.lbl("💡 Tip", 15, UIKit.GOLD)
+	hint_head.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	h.add_child(hint_head)
+	hint_lbl = RichTextLabel.new()
+	hint_lbl.bbcode_enabled = true
+	hint_lbl.fit_content = true
+	hint_lbl.scroll_active = false
+	hint_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	hint_lbl.custom_minimum_size = Vector2(380, 0)
+	hint_lbl.add_theme_font_size_override("normal_font_size", 16)
+	hint_lbl.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hint_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	h.add_child(hint_lbl)
+	var bv := UIKit.vbox(4)
+	bv.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hint_got = UIKit.btn("Got it", _hint_dismiss, "Hide this hint. It won't come again.")
+	hint_got.add_theme_color_override("font_color", UIKit.GOLD)
+	bv.add_child(hint_got)
+	hint_off = UIKit.btn("Turn hints off", func():
+		_set_tips(false)
+		hint_queue.clear()
+		_hint_dismiss(), "No more hints or beginner tips. Options (or ☰ View) turns them back on.")
+	hint_off.flat = true
+	hint_off.add_theme_font_size_override("font_size", 12)
+	bv.add_child(hint_off)
+	hint_skip = UIKit.btn("Skip the intro", _skip_intro, "End the intro here and carry on in the open world. It won't be offered again.")
+	hint_skip.flat = true
+	hint_skip.add_theme_font_size_override("font_size", 13)
+	bv.add_child(hint_skip)
+	h.add_child(bv)
+	hint_card.add_child(h)
+	hint_card.resized.connect(_place_hint)
+	ui.add_child(hint_card)
+
+## The card sits over the map, centred just above the bottom bar.
+func _place_hint() -> void:
+	if hint_card == null or not hint_card.visible or bottom_bar == null:
+		return
+	hint_card.reset_size()
+	var vp := ui.get_viewport_rect().size
+	var left := _left_edge()
+	var right := _right_edge()
+	var w := minf(hint_card.size.x, right - left - 16.0)
+	hint_card.position = Vector2(left + maxf(8.0, (right - left - w) * 0.5), _map_bottom() - hint_card.size.y - 14.0)
+
+func _skip_intro() -> void:
+	Sfx.play("click", 0.0)
+	Session.request({"type": "intro_skip"})
+	if not _test_run():
+		Hints.set_intro_done(true)
+
+## The opening's goal: a pulsing gold ring on the cell its step points at (the road, the villager, the shed door,
+## the chest).
+func _update_goal_ring() -> void:
+	var p := Opening.goal_cell(Session.vstate)
+	if p.x < 0:
+		if goal_ring != null:
+			goal_ring.visible = false
+		return
+	if goal_ring == null:
+		goal_ring = Node2D.new()
+		goal_ring.name = "GoalRing"
+		goal_ring.draw.connect(func():
+			goal_ring.draw_arc(Vector2.ZERO, CELL * 0.62, 0.0, TAU, 48, Color("#ffd166"), 4.0, true)
+			goal_ring.draw_arc(Vector2.ZERO, CELL * 0.44, 0.0, TAU, 40, Color(1.0, 0.82, 0.4, 0.55), 2.0, true))
+		map_view.add_child(goal_ring)
+		_goal_tw = create_tween().set_loops()
+		_goal_tw.tween_property(goal_ring, "scale", Vector2.ONE * 1.18, 0.6).set_trans(Tween.TRANS_SINE)
+		_goal_tw.parallel().tween_property(goal_ring, "modulate:a", 0.55, 0.6)
+		_goal_tw.tween_property(goal_ring, "scale", Vector2.ONE, 0.6).set_trans(Tween.TRANS_SINE)
+		_goal_tw.parallel().tween_property(goal_ring, "modulate:a", 1.0, 0.6)
+	goal_ring.visible = true
+	goal_ring.position = Vector2(p) * CELL + Vector2(CELL, CELL) * 0.5
+
+## A d20 roll as one line by the roller's token ("Longsword: d20 14 + 5 = 19 vs AC 15: Hit"), fading after
+## 1.5 s. Returns whether it was a natural 20 (a big moment: the caller holds a little longer).
+func _roll_toast(e: Dictionary) -> bool:
+	if not Hints.toast_on():
+		return false
+	var txt := Hints.roll_text(e)
+	if txt == "":
+		return false
+	var roller: Dictionary = _find(str(e.get("cid", "")))
+	var target: Dictionary = _find(str(e.get("tid", "")))
+	var tk = tokens.get(str(e.get("cid", "")))
+	var mine_target: bool = not target.is_empty() and int(target.get("owner", 0)) == Session.my_peer()
+	if roller.is_empty() or tk == null or (not tk.visible and not mine_target):
+		return false
+	var big := Hints.nat20(e)
+	var res := str(e.get("result", ""))
+	var col := UIKit.GOLD if big or res == "CRIT" else (Color("#9fe6a8") if res in ["HIT", "SUCCESS"] else (Color("#ff9c8f") if res in ["MISS", "FAIL"] else UIKit.INK))
+	var pc := PanelContainer.new()
+	pc.add_theme_stylebox_override("panel", UIKit.sb(Color(0.08, 0.06, 0.12, 0.88), col, 2 if big else 1, 6, 6))
+	var l := UIKit.lbl(txt, 17 if big else 14, col)
+	pc.add_child(l)
+	pc.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	pc.z_index = 60
+	pc.name = "RollToast"
+	fx_root.add_child(pc)
+	pc.reset_size()
+	# Stack over any toast still showing on the same token.
+	var n := 0
+	for other in fx_root.get_children():
+		if other != pc and other.has_meta("toast_cid") and str(other.get_meta("toast_cid")) == str(e.cid):
+			n += 1
+	pc.set_meta("toast_cid", str(e.cid))
+	pc.position = tk.position + Vector2(CELL * 0.5 - pc.size.x * 0.5, -pc.size.y - 6.0 - n * (pc.size.y + 2.0))
+	pc.modulate.a = 0.0
+	var tw := create_tween()
+	tw.tween_property(pc, "modulate:a", 1.0, 0.1)
+	tw.tween_interval(1.5 if not big else 2.0)
+	tw.tween_property(pc, "modulate:a", 0.0, 0.4)
+	tw.tween_callback(pc.queue_free)
+	return big
+
+# ================================================================ phones (polish chat 6)
+# Below UIKit.COMPACT_W x COMPACT_H design pixels (after the phone's extra size) the screen turns map-first: the top
+# bar keeps the initiative, 🌍 Map, End Turn and a ☰ menu; the hotbar is one row of big buttons with a More drawer;
+# the details, log, chat and the character card fold into a pull-up sheet just above the bar. On any screen a tap
+# (or click) on an enemy opens a small card with the odds and an Attack button, and on a touch screen a move in a
+# fight shows its path with a ✓ Move here button at the end.
+
+func _build_phone_bits() -> void:
+	# The More drawer: every action of the chosen tab, over the map just above the bar.
+	more_drawer = UIKit.panel(null, Color("#17131f"), UIKit.GOLD_SOFT)
+	more_drawer.name = "MoreDrawer"
+	var dv := UIKit.vbox(6)
+	more_drawer.add_child(dv)
+	drawer_tabs = UIKit.hbox(4)
+	var dts := ScrollContainer.new()
+	dts.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	dts.add_child(drawer_tabs)
+	dts.custom_minimum_size = Vector2(0, 48)
+	dv.add_child(dts)
+	for cat in [["all", "All"], ["attack", "Attacks"], ["spell", "Spells"], ["feature", "Features"], ["basic", "Actions"], ["toggle", "Options"]]:
+		var key: String = cat[0]
+		var b := UIKit.btn(cat[1], func(): hot_cat = key; Sfx.play("click", 0.0); _refresh_hotbar())
+		b.toggle_mode = true
+		b.set_meta("cat", key)
+		drawer_tabs.add_child(b)
+	more_flow = HFlowContainer.new()
+	more_flow.add_theme_constant_override("h_separation", 6)
+	more_flow.add_theme_constant_override("v_separation", 6)
+	var msc := UIKit.scroll(more_flow)
+	UIKit.expand(msc, true, true)
+	dv.add_child(msc)
+	more_drawer.visible = false
+	ui.add_child(more_drawer)
+	# The latest note from the log, over the map for a moment (the log itself is folded into the sheet).
+	flash_lbl = UIKit.lbl("", 16, Color.WHITE)
+	flash_lbl.name = "PhoneFlash"
+	flash_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	flash_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	flash_lbl.add_theme_stylebox_override("normal", UIKit.sb(Color(0.05, 0.03, 0.09, 0.85), UIKit.GOLD_SOFT, 1, 6, 10))
+	flash_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	flash_lbl.visible = false
+	flash_lbl.z_index = 15
+	ui.add_child(flash_lbl)
+	# Touch: ✓ Move here (or Cast here) at the end of a previewed path or area.
+	move_ok_btn = UIKit.btn("✓ Move here", _press_move_ok, "Do it: move along the path shown (or tap the same square again)")
+	move_ok_btn.name = "MoveHere"
+	move_ok_btn.custom_minimum_size = Vector2(0, 48)
+	move_ok_btn.add_theme_font_size_override("font_size", 18)
+	move_ok_btn.add_theme_color_override("font_color", UIKit.GOLD)
+	move_ok_btn.add_theme_stylebox_override("normal", UIKit.sb(Color(0.08, 0.06, 0.12, 0.94), UIKit.GOLD, 2, 8, 12))
+	move_ok_btn.z_index = 20
+	move_ok_btn.visible = false
+	ui.add_child(move_ok_btn)
+
+## The phone layout is wanted: a forced test setting, or a narrow or short screen.
+func _want_compact() -> bool:
+	if force_compact >= 0:
+		return force_compact == 1
+	return UIKit.is_compact(ui.get_viewport_rect().size)
+
+## Re-checks the screen shape (the phone turned, the window resized) and switches layouts if needed.
+func _check_compact() -> void:
+	if _want_compact() != compact:
+		_apply_compact(not compact)
+		_apply_panels()
+
+## Moves the HUD's pieces between the desktop and phone layouts. Nothing is rebuilt: the same buttons change place.
+func _apply_compact(on: bool) -> void:
+	compact = on
+	ui.theme = UIKit.touch_theme() if (on or UIKit.wants_touch()) else UIKit.theme()
+	title_box.visible = not on
+	top_btns.visible = not on
+	phone_row.visible = on
+	if on:
+		world_btn.set_meta("home_index", world_btn.get_index())
+		world_btn.reparent(phone_row, false)
+		end_btn.reparent(phone_row, false)
+		view_menu.reparent(phone_row, false)
+		view_menu.text = "☰"
+		view_menu.custom_minimum_size = Vector2(PHONE_BTN_H, 0)
+		world_btn.size_flags_horizontal = Control.SIZE_FILL
+		end_btn.custom_minimum_size = Vector2(0, PHONE_BTN_H - 8)
+		card_box.reparent(sheet_top, false)
+		econ_col.reparent(sheet_top, false)
+		bottom_bar.offset_top = -(PHONE_BTN_H + 24)
+	else:
+		world_btn.reparent(top_row, false)
+		top_row.move_child(world_btn, mini(int(world_btn.get_meta("home_index", top_row.get_child_count() - 1)), top_row.get_child_count() - 1))
+		UIKit.expand(world_btn)
+		view_menu.reparent(top_row, false)
+		view_menu.text = "☰ View"
+		view_menu.custom_minimum_size = Vector2.ZERO
+		end_btn.reparent(econ_col, false)
+		econ_col.move_child(end_btn, mini(1, econ_col.get_child_count() - 1))
+		end_btn.custom_minimum_size = Vector2(0, 44)
+		card_box.reparent(bar_row, false)
+		bar_row.move_child(card_box, 0)
+		econ_col.reparent(bar_row, false)
+		bottom_bar.offset_top = -BOTTOM_H
+	Hints.touch_ui = on or OS.has_feature("mobile")
+	_inspect_key = "~"   # the turn guide says tap, not click
+	cat_row.visible = not on
+	hot_scroll.visible = not on
+	phone_bar.visible = on
+	right_head.visible = not on
+	sheet_handle.visible = on
+	sheet_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO if on else ScrollContainer.SCROLL_MODE_DISABLED
+	# The details and log need less room in the sheet than in the desktop column.
+	var isc := sheet_body.get_node_or_null("InspectScroll") as Control
+	if isc != null:
+		isc.custom_minimum_size.y = 90 if on else 250
+	log_rt.custom_minimum_size.y = 50 if on else 80
+	if dice_tray != null:
+		dice_tray.visible = not on and bool(_ui_get("dice_tray", true))
+	if not on:
+		_set_drawer(false)
+		_close_flash()
+	_set_sheet(sheet_open if on else false)
+	_refresh_hotbar()
+
+## Pulls the sheet up or down (phone layout only; on a desktop the column always shows its contents).
+func _set_sheet(on: bool) -> void:
+	sheet_open = on and compact
+	sheet_scroll.visible = sheet_open or not compact
+	sheet_body.visible = sheet_open or not compact
+	sheet_top.visible = sheet_open
+	if sheet_open:
+		_set_drawer(false)
+	_paint_handle()
+	_layout_hud()
+
+## The handle says who is selected and how they stand, so the sheet can stay down most of the time.
+func _paint_handle() -> void:
+	if sheet_handle == null:
+		return
+	var c: Dictionary = Session.vengine.C(control_cid)
+	var who := ""
+	if not c.is_empty():
+		who = "%s  HP %d/%d  ·  " % [str(c.name), maxi(0, int(c.hp)), int(c.max_hp)]
+	sheet_handle.text = ("▾  " if sheet_open else "▴  ") + who + ("Hide details" if sheet_open else "Details · log")
+
+## Lays out the sheet over the bottom bar (called from _layout_hud on a phone).
+func _layout_sheet(vp: Vector2, top_h: float) -> void:
+	var bottom_h := _bottom_h()
+	var avail := vp.y - bottom_h - top_h - 12.0
+	var h := float(SHEET_HANDLE_H)
+	if sheet_open:
+		h = avail if vp.y < 700.0 else minf(vp.y * 0.62, avail)
+	right_panel.anchor_left = 0.0
+	right_panel.anchor_right = 1.0
+	right_panel.anchor_top = 1.0
+	right_panel.anchor_bottom = 1.0
+	right_panel.offset_left = 6.0
+	right_panel.offset_right = -6.0
+	right_panel.offset_bottom = -bottom_h - 2.0
+	right_panel.offset_top = right_panel.offset_bottom - h
+	right_panel.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	if more_drawer != null and more_drawer.visible:
+		# As tall as its buttons need (the flow wraps at the drawer's width), up to half the screen.
+		more_flow.custom_minimum_size.x = 0
+		var need: float = 48.0 + 6.0 + _flow_height(more_flow, vp.x - 40.0) + 26.0
+		var dh := minf(minf(vp.y * 0.5, avail), need)
+		more_drawer.position = Vector2(6.0, vp.y - bottom_h - dh - 2.0)
+		more_drawer.size = Vector2(vp.x - 12.0, dh)
+
+## How tall an HFlowContainer's children wrap to at width `w`.
+func _flow_height(flow: HFlowContainer, w: float) -> float:
+	var sep_h := float(flow.get_theme_constant("h_separation"))
+	var sep_v := float(flow.get_theme_constant("v_separation"))
+	var x := 0.0
+	var line_h := 0.0
+	var total := 0.0
+	for ch in flow.get_children():
+		if not ch is Control or not ch.visible:
+			continue
+		var m: Vector2 = ch.get_combined_minimum_size()
+		if x > 0.0 and x + m.x > w:
+			total += line_h + sep_v
+			x = 0.0
+			line_h = 0.0
+		x += m.x + sep_h
+		line_h = maxf(line_h, m.y)
+	return total + line_h
+
+## The desktop column, back on the right.
+func _layout_column(top_h: float) -> void:
+	right_panel.anchor_left = 1.0
+	right_panel.anchor_right = 1.0
+	right_panel.anchor_top = 0.0
+	right_panel.anchor_bottom = 1.0
+	right_panel.offset_left = -RIGHT_W
+	right_panel.offset_right = 0.0
+	right_panel.offset_bottom = 0.0
+	right_panel.offset_top = top_h + 6
+	right_panel.grow_vertical = Control.GROW_DIRECTION_END
+
+## The lowest point of the open map: above the bottom bar, and above the sheet's handle on a phone.
+func _map_bottom() -> float:
+	var vp := ui.get_viewport_rect().size
+	var y := vp.y - _bottom_h()
+	if compact and right_panel.visible:
+		y -= (right_panel.offset_bottom - right_panel.offset_top) + 2.0
+	if compact and more_drawer != null and more_drawer.visible:
+		y = minf(y, more_drawer.position.y - 2.0)
+	return y
+
+## The bottom bar's height, including a change of its offsets this frame (its size catches up a frame later).
+func _bottom_h() -> float:
+	return maxf(maxf(bottom_bar.size.y, -bottom_bar.offset_top), bottom_bar.get_combined_minimum_size().y)
+
+# ---------------------------------------------------------------- phone hotbar
+
+## The More drawer (phone): open or closed.
+func _set_drawer(on: bool) -> void:
+	more_open = on and compact
+	if more_drawer == null:
+		return
+	more_drawer.visible = more_open
+	if more_open and sheet_open:
+		_set_sheet(false)
+	if more_open:
+		_layout_hud()
+
+## One row of big buttons (the All tab's main bar) and a More button for the drawer.
+func _refresh_phone_bar(actions: Array, arrows: bool) -> void:
+	var in_combat: bool = bool(Session.vstate.get("in_combat", false))
+	var plan: Dictionary = HotbarPlan.build(actions, "all", _classic_bar(), in_combat)
+	var n := 0
+	var arrowed := false
+	for e in plan.main:
+		var arrow_it: bool = arrows and not arrowed and str(e.a.get("cat", "")) == "attack" and e.a.get("enabled", true)
+		arrowed = arrowed or arrow_it
+		_add_hot_entry(hot_row, e, n, arrow_it, PHONE_BTN_H)
+		n += 1
+	var more_n: int = plan.more.size() + (1 if HotbarPlan.has_options(actions) else 0)
+	var mb := UIKit.btn("✕ Close" if more_open else ("⋯ More" + (" (%d)" % more_n if more_n > 0 else "")), func(): Sfx.play("click", 0.0); _set_drawer(not more_open); _refresh_hotbar(),
+		"Every action, by kind: attacks, spells, features, actions and switches")
+	mb.name = "PhoneMore"
+	mb.set_meta("aux", true)
+	mb.custom_minimum_size = Vector2(0, PHONE_BTN_H)
+	phone_more_box.add_child(mb)
+	if more_open:
+		_fill_drawer(actions, in_combat)
+
+func _fill_drawer(actions: Array, in_combat: bool) -> void:
+	UIKit.clear(more_flow)
+	var any_toggle: bool = actions.any(func(a): return str(a.get("kind", "")) == "toggle")
+	if hot_cat == "toggle" and not any_toggle:
+		hot_cat = "all"
+	for b in drawer_tabs.get_children():
+		b.button_pressed = b.get_meta("cat") == hot_cat
+		if b.get_meta("cat") == "toggle":
+			b.visible = any_toggle
+	var plan: Dictionary = HotbarPlan.build(actions, hot_cat, _classic_bar(), in_combat)
+	var n := 10
+	for e in plan.main + plan.more:
+		_add_hot_entry(more_flow, e, n, false, PHONE_BTN_H - 6)
+		n += 1
+	if more_flow.get_child_count() == 0:
+		more_flow.add_child(UIKit.lbl("Nothing here right now.", 15, UIKit.MUTED))
+
+## One action button (or a button with its ▾) added to `parent`. `n` under 10 gets a number key.
+func _add_hot_entry(parent: Container, e: Dictionary, n: int, arrow_it: bool, h := 34) -> Button:
+	var b := _hot_button(e.a, n)
+	b.custom_minimum_size.y = h
+	if arrow_it:
+		b.text = "▶ " + b.text
+		b.add_theme_color_override("font_color", UIKit.GOLD)
+		b.name = "ArrowedAttack"
+	var ent: Dictionary = e
+	var in_drawer: bool = parent == more_flow
+	b.pressed.connect(func():
+		Sfx.play("select", 0.0)
+		if in_drawer and ent.a.get("kind", "") != "toggle":
+			_set_drawer(false)
+		_press_entry(ent))
+	if e.split:
+		# Dash / Disengage / Hide with a bonus-action copy: the ▾ spends the action instead (or the other way round).
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 0)
+		row.add_child(b)
+		var arrow := UIKit.btn("▾", func(): _variant_menu(ent), "Choose how to %s: with your bonus action or your action." % str(e.a.name))
+		arrow.set_meta("aux", true)
+		arrow.custom_minimum_size = Vector2(28 if h <= 34 else 40, h)
+		row.add_child(arrow)
+		parent.add_child(row)
+	else:
+		parent.add_child(b)
+	return b
+
+# ---------------------------------------------------------------- phone ☰ menu and the flash line
+
+## The top-bar buttons a phone folds into the ☰ menu (those showing right now).
+func _menu_buttons() -> Array:
+	var out: Array = []
+	for b in top_row.get_children():
+		if b is Button and not b is MenuButton and b.visible:
+			out.append(b)
+	return out
+
+## The log note over the map for 2.5 s (phone: the log is folded into the sheet).
+func _phone_flash(text: String) -> void:
+	if flash_lbl == null or not compact:
+		return
+	flash_lbl.text = text
+	flash_lbl.visible = true
+	flash_lbl.modulate.a = 1.0
+	var vp := ui.get_viewport_rect().size
+	var w := minf(vp.x - 24.0, 560.0)
+	# A wrapping label's height follows its width: set the width first, then fit the height to the text.
+	flash_lbl.custom_minimum_size = Vector2(w, 0)
+	flash_lbl.size = Vector2(w, 10)
+	flash_lbl.size = Vector2(w, flash_lbl.get_minimum_size().y)
+	var y := top_bar.size.y + 10.0
+	if prompt_box.visible:
+		y += prompt_box.size.y + 8.0
+	flash_lbl.position = Vector2((vp.x - w) * 0.5, y)
+	if _flash_tw != null and _flash_tw.is_valid():
+		_flash_tw.kill()
+	_flash_tw = create_tween()
+	_flash_tw.tween_interval(2.5)
+	_flash_tw.tween_property(flash_lbl, "modulate:a", 0.0, 0.5)
+	_flash_tw.tween_callback(func(): flash_lbl.visible = false)
+
+func _close_flash() -> void:
+	if flash_lbl != null:
+		flash_lbl.visible = false
+
+# ---------------------------------------------------------------- ✓ Move here (touch)
+
+## A tap previewed a move (or an area) on `cell`: put the button at the end of the path.
+func _arm_move(cell: Vector2i) -> void:
+	touch_armed = cell
+	move_ok_btn.text = "✓ Move here" if mode == "" else "✓ Cast here"
+	move_ok_btn.visible = true
+	move_ok_btn.reset_size()
+	_place_move_ok()
+
+func _disarm_move() -> void:
+	touch_armed = Vector2i(-1, -1)
+	if move_ok_btn != null:
+		move_ok_btn.visible = false
+
+func _press_move_ok() -> void:
+	var cell := touch_armed
+	_disarm_move()
+	if cell.x < 0:
+		return
+	Sfx.play("click", 0.0)
+	_preview_at(cell)
+	_on_left_click(cell, false, false)
+
+## Keeps the button just above its square as the map pans and zooms (and on screen).
+func _place_move_ok() -> void:
+	if move_ok_btn == null or not move_ok_btn.visible:
+		return
+	var vp := ui.get_viewport_rect().size
+	var w := (Vector2(touch_armed) + Vector2(0.5, 0.0)) * CELL
+	var sp := (w - cam.position) * cam.zoom + vp * 0.5
+	var p := sp - Vector2(move_ok_btn.size.x * 0.5, move_ok_btn.size.y + 8.0)
+	if p.y < top_bar.size.y + 4.0:
+		p.y = sp.y + CELL * cam.zoom.y + 8.0   # no room above: under the square instead
+	p.x = clampf(p.x, _left_edge(), maxf(_left_edge(), _right_edge() - move_ok_btn.size.x))
+	p.y = clampf(p.y, top_bar.size.y + 4.0, maxf(top_bar.size.y + 4.0, _map_bottom() - move_ok_btn.size.y - 4.0))
+	move_ok_btn.position = p
+
+# ---------------------------------------------------------------- the enemy card
+
+## A click or tap on this creature opens the card: one I can't control, hostile to the creature I play, while
+## mine may act (out of a fight, or on its turn).
+func _card_wanted(c: Dictionary, o: Dictionary) -> bool:
+	var eng: CombatEngine = Session.vengine
+	if c.is_empty() or o.is_empty() or c.id == o.id or not _can_control(c):
+		return false
+	# A creature the click takes control of (the DM's own monster on its turn, or out of a fight) gets no card.
+	if _can_control(o) and (not Session.vstate.get("in_combat", false) or eng.is_turn_of(o)):
+		return false
+	if not eng.hostile(c, o) or not eng.alive(o) or not _seen(o):
+		return false
+	return not _in_fight(c) or eng.is_turn_of(c)
+
+## Attacks and spells the creature I play could aim at `o` right now, best first (weapon attacks, then cantrips,
+## then spells by level).
+func card_attacks(c: Dictionary, o: Dictionary) -> Array:
+	var eng: CombatEngine = Session.vengine
+	var out: Array = []
+	for a in eng.get_actions(c):
+		if not a.get("enabled", false) or not str(a.get("cat", "")) in ["attack", "spell"]:
+			continue
+		if not str(a.get("target", "")) in ["enemy", "creature"]:
+			continue
+		if _valid_target(c, a, o):
+			out.append(a)
+	out.sort_custom(func(x, y): return [0 if x.cat == "attack" else 1, int(x.get("level", 0))] < [0 if y.cat == "attack" else 1, int(y.get("level", 0))])
+	return out
+
+## Why nothing can be aimed at `o` (shown on the card in place of the odds).
+func _card_reason(c: Dictionary, o: Dictionary) -> String:
+	var eng: CombatEngine = Session.vengine
+	var best := 0
+	var why := ""
+	for a in eng.get_actions(c):
+		if str(a.get("cat", "")) != "attack" or not str(a.get("target", "")) in ["enemy", "creature"]:
+			continue
+		if not a.get("enabled", false):
+			if why == "" and str(a.get("reason", "")) != "":
+				why = str(a.reason)
+			continue
+		best = maxi(best, int(a.get("range", 0)))
+	var d: int = eng.dist(c, o)
+	if best > 0 and d > best:
+		return "Out of reach: %d ft away, and %s reaches %d ft. Move closer first." % [d, str(c.name), best]
+	if why != "":
+		return why[0].to_upper() + why.substr(1)
+	return "Nothing %s has can reach it from here." % str(c.name)
+
+func _open_enemy_card(o: Dictionary) -> void:
+	_close_enemy_card()
+	var eng: CombatEngine = Session.vengine
+	var c: Dictionary = eng.C(control_cid)
+	if not _card_wanted(c, o):
+		return
+	var opts := card_attacks(c, o)
+	enemy_card = UIKit.panel(null, Color(0.05, 0.03, 0.09, 0.95), Color("#ff9c8f"))
+	enemy_card.name = "EnemyCard"
+	enemy_card.z_index = 12
+	enemy_card_cid = str(o.id)
+	var v := UIKit.vbox(6)
+	enemy_card.add_child(v)
+	var head := UIKit.hbox(6)
+	var who := UIKit.rich(_creature_tip(o), true)
+	who.autowrap_mode = TextServer.AUTOWRAP_OFF
+	who.selection_enabled = false
+	UIKit.expand(who)
+	head.add_child(who)
+	var x := UIKit.btn("✕", _close_enemy_card, "Close")
+	x.custom_minimum_size = Vector2(40, 40)
+	x.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	head.add_child(x)
+	v.add_child(head)
+	var odds := UIKit.rich("", true)
+	odds.autowrap_mode = TextServer.AUTOWRAP_OFF
+	odds.selection_enabled = false
+	v.add_child(odds)
+	var row := UIKit.hbox(6)
+	v.add_child(row)
+	var oid := str(o.id)
+	if opts.is_empty():
+		odds.text = "[color=#ff9c8f]%s[/color]" % _bb(_card_reason(c, o))
+		var none := UIKit.btn("⚔ Attack", Callable(), "Nothing can reach it from here")
+		none.disabled = true
+		none.name = "CardAttack"
+		none.custom_minimum_size = Vector2(0, 48)
+		UIKit.expand(none)
+		row.add_child(none)
+	else:
+		var a0: Dictionary = opts[0]
+		odds.text = _target_tip(c, a0, o)
+		var atk := UIKit.btn("⚔ " + str(a0.name), func(): _card_attack(a0, oid), "Attack it with %s" % str(a0.name))
+		atk.name = "CardAttack"
+		atk.custom_minimum_size = Vector2(0, 48)
+		atk.add_theme_font_size_override("font_size", 17)
+		atk.add_theme_color_override("font_color", UIKit.GOLD)
+		UIKit.expand(atk)
+		row.add_child(atk)
+		if opts.size() > 1:
+			var other := UIKit.btn("Other ▾", func():
+				var items: Array = []
+				for i in opts.size():
+					items.append([i, ("◇ " if opts[i].cat == "spell" and int(opts[i].get("level", 0)) == 0 else ("L%d " % int(opts[i].level) if opts[i].cat == "spell" else "")) + str(opts[i].name)])
+				UIKit.popup_choice(ui, "Attack it with…", items, func(i): _card_attack(opts[int(i)], oid)),
+				"Another attack or spell that can reach it")
+			other.name = "CardOther"
+			other.custom_minimum_size = Vector2(0, 48)
+			row.add_child(other)
+	ui.add_child(enemy_card)
+	enemy_card.reset_size()
+	_place_enemy_card()
+
+func _close_enemy_card() -> void:
+	if enemy_card != null and is_instance_valid(enemy_card):
+		enemy_card.queue_free()
+		ui.remove_child(enemy_card)
+	enemy_card = null
+	enemy_card_cid = ""
+
+## Beside the enemy on a desktop; centred over the bottom of the map on a phone (out of the thumb's way of the map).
+func _place_enemy_card() -> void:
+	if enemy_card == null:
+		return
+	var vp := ui.get_viewport_rect().size
+	var sz := enemy_card.size
+	var left := _left_edge()
+	var right := _right_edge()
+	var top := top_bar.size.y + 6.0
+	var bottom := _map_bottom() - 6.0
+	var p := Vector2.ZERO
+	if compact:
+		# Above the intro's card, if it is showing (both sit at the bottom of the map).
+		if hint_card != null and hint_card.visible:
+			bottom = minf(bottom, hint_card.position.y - 6.0)
+		p = Vector2((vp.x - sz.x) * 0.5, bottom - sz.y)
+	else:
+		var o: Dictionary = Session.vengine.C(enemy_card_cid)
+		var w := (Vector2(o.get("pos", Vector2i.ZERO)) + Vector2(1.2, 0.0)) * CELL
+		p = (w - cam.position) * cam.zoom + vp * 0.5
+	p.x = clampf(p.x, left, maxf(left, right - sz.x))
+	p.y = clampf(p.y, top, maxf(top, bottom - sz.y))
+	enemy_card.position = p
+
+## The card's Attack: the action goes straight at the enemy (a slot or choice popup first, if it has one).
+func _card_attack(a: Dictionary, oid: String) -> void:
+	_close_enemy_card()
+	if mode != "":
+		_cancel_mode()
+	_card_aim = oid
+	_on_action_pressed(a)
+	_card_autotarget()
+
+## Aim the pending action at the card's enemy, once the action is waiting for a target.
+func _card_autotarget() -> void:
+	if _card_aim == "" or mode != "target":
+		return
+	var o: Dictionary = Session.vengine.C(_card_aim)
+	_card_aim = ""
+	if not o.is_empty():
+		_target_click(o.pos)
+
+## After each state change: the handle's line, the card (still wanted? the odds may have moved), the ✓ button.
+func _refresh_phone() -> void:
+	_paint_handle()
+	if enemy_card_cid != "":
+		var o: Dictionary = Session.vengine.C(enemy_card_cid)
+		if mode == "" and _card_wanted(Session.vengine.C(control_cid), o):
+			_open_enemy_card(o)
+		else:
+			_close_enemy_card()
+	if touch_armed.x >= 0 and not _tap_needs_confirm(touch_armed):
+		_disarm_move()

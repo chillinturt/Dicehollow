@@ -138,7 +138,7 @@ func _hands(h: Dictionary, editable: bool) -> void:
 	row.add_child(l)
 	if editable and not other.is_empty():
 		var b := UIKit.btn("⇄ Swap weapons", func(): op_requested.emit({"op": "swap"}),
-			"Ready %s instead. In a fight it's your free object interaction (an action once you've had it, or if a shield goes on or off)." % Inventory.set_text(other))
+			"Ready %s instead. In a fight each weapon put away or drawn is an object interaction (one free a turn, each more an action) and a shield on or off takes an action." % Inventory.set_text(other))
 		row.add_child(b)
 	_body.add_child(row)
 
@@ -296,7 +296,7 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 	if Inventory.equippable(e) and str(e.get("in", "")) == "":
 		var on: bool = e.get("eq", false)
 		var b := UIKit.btn("Unequip" if on else _equip_word(e), func(): op_requested.emit({"op": "equip", "uid": uid, "on": not on}),
-			"Armor can only be put on or taken off outside a fight. Drawing a weapon is your free object interaction; a shield takes an action.")
+			"Armor can only be put on or taken off outside a fight. Drawing or putting away a weapon is an object interaction (one free a turn, each more an action); a shield takes an action. Dropping (⋯ menu) is free.")
 		b.custom_minimum_size = Vector2(78, 0)
 		row.add_child(b)
 	if Inventory.needs_attunement(e):

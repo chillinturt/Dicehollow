@@ -27,6 +27,22 @@ const G_STRAW := 7     # floor: straw / hay
 const G_LEAF := 8      # floor: woven leaf-wood (elven)  wall: living wood
 const G_SAND := 9      # floor: beach sand      wall: sandstone / dune rock
 const G_DEEP := 10     # under water: deep water (drawn darker), the open sea and the middle of a lake
+const G_ROAD := 11     # floor: a road's packed earth (Adventure roads)
+# Adventure world generation 8 (seasons and landmarks; see docs/world_kinds.md):
+const G_SNOW := 12     # floor: snow lying on the ground (winter in mild lands)
+const G_ICE := 13      # a lake's frozen edge (cell DIFFICULT: walkable; some of it breaks, see MapObjects "ice")
+const G_AUTUMN := 14   # floor: fallen leaves (autumn woods)
+const G_BLOOM := 15    # floor: spring flowers
+const G_MUD := 16      # floor: a wet, muddy patch (spring; look only)
+const G_ASH := 17      # floor: volcanic ash and cinders   wall: black volcanic rock
+const G_LAVA := 18     # a pit of molten rock (cell PIT: impassable)
+# Adventure world generation 9 (the realms below; see Realms and docs/world_kinds.md):
+const G_FUNGUS := 19   # floor: a spongy mat of fungus   wall: fungus-grown rock
+const G_CRYSTAL := 29  # floor: crystal-flecked stone    wall: crystal-veined rock
+const G_BASALT := 30   # floor: black basalt (the Lower Underdark)   wall: black stone
+## The Feywild (Adventure world generation 10, Feywild).
+const G_FEY := 31      # floor: fey meadow, bright grass and flowers   wall: a flowering thorn hedge
+const G_TWILIGHT := 32 # floor: twilight moss (a region of endless dusk)   wall: shadowed thorn
 ## 20 and up: another terrain's own floor and walls (the changing country of an Adventure map), by theme.
 const G_BIOME := 20
 const BIOME_THEMES := ["forest", "cave", "snow", "swamp", "ruins", "badlands", "village", "stone", "beach"]

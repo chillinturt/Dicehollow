@@ -40,6 +40,10 @@ const HABITATS := {
 		"giant_spider", "brown_bear", "black_bear", "boar", "panther", "giant_badger", "giant_wasp", "giant_poisonous_snake",
 		"constrictor_snake", "giant_elk", "ape", "giant_ape", "owlbear", "werewolf", "will_o_wisp", "ettin", "hill_giant",
 		"cockatrice", "harpy", "hippogriff", "young_green_dragon", "troll", "giant_eagle", "green_dragon_wyrmling", "adult_green_dragon"],
+	# Dry, rocky scrubland (Adventure maps).
+	"badlands": ["gnoll", "gnoll_pack_lord", "giant_hyena", "lion", "orc", "orog", "ogre", "hill_giant", "bandit", "bandit_captain", "scout", "thug",
+		"berserker", "manticore", "chimera", "ankheg", "bulette", "basilisk", "cockatrice", "harpy", "wyvern", "gorgon", "lizard", "hobgoblin",
+		"worg", "young_blue_dragon", "blue_dragon_wyrmling"],
 	"swamp": ["lizardfolk", "giant_toad", "giant_frog", "crocodile", "giant_poisonous_snake", "constrictor_snake",
 		"giant_constrictor_snake", "swarm_of_rats", "giant_rat", "zombie", "ghoul", "will_o_wisp", "hydra", "young_black_dragon",
 		"troll", "gray_ooze", "chuul", "giant_wasp", "banshee", "cultist", "merrow", "water_elemental", "black_dragon_wyrmling", "adult_black_dragon"],
@@ -69,6 +73,21 @@ const HABITATS := {
 	"lake": ["quipper", "swarm_of_quippers", "giant_frog", "giant_toad", "crocodile", "constrictor_snake", "giant_constrictor_snake",
 		"giant_poisonous_snake", "lizardfolk", "merrow", "water_elemental", "plesiosaurus", "black_bear", "brown_bear", "giant_elk", "will_o_wisp"],
 }
+## The realms below the surface (Adventure world generation 9, Realms): who prowls the Upper and Lower Underdark.
+## Kept apart from HABITATS so listing a monster here doesn't take it out of the habitats its type gives it.
+const REALM_HABITATS := {
+	"underdark_upper": ["drow", "drow_elite_warrior", "duergar", "deep_gnome", "hook_horror", "myconid_adult", "grick", "carrion_crawler", "nothic",
+		"spectator", "giant_spider", "giant_wolf_spider", "phase_spider", "stirge", "gray_ooze", "ochre_jelly", "gelatinous_cube", "rust_monster",
+		"giant_rat", "swarm_of_rats", "chuul", "mimic", "bugbear", "kobold", "shadow", "ghoul", "minotaur", "salamander", "drider"],
+	"underdark_lower": ["drider", "drow_elite_warrior", "hook_horror", "myconid_sovereign", "troll", "black_pudding", "chuul", "earth_elemental",
+		"fire_elemental", "salamander", "stone_giant", "ettin", "wraith", "vampire_spawn", "spectator", "nothic", "phase_spider", "basilisk",
+		"minotaur", "ghast", "giant_spider", "duergar", "drow", "young_red_dragon"],
+	# The Feywild (world generation 10, Feywild): fey and the beasts and monsters that live among them.
+	"feywild": ["sprite", "pixie", "satyr", "dryad", "blink_dog", "quickling", "redcap", "faerie_dragon_violet", "will_o_wisp", "displacer_beast",
+		"green_hag", "night_hag", "twig_blight", "awakened_shrub", "awakened_tree", "treant", "owlbear", "wolf", "dire_wolf", "giant_elk", "brown_bear",
+		"black_bear", "boar", "werewolf", "young_green_dragon", "green_dragon_wyrmling", "poacher", "poacher_captain", "ettercap", "giant_spider"],
+}
+
 ## Habitats with water to swim in: where a sea creature without a habitat of its own lives.
 const WATER_HABITATS := ["ocean", "coast", "lake"]
 ## Water cells a map needs before sea creatures may be picked for it.
@@ -76,10 +95,10 @@ const WATER_NEEDED := 12
 ## Harmless sea life that never makes a wandering monster.
 const NOT_WILD := ["sea_horse"]
 const TYPE_HABITATS := {
-	"aberration": ["dungeon", "cave", "swamp"], "beast": ["forest", "swamp", "mountain", "arctic", "cave"],
+	"aberration": ["dungeon", "cave", "swamp"], "beast": ["forest", "swamp", "mountain", "arctic", "cave", "badlands"],
 	"construct": ["dungeon", "town"], "dragon": ["mountain", "cave", "forest", "swamp", "arctic"],
 	"elemental": ["dungeon", "mountain", "cave"], "fiend": ["dungeon", "town", "graveyard"], "giant": ["mountain", "forest", "arctic", "cave"],
-	"humanoid": ["dungeon", "town", "forest", "mountain"], "monstrosity": ["forest", "mountain", "cave", "dungeon"],
+	"humanoid": ["dungeon", "town", "forest", "mountain", "badlands"], "monstrosity": ["forest", "mountain", "cave", "dungeon", "badlands"],
 	"ooze": ["dungeon", "cave", "swamp"], "undead": ["graveyard", "dungeon", "swamp"], "plant": ["forest", "swamp"], "fey": ["forest"],
 	"celestial": ["mountain", "town"],
 }
@@ -213,6 +232,18 @@ static func pool(settings: Dictionary, max_xp: int) -> Array:
 	# "no_aquatic": no water to put a sea creature in. "no_land": nothing but water (only swimmers and fliers).
 	var no_aquatic: bool = settings.get("no_aquatic", false)
 	var no_land: bool = settings.get("no_land", false)
+	# "only": the monsters a place is known for (Sites: bandits on a road, the dead in an empty house). When none
+	# of them fits the budget, the rest of the pool stands in.
+	var only: Array = settings.get("only", [])
+	if not only.is_empty():
+		var kept: Array = []
+		for id in only:
+			var om: Dictionary = Data.monster(str(id))
+			if not om.is_empty() and monster_xp(om) <= max_xp and not str(id) in exclude and not (no_aquatic and aquatic(om)) and not (no_land and not wets_ok(om)):
+				kept.append(om)
+		if not kept.is_empty():
+			kept.sort_custom(func(a, b): return str(a.id) < str(b.id))
+			return kept
 	var out: Array = []
 	var loose: Array = []
 	for m in Data.monsters_sorted():
@@ -229,7 +260,7 @@ static func pool(settings: Dictionary, max_xp: int) -> Array:
 		if xp > max_xp:
 			continue
 		loose.append(m)
-		if not habitat or terrain in habitats_of(m):
+		if not habitat or (mid in REALM_HABITATS[terrain] if REALM_HABITATS.has(terrain) else terrain in habitats_of(m)):
 			out.append(m)
 	return out if not out.is_empty() else loose
 

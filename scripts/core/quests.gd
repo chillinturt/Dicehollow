@@ -25,8 +25,9 @@ extends RefCounted
 ## and the merchant needs parcels carried to the next town. Rewards: gold for the danger level and bonus XP on top
 ## of what the fights give, now and then an item instead of some of the gold.
 
-const KINDS := {"bounty": "Bounty", "beasts": "Beast trouble", "recover": "Recovery", "deliver": "Delivery", "delve": "Underdark delve", "custom": "Quest"}
-const GOALS := {"manual": "The DM decides when it's done", "kill": "Defeat creatures", "fetch": "Bring back an item", "deliver": "Deliver an item to someone"}
+const KINDS := {"intro": "First job", "bounty": "Bounty", "beasts": "Beast trouble", "recover": "Recovery", "deliver": "Delivery", "delve": "Mine delve", "lair": "Clear a lair", "deity": "Divine calling", "court": "Court errand", "custom": "Quest"}
+const GOALS := {"manual": "The DM decides when it's done", "kill": "Defeat creatures", "fetch": "Bring back an item", "deliver": "Deliver an item to someone",
+	"speak": "Speak with someone"}
 const STATUSES := ["offered", "active", "ready", "done", "failed"]
 const STATUS_NAMES := {"offered": "Offered", "active": "Under way", "ready": "Ready to hand in", "done": "Done", "failed": "Failed"}
 const OPEN := ["offered", "active", "ready"]
@@ -53,7 +54,26 @@ const ROLES := {
 	"merchant": {"titles": ["Merchant", "Carter", "Trader"], "icon": "coin", "color": "#4682b4", "gives": "deliver"},
 	"board": {"titles": ["Bounty board"], "icon": "scroll", "color": "#8a6a3a", "gives": "bounty"},
 	"gnome": {"titles": ["Prospector", "Tunnel-scout", "Gem-cutter"], "icon": "gear", "color": "#8b4fa8", "gives": "delve"},
+	"healer": {"titles": ["Healer"], "icon": "leaf", "color": "#6b8e23", "gives": ""},
+	# World generation 6: an orc stronghold's pit boss (bouts, TownRules) and a gnome warren's master tinker
+	# (tool training).
+	"pitmaster": {"titles": ["Pitmaster"], "icon": "fist", "color": "#8b3a2a", "gives": ""},
+	"trainer": {"titles": ["Master tinker"], "icon": "gear", "color": "#8b4fa8", "gives": ""},
+	# World generation 7: a town's priest (who answers for the shrines in the wilds: see "divine callings"), and
+	# the people of the minor sites (Sites): a hermit with beast trouble, a pedlar, a road warden.
+	"priest": {"titles": ["Priest"], "icon": "sun", "color": "#d9d2c0", "gives": ""},
+	"hermit": {"titles": ["Hermit"], "icon": "leaf", "color": "#6b8e23", "gives": "beasts"},
+	"pedlar": {"titles": ["Pedlar"], "icon": "coin", "color": "#4682b4", "gives": ""},
+	"warden": {"titles": ["Road warden"], "icon": "helm", "color": "#5f6b73", "gives": ""},
+	# World generation 10: an eladrin court's herald (Feywild), who sets its errands and pays in its season's charm.
+	"herald": {"titles": ["Court Herald"], "icon": "crown", "color": "#8b4fa8", "gives": "court"},
+	# Polish chat 4: the villager by the road in a first adventure's opening (Opening), with one job, ever.
+	"villager": {"titles": ["Villager"], "icon": "pitchfork", "color": "#6b8e23", "gives": "intro"},
 }
+## What each people calls the one who keeps its rites.
+const PRIEST_TITLES := {"human": "Priest", "northfolk": "Godi", "dwarf": "Runepriest", "elf": "Moon-singer", "halfling": "Hearth-warden", "gnome": "Lorekeeper",
+	"orc": "Shaman", "dragonborn": "Ancestor-speaker", "tiefling": "Confessor", "lizardfolk": "Spirit-speaker", "eladrin": "Moon-singer",
+	"satyr": "Piper of the Green", "forest_gnome": "Lorekeeper", "fairy": "Dew-priestess"}
 
 # ================================================================ basics
 
@@ -113,7 +133,8 @@ static func npc_cells(s: Dictionary) -> Dictionary:
 static func in_reach(eng: EngineBase, c: Dictionary, o: Dictionary) -> bool:
 	if c.is_empty() or o.is_empty() or not c.has("pos") or not o.get("pos", null) is Vector2i:
 		return false
-	if eng.dist_to_cell(c, o.pos) > TALK_FT:
+	# (Bandits at a toll are answered from where the party stands: the object's own "talk_ft".)
+	if eng.dist_to_cell(c, o.pos) > maxi(TALK_FT, int(o.get("talk_ft", 0))):
 		return false
 	for q in eng.occupied_cells(c):
 		if eng.los_cells(q, o.pos):
@@ -167,7 +188,7 @@ static func handins(s: Dictionary, nid: String) -> Array:
 	return list(s).filter(func(q): return status_of(q) in ["active", "ready"] and nid in turn_in_at(q))
 
 static func turn_in_at(q: Dictionary) -> Array:
-	if goal_kind(q) == "deliver":
+	if goal_kind(q) in ["deliver", "speak"]:
 		return [str(q.get("target", {}).get("to", ""))]
 	var out: Array = q.get("at", []).duplicate() if q.get("at", null) is Array else []
 	if not str(q.get("giver", "")) in out:
@@ -197,7 +218,7 @@ static func npc_mark(s: Dictionary, o: Dictionary) -> String:
 	if nid == "":
 		return ""
 	for q in handins(s, nid):
-		if status_of(q) == "ready" or goal_kind(q) == "deliver":
+		if status_of(q) == "ready" or goal_kind(q) in ["deliver", "speak"]:
 			return "?"
 	if not offers(s, nid).is_empty():
 		return "!"
@@ -260,6 +281,10 @@ static func progress_text(eng: EngineBase, q: Dictionary) -> String:
 		"kill":
 			if st == "ready":
 				return "Done: go back to %s." % str(q.get("giver_name", "whoever asked"))
+			if str(t.get("lair", "")) != "":
+				return "Clear %s: defeat %s." % [str(t.get("lair_name", "the lair")), str(t.get("boss", "its master"))]
+			if str(t.get("site", "")) != "":
+				return "Clear %s: leave nothing alive in it." % str(t.get("site_name", "the den"))
 			var left := 0
 			for c in eng.all_combatants():
 				if str(c.get("quest", "")) == str(q.id) and eng.alive(c) and int(c.get("hp", 0)) > 0:
@@ -277,6 +302,8 @@ static func progress_text(eng: EngineBase, q: Dictionary) -> String:
 			var who2 := carrier(eng, str(q.id))
 			return ("%s carries %s for %s%s." % [str(who2.name), str(t.get("item", "the parcel")), str(t.get("to_name", "")), (" in " + str(t.to_town)) if str(t.get("to_town", "")) != "" else ""]) if not who2.is_empty() \
 				else "The parcel is lost: nobody in the party carries it."
+		"speak":
+			return "Speak with %s%s." % [str(t.get("to_name", "them")), (" in " + str(t.to_town)) if str(t.get("to_town", "")) != "" else ""]
 	return "Ready: go back to %s." % str(q.get("giver_name", "")) if st == "ready" else "The DM will say when it's done."
 
 # ================================================================ tracking (server, after every request)
@@ -293,6 +320,18 @@ static func update(eng: EngineBase) -> Array:
 		match goal_kind(q):
 			"kill":
 				if st == "ready":
+					continue
+				# A lair to clear: done when its boss has fallen (Lairs.tick).
+				if str(t.get("lair", "")) != "":
+					if Adventure.on(s) and Lairs.cleared(s.stream, str(t.lair)):
+						q.status = "ready"
+						out.append("[color=#ffd166]📜 [b]%s[/b]: done! Go back to %s for the reward.[/color]" % [str(q.title), str(q.get("giver_name", "whoever asked"))])
+					continue
+				# A minor site to clear (a monster den): done when its keepers have come and are all gone.
+				if str(t.get("site", "")) != "":
+					if Adventure.on(s) and Sites.cleared(eng, str(t.site)):
+						q.status = "ready"
+						out.append("[color=#ffd166]📜 [b]%s[/b]: done! Go back to %s for the reward.[/color]" % [str(q.title), str(q.get("giver_name", "whoever asked"))])
 					continue
 				var placed := false
 				var left := false
@@ -363,11 +402,13 @@ static func clean_npc_into(o: Dictionary, q: Dictionary) -> void:
 		o.icon = str(q.icon)
 	if q.has("color") and Color.html_is_valid(str(q.color)):
 		o.color = "#" + Color(str(q.color)).to_html(false)
-	for k in ["nid", "role", "town"]:
+	for k in ["nid", "role", "town", "cross", "to"]:   # (cross, to: a stair between realms, Realms)
 		if q.has(k):
 			o[k] = _txt(q[k], 80)
 	if q.has("hidden"):
 		o.hidden = bool(q.hidden)
+	if int(q.get("talk_ft", 0)) > 0:
+		o.talk_ft = clampi(int(q.talk_ft), TALK_FT, 120)
 	if str(o.get("nid", "")) == "":
 		o.nid = "n%d" % (randi() % 1000000000)
 
@@ -376,7 +417,7 @@ static func clean_entry(g) -> Dictionary:
 	if not g is Dictionary or Data.item(str(g.get("id", ""))).is_empty():
 		return {}
 	var e := {"id": str(g.id), "qty": clampi(int(g.get("qty", 1)), 1, 100)}
-	for k in ["base", "spell", "dtype", "label", "quest"]:
+	for k in ["base", "spell", "dtype", "label", "quest", "court"]:
 		if str(g.get(k, "")) != "":
 			e[k] = _txt(g[k], 80)
 	if g.has("charges"):
@@ -409,7 +450,7 @@ static func clean_target(t) -> Dictionary:
 		out.mids = mids.slice(0, 6)
 	if t.get("cids", null) is Array:
 		out.cids = t.cids.filter(func(x): return x is String or x is StringName).map(func(x): return str(x)).slice(0, 40)
-	for k in ["boss", "boss_mid", "item", "to", "to_name", "to_town", "habitat"]:
+	for k in ["boss", "boss_mid", "item", "to", "to_name", "to_town", "habitat", "lair", "lair_name", "site", "site_name"]:
 		if t.has(k):
 			out[k] = _txt(t[k], 120)
 	for k in ["spawned", "chest"]:
@@ -435,6 +476,10 @@ static func clean_quest(q) -> Dictionary:
 		out.by = _txt(q.by, 60)
 	if q.has("whom"):
 		out.whom = _txt(q.whom, 200)
+	# A divine calling's place in its chain (see "divine callings").
+	if q.get("chain", null) is Dictionary:
+		out.chain = {"shrine": _txt(q.chain.get("shrine", ""), 30), "step": clampi(int(q.chain.get("step", 0)), 0, 9), "n": clampi(int(q.chain.get("n", 1)), 1, 9),
+			"vision": bool(q.chain.get("vision", false))}
 	return out
 
 static func clean_list(arr) -> Array:
@@ -520,11 +565,50 @@ static func town_npc(st: Dictionary, town: Vector2i, role: String) -> Dictionary
 		o.greet = "Notices are nailed to the board, some fresh, some curling at the edges. A sign at the top reads: \"Work for those who can fight. By order of %s.\"" % npc_name(leader)
 		o.story = "Hand in a bounty here or to %s, who pays from the town chest." % npc_name(leader)
 		return o
-	var who := NameGen.person(rng, style)
+	# World generation 5: someone of the town's people, with that people's titles ("Thane", "Jarl").
+	var people := Adventure.town_people(st, town) if Adventure.peoples_on(st) else ""
+	var who := NameGen.person(rng, style) if people == "" else NameGen.person_of(rng, TownPeoples.info(people).get("races", {"human": 1}), TownPeoples.style_of(people))
 	o.name = str(who.name)
-	o.title = str(NameGen.pick(rng, r.titles))
+	var titles: Array = TownPeoples.info(people).get("titles", {}).get(role, r.titles) if people != "" else r.titles
+	o.title = str(NameGen.pick(rng, titles))
+	if people != "":
+		o.people = people
 	var fill := {"town": tname, "first": str(who.first), "title": o.title}
 	var lines: Dictionary = TOWN_TALK.get(role, {})
+	if role == "priest":
+		o.title = str(PRIEST_TITLES.get(people, "Priest"))
+		o.greet = "The gods' peace on you, travellers. You have the look of people the shrines might take an interest in."
+		o.story = "I keep the rites of %s, and I answer for the old shrines out in the wilds around it. They are not empty, whatever the young say. If one of them has stirred for you, come and tell me what you saw: its god will have work, and I will know what it means. And if you pass a shrine I have not sent you to, stop and pray. The gods notice who stops." % tname
+		return o
+	if role == "healer" and people == "dragonborn":
+		var clan := Adventure.clan_colour(st, town)
+		o.greet = "The ancestors watch over this hall, and over those who honour them. Speak, and be heard."
+		o.story = "Clan %s traces its blood to a %s dragon, and our ancestors' %s still answers when we call. For an offering to the hall, I can lay it over you as a ward." % [
+			tname, str(clan.name), {"acid": "acid", "lightning": "lightning", "fire": "fire", "cold": "frost", "poison": "venom"}.get(str(clan.dtype), str(clan.dtype))]
+		return o
+	if role == "healer":
+		o.greet = "Peace, travellers. The grove heals those who ask, for the price of its upkeep."
+		o.story = "The old trees of %s were here before the first hall was raised, and the healers have tended them, and anyone hurt or cursed who comes to them, ever since. Ask, and I'll do what the grove allows." % tname
+		return o
+	if role == "innkeeper" and people == "lizardfolk":
+		o.icon = "leaf"
+		o.greet = "You are not of the eggs. Still. The hut is warm and the water keeps the hunters out. Rest here."
+		o.story = "I keep the hut, and the old ways, and the eggs that are not yet hatched. Strangers who sleep under my roof sleep safe; strangers who are sick or poisoned, I mend, for a price in coin. And I hear what the water carries from far off."
+		return o
+	if role == "herald":
+		var court := Feywild.court_name(st, town)
+		o.title = "Herald of %s" % court
+		o.greet = "Mortals, at %s! How delightful. The court has errands, and it pays in gifts no mortal market sells." % court
+		o.story = "I speak for %s. Do the court a service and it will give you a %s: one at a time, mind, and only while you have not spent the last. When the court's own season comes round it is in high favour, and then it pays gold as well. And hear this: the courts love the unicorns. Harm one, and no court will deal with you for a year." % [court, Inventory.display_name({"id": Feywild.court_charm(st, town)})]
+		return o
+	if role == "pitmaster":
+		o.greet = "Fresh meat! You look like you might last a round. Want to bleed in my pit?"
+		o.story = "One fighter steps into the pit, one of mine steps in against them, and we fight till one drops. Nobody dies in my pit: we knock 'em out and throw water on 'em. Put down a stake and win, you take back double. Lose, it's mine. Big stakes are for big names: show me you've earned it, and I'll let you bet more. One bout a day: I won't have you dying of tiredness in my pit."
+		return o
+	if role == "trainer":
+		o.greet = "Ah! Hands! Useful things, hands. Would you like yours to know a new tool?"
+		o.story = "Every gnome in %s can take a lock apart and put it back better. I teach outsiders too, for a fee: 25 gold and ten days of your time, and you'll know a tool as well as any journeyman. (The Player's Handbook's training rules, with a cheaper teacher.)" % tname
+		return o
 	o.greet = str(NameGen.pick(rng, lines.get("greet", ["Well met."]))).format(fill)
 	o.story = str(NameGen.pick(rng, lines.get("story", ["I've lived in {town} all my life."]))).format(fill)
 	return o
@@ -560,16 +644,119 @@ const TOWN_TALK := {
 			"My caravan was the biggest in the region, once. Now it's one cart and a mule with opinions. I need people who can get through where I can't."]},
 }
 
-## Someone an Adventure start puts by its set piece (role "gnome": by a wild start's cave into the Underdark),
-## deterministic for the map's seed: {"nid": "s:<role>", "name", "title", "icon", "color", "greet", "story", "role"}.
-static func start_npc(st: Dictionary, role: String) -> Dictionary:
+# ================================================================ spellcasting services (elven healers' groves)
+
+## The services NPC `o` sells ([{"id", "name", "gp", "text", "dtype"?}]): the townsperson who sells its people's
+## services (TownPeoples: an elven healer, a dragonborn keeper of the ancestors, a lizardfolk shaman). A clan
+## service (dragonborn) is cast for the town's clan colour: Protection from Energy of its element, or Protection
+## from Poison for a green clan.
+static func services_of(s: Dictionary, o: Dictionary) -> Array:
+	if not Adventure.on(s):
+		return []
+	var town := _town_of_npc(o)
+	if town == Adventure.NO_TOWN:
+		return []
+	var people := Adventure.town_people(s.stream, town)
+	if str(o.get("role", "")) != TownPeoples.service_role(people):
+		return []
+	var out: Array = []
+	for sv in TownPeoples.services(people):
+		var e: Dictionary = sv.duplicate()
+		if e.get("clan", false):
+			var clan := Adventure.clan_colour(s.stream, town)
+			e.dtype = str(clan.dtype)
+			if e.dtype == "poison":
+				e.id = "protection_from_poison"
+				e.name = "Protection from Poison"
+				e.gp = 40
+				e.text = "The green clan's ward: a poison neutralised, an hour of advantage on saves against poison and resistance to poison damage."
+			else:
+				e.name = "%s (%s)" % [str(e.name), str(e.dtype)]
+				e.text = "An hour of resistance to %s damage: the %s clan's element." % [str(e.dtype), str(clan.name)]
+		out.append(e)
+	return out
+
+## Why NPC `o` can't cast service `sid` on creature `c` now ("" if it can): not sold here, a fight on, nothing to
+## mend, or too little coin (the price is the service's gp, Xanathar's spellcasting services).
+static func service_problem(eng: EngineBase, o: Dictionary, c: Dictionary, sid: String) -> String:
+	var sv := {}
+	for e in services_of(eng.s, o):
+		if str(e.id) == sid:
+			sv = e
+	if sv.is_empty():
+		return "%s doesn't offer that." % npc_name(o)
+	if c.is_empty() or str(c.get("kind", "")) != "pc":
+		return "Pick one of your characters first."
+	if eng.s.get("in_combat", false):
+		return "Not in the middle of a fight."
+	match sid:
+		"lesser_restoration":
+			var ill: bool = c.get("effects", []).any(func(e): return e.get("disease", false) or str(e.get("cond", "")) in ["paralyzed", "blinded", "poisoned", "deafened"])
+			if not ill:
+				return "%s has nothing Lesser Restoration can mend." % str(c.get("name", "They"))
+		"remove_curse":
+			var cursed: bool = c.get("effects", []).any(func(e): return str(e.get("spell", "")) in CombatEngine.CURSE_SPELLS or str(e.get("tag", "")) in CombatEngine.CURSE_TAGS or e.get("curse", false))
+			for it in Inventory.list(c):
+				if (Inventory.def(it).get("cursed", false) or it.get("cursed", false)) and (it.get("att", false) or str(it.get("pend", "")) != ""):
+					cursed = true
+			if not cursed:
+				return "%s carries no curse." % str(c.get("name", "They"))
+		"protection_from_energy", "protection_from_poison":
+			if c.get("effects", []).any(func(e): return str(e.get("spell", "")) == sid):
+				return "%s is already warded." % str(c.get("name", "They"))
+	if Inventory.wealth_cp(Inventory.coins(c)) < int(sv.gp) * 100:
+		return "That costs %d gp." % int(sv.gp)
+	return ""
+
+## Server: NPC `o` casts service `sid` on `c`, who pays. Returns "" on success, else why not.
+static func do_service(eng: EngineBase, o: Dictionary, c: Dictionary, sid: String) -> String:
+	var why := service_problem(eng, o, c, sid)
+	if why != "":
+		return why
+	var gp := 0
+	var nm := sid
+	var dtype := ""
+	for e in services_of(eng.s, o):
+		if str(e.id) == sid:
+			gp = int(e.gp)
+			nm = str(e.name)
+			dtype = str(e.get("dtype", ""))
+	Inventory.pay(c, gp * 100)
+	c.gear_dirty = true
+	eng.log_line("[color=#7fdc7f]🌿 %s casts %s on %s (%d gp).[/color]" % [npc_name(o), nm, str(c.get("name", "")), gp])
+	if eng.has_method("_sp_" + sid):
+		eng.call("_sp_" + sid, c, Data.spell(sid), {}, [c], {})
+		return ""
+	# A ward the spell's own effect describes (Protection from Energy, Protection from Poison): the townsperson
+	# keeps it up for the hour, so it needs no concentration of the character's.
+	var sp := Data.spell(sid)
+	var fx: Dictionary = sp.get("combat", {}).get("effect", {}).duplicate(true)
+	if fx.is_empty():
+		return ""
+	var mods: Dictionary = fx.get("mods", {})
+	if dtype != "" and mods.has("resist") and sid == "protection_from_energy":
+		mods.resist = [dtype]
+	eng.add_effect(c, {"name": str(fx.get("name", sp.get("name", nm))), "mods": mods, "src": c.id, "spell": sid,
+		"rounds": int(fx.get("duration_rounds", sp.get("duration_rounds", 600))), "tick_cid": c.id, "tick_on": "start"})
+	if sid == "protection_from_poison":
+		eng.remove_effects_where(c, func(e): return str(e.get("cond", "")) == "poisoned")
+	return ""
+
+## Someone an Adventure start puts by its set piece (role "gnome": by a wild start's gnome mine),
+## deterministic for the map's seed: {"nid": "s:<role>", "name", "clan", "title", "icon", "color", "greet", "story", "role"}.
+static func start_npc(st: Dictionary, role: String, pocket := "") -> Dictionary:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash([Adventure._seed(st), role, "startnpc"])
+	rng.seed = hash([Adventure._seed(st), role, "startnpc"]) if pocket == "" else hash([Adventure._seed(st), role, pocket, "pocketnpc"])
 	var r: Dictionary = ROLES.get(role, ROLES.gnome)
 	var first := NameGen.first_name(rng, "gnome")
 	var clan: String = NameGen.pick(rng, ["Glitterdeep", "Stonewhistle", "Copperlode", "Deepdelver", "Gemflicker", "Quartzkettle"])
+	if pocket != "":
+		# (World generation 8) the gnome of an Underdark pocket is of the clan the pocket is named for.
+		var pk := Adventure.pocket_by_key(st, pocket)
+		if not pk.is_empty():
+			clan = str(pk.clan)
 	var fill := {"first": first, "clan": clan}
-	return {"nid": "s:%s" % role, "role": role, "town": "", "icon": str(r.icon), "color": str(r.color), "name": "%s %s" % [first, clan],
+	return {"nid": ("s:%s" % role) if pocket == "" else ("p:%s" % pocket), "role": role, "town": "", "icon": str(r.icon), "color": str(r.color), "name": "%s %s" % [first, clan], "clan": clan,
 		"title": str(NameGen.pick(rng, r.titles)),
 		"greet": str(NameGen.pick(rng, GNOME_TALK.greet)).format(fill), "story": str(NameGen.pick(rng, GNOME_TALK.story)).format(fill)}
 
@@ -587,24 +774,31 @@ const GNOME_RELICS := [["the clan's glowstone lantern", "our glowstone lantern: 
 	["the mine ledger", "the mine ledger: every seam we ever found, mapped and measured"], ["a clockwork canary", "my clockwork canary: it warns of bad air, and of worse things"],
 	["the clan's master key", "the master key to every door in the deep halls"]]
 
-## A delve into a wild start's Underdark caves for the gnome by the entrance: something left behind deep inside,
+## A delve into a wild start's gnome mine (or a pocket's) for the gnome by the entrance: something left behind deep inside,
 ## guarded by what drove the gnomes out (a medium fight for the danger there), brought back to the gnome.
 ## Gold, bonus XP and, more often than town work, an item (an early hook into the game).
 static func _delve(s: Dictionary, o: Dictionary) -> Dictionary:
 	var st: Dictionary = s.stream
+	var nid := str(o.get("nid", ""))
 	var r := Adventure.underdark_rect(st)
+	var span := Adventure.COMPLEX
+	var clan := str(start_npc(st, "gnome", nid.substr(2) if nid.begins_with("p:") else "").clan)
+	if nid.begins_with("p:"):
+		# World generation 8: the gnome by an Underdark pocket's mouth sends the party into that pocket.
+		var pk := Adventure.pocket_by_key(st, nid.substr(2))
+		r = pk.get("rect", Rect2i())
+		span = Adventure._vec(pk.get("n", null), Vector2i(2, 2))
 	if r.size == Vector2i.ZERO:
 		return {}
-	var nid := str(o.get("nid", ""))
 	var mem: Dictionary = (s.get("quest_npc", {}) if s.get("quest_npc", null) is Dictionary else {}).get(nid, {})
 	var n_given := int(mem.get("n", 0))
 	var qid := next_id(s)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([Adventure._seed(st), nid, n_given, qid, "delve"])
 	# The far chunks of the caves: the first errand goes to the deepest one, later ones anywhere past the entrance.
-	var ck := Vector2i(Adventure.COMPLEX.x - 1, rng.randi() % Adventure.COMPLEX.y)
+	var ck := Vector2i(span.x - 1, rng.randi() % span.y)
 	if n_given > 0:
-		ck = Vector2i(rng.randi_range(1, Adventure.COMPLEX.x - 1), rng.randi() % Adventure.COMPLEX.y)
+		ck = Vector2i(rng.randi_range(1, span.x - 1), rng.randi() % span.y)
 	var wp := r.position + ck * MapStream.CHUNK + Vector2i(rng.randi_range(6, 13), rng.randi_range(6, 13))
 	var group := _monsters(st, wp, rng, "delve")
 	if group.mids.is_empty():
@@ -623,12 +817,12 @@ static func _delve(s: Dictionary, o: Dictionary) -> Dictionary:
 		names.append(("%d× " % int(e.qty) if int(e.get("qty", 1)) > 1 else "") + Inventory.display_name(e))
 	var first := str(o.get("name", "")).split(" ")[0]
 	var q := {"id": qid, "kind": "delve", "status": "offered", "giver": nid, "giver_name": npc_name(o), "town": "", "auto": true, "danger": lvl,
-		"title": "Into the Underdark: %s" % str(relic[0]),
+		"title": "Down the %s Mines: %s" % [clan, str(relic[0])],
 		"target": {"kind": "fetch", "wpos": [wp.x, wp.y], "mids": group.mids, "item": item_name},
 		"reward": {"gp": gp, "xp": reward_xp("delve", lvl, psize), "items": items},
 		"intro": "\"When we fled, I left %s behind, deep in the caves: about %d ft %s of here, past the entrance, where the passages open up. Whatever drove us out is still down there: %s, by the sound of it.\n\nBring it back to me and I'll pay %d gp, and you can have %s, which I was saving for a rainy day. It never rains down there, so: now.\"" % [
 			str(relic[1]), int((Vector2(wp) - from).length() * 5.0 / 50.0) * 50, compass(Vector2(wp) - from), _group_text(group.mids), gp, " and ".join(names)],
-		"goal": "Go down into the Underdark, find %s and bring it back to %s." % [str(relic[0]), npc_name(o)],
+		"goal": "Go down into the %s mines, find %s and bring it back to %s." % [clan, str(relic[0]), npc_name(o)],
 		"done_text": "%s clutches it to their chest and does a little dance on the spot. \"You did it! You actually did it!\" They press the reward into your hands." % first}
 	return q
 
@@ -640,6 +834,52 @@ static func town_npcs(st: Dictionary, ck: Vector2i, g, sites: Array) -> Array:
 	if town == Adventure.NO_TOWN:
 		return []
 	var rel := ck - town
+	# World generation 5: a town planned whole (TownLayouts) says where its people stand.
+	if Adventure.peoples_on(st) and TownLayouts.uses_plan(Adventure.town_people(st, town)):
+		var placed: Array = []
+		for pair in TownLayouts.npc_spots(st, town, rel, g.s):
+			var po := town_npc(st, town, str(pair[0]))
+			po.k = "board" if str(pair[0]) == "board" else "npc"
+			po.x = int(pair[1].x)
+			po.y = int(pair[1].y)
+			# The pit boss knows where the pit is (world cells), for the bouts (TownRules).
+			if str(pair[0]) == "pitmaster":
+				var plan := TownLayouts.plan(st, town, g.s)
+				if plan.has("pit"):
+					var pr: Rect2i = plan.pit
+					po.pit = [town.x * MapStream.CHUNK + pr.position.x, town.y * MapStream.CHUNK + pr.position.y, pr.size.x, pr.size.y]
+			placed.append(po)
+		# World generation 10: an eladrin court's herald stands near its leader.
+		if TownPeoples.has_rule(Adventure.town_people(st, town), "fey_court") and Feywild.on(st):
+			for po in placed.duplicate():
+				if str(po.get("role", "")) != "leader":
+					continue
+				var hbusy := {}
+				for other in placed:
+					hbusy[Vector2i(int(other.x), int(other.y))] = true
+				var hs := _stand_near(g, Vector2i(int(po.x), int(po.y)) + Vector2i(2, -1), hbusy)
+				if hs.x >= 0:
+					var he := town_npc(st, town, "herald")
+					he.k = "npc"
+					he.x = hs.x
+					he.y = hs.y
+					placed.append(he)
+		# World generation 7: the town's priest stands near its leader.
+		if Sites.on(st):
+			for po in placed.duplicate():
+				if str(po.get("role", "")) != "leader":
+					continue
+				var busy := {}
+				for other in placed:
+					busy[Vector2i(int(other.x), int(other.y))] = true
+				var ps := _stand_near(g, Vector2i(int(po.x), int(po.y)) + Vector2i(1, 2), busy)
+				if ps.x >= 0:
+					var pr := town_npc(st, town, "priest")
+					pr.k = "npc"
+					pr.x = ps.x
+					pr.y = ps.y
+					placed.append(pr)
+		return placed
 	var w: int = g.w
 	var r0 := w / 2 - 1
 	var out: Array = []
@@ -685,6 +925,9 @@ static func town_npcs(st: Dictionary, ck: Vector2i, g, sites: Array) -> Array:
 			var b: Vector2i = spot_near.call(Vector2i(r0 + 3, r0 + 3), outside)
 			add.call("board", b)
 			add.call("leader", spot_near.call(b + Vector2i(1, 1), outside))
+			# World generation 7: the town's priest, across the square.
+			if Sites.on(st):
+				add.call("priest", spot_near.call(b + Vector2i(-3, 2), outside))
 			# The innkeeper, inside the inn.
 			for site in sites:
 				if str(site.get("kind", "")) == "inn":
@@ -700,6 +943,30 @@ static func town_npcs(st: Dictionary, ck: Vector2i, g, sites: Array) -> Array:
 			add.call("farmer", spot_near.call(Vector2i(r0 / 2, r0 + 2 + (g.h - r0 - 2) / 2), outside))
 	return out
 
+## The open floor nearest `target` in chunk generator `g` where someone can stand: no prop, no doorway, nobody
+## there already (`busy`), a square in from the chunk's edge. (-1, -1) when there is none within six squares.
+static func _stand_near(g, target: Vector2i, busy: Dictionary) -> Vector2i:
+	var props := {}
+	for p in g.props:
+		for dx in int(p.get("w", 1)):
+			for dy in int(p.get("h", 1)):
+				props[Vector2i(int(p.x) + dx, int(p.y) + dy)] = true
+	var best := Vector2i(-1, -1)
+	var bd := 37
+	for y in range(maxi(1, target.y - 6), mini(int(g.h) - 1, target.y + 7)):
+		for x in range(maxi(1, target.x - 6), mini(int(g.w) - 1, target.x + 7)):
+			var q := Vector2i(x, y)
+			var d := (q - target).length_squared()
+			if d < bd and g.cells[y * int(g.w) + x] == MapGenerator.FLOOR and not props.has(q) and not g.keep_clear.has(q) and not busy.has(q):
+				var crowded := false
+				for b in busy:
+					if maxi(absi(b.x - q.x), absi(b.y - q.y)) <= 1:
+						crowded = true
+				if not crowded:
+					bd = d
+					best = q
+	return best
+
 # ================================================================ Adventure towns: the work
 
 ## Whether talking to Adventure NPC `o` would give the party something to do.
@@ -709,11 +976,42 @@ static func _would_offer(s: Dictionary, o: Dictionary) -> bool:
 	if kind == "" or str(o.get("nid", "")) == "":
 		return false
 	var nid := str(o.nid)
-	var open := list(s).filter(func(q): return str(q.get("giver", "")) == nid and status_of(q) in OPEN).size()
-	if open >= (2 if role == "board" else 1):
+	# The opening's villager has one job, and only in an opening.
+	if role == "villager" and (not Adventure.on(s) or not Opening.on(s.stream) or not Opening.quest_of(s).is_empty()):
+		return false
+	# A court's herald (Feywild): no work while the courts are angry, or while the party still holds the court's charm.
+	if role == "herald" and (not Adventure.on(s) or Feywild.courts_angry(s) or Feywild.holds_charm(s, Feywild.court_key(_town_of_npc(o)))):
+		return false
+	var open := list(s).filter(func(q): return str(q.get("giver", "")) == nid and status_of(q) in OPEN and str(q.get("kind", "")) != "lair").size()
+	if role == "board" and _lair_wanted(s, o):
+		return true
+	if open >= (board_size(s, o) if role == "board" else 1):
 		return false
 	var mem: Dictionary = s.get("quest_npc", {}).get(nid, {}) if s.get("quest_npc", null) is Dictionary else {}
 	return int(mem.get("next", 0)) <= int(s.get("clock", 0))
+
+## How many bounties board `o` posts at once: 2, or 3 in a human town (world generation 5).
+static func board_size(s: Dictionary, o: Dictionary) -> int:
+	var town := _town_of_npc(o)
+	if Adventure.on(s) and Adventure.peoples_on(s.stream) and town != Adventure.NO_TOWN and TownPeoples.has_rule(Adventure.town_people(s.stream, town), "third_bounty"):
+		return 3
+	return 2
+
+## Whether bounty board `o` has room for a lair notice (one at a time, beside its two bounties) and a lair near
+## its town to post.
+static func _lair_wanted(s: Dictionary, o: Dictionary) -> bool:
+	var nid := str(o.get("nid", ""))
+	if not Adventure.on(s) or list(s).any(func(q): return str(q.get("giver", "")) == nid and status_of(q) in OPEN and str(q.get("kind", "")) == "lair"):
+		return false
+	var town := _town_of_npc(o)
+	return town != Adventure.NO_TOWN and not Lairs.quest_lair(s.stream, town, _lair_keys_taken(s)).is_empty()
+
+static func _lair_keys_taken(s: Dictionary) -> Array:
+	var taken: Array = []
+	for q in list(s):
+		if status_of(q) in OPEN and str(q.get("target", {}).get("lair", "")) != "":
+			taken.append(str(q.target.lair))
+	return taken
 
 ## Server: someone talks to Adventure NPC `o`; it makes up the work it has (if any). Returns the new quests.
 static func ensure_offers(eng: EngineBase, o: Dictionary) -> Array:
@@ -722,7 +1020,7 @@ static func ensure_offers(eng: EngineBase, o: Dictionary) -> Array:
 	if not Adventure.on(s):
 		return made
 	var guard := 0
-	while _would_offer(s, o) and guard < 2:
+	while _would_offer(s, o) and guard < 4:
 		guard += 1
 		var q := generate(s, o)
 		if q.is_empty():
@@ -746,7 +1044,10 @@ static func _town_center(town: Vector2i) -> Vector2:
 
 ## A world cell `dmin`..`dmax` squares from the town's middle, outside any town and off the first map.
 static func _wild_spot(st: Dictionary, town: Vector2i, rng: RandomNumberGenerator, dmin: float, dmax: float) -> Vector2i:
-	var c := _town_center(town)
+	return _wild_spot_at(st, _town_center(town), rng, dmin, dmax)
+
+## A world cell `dmin`..`dmax` squares from world point c, outside any town and off the first map, on dry land.
+static func _wild_spot_at(st: Dictionary, c: Vector2, rng: RandomNumberGenerator, dmin: float, dmax: float) -> Vector2i:
 	var best := Vector2i.ZERO
 	for i in 40:
 		var a := rng.randf() * TAU
@@ -770,9 +1071,8 @@ static func _other_town(st: Dictionary, town: Vector2i) -> Vector2i:
 	var cands: Array = [Adventure.first_town(st)]
 	for rx in range(rt.x - 3, rt.x + 4):
 		for ry in range(rt.y - 3, rt.y + 4):
-			cands.append(Vector2i(rx, ry) * Adventure.REGION + Vector2i(1, 1))
-	for corner in cands:
-		var t := Adventure.town_of(st, corner)
+			cands.append(Adventure.region_town(st, Vector2i(rx, ry)))
+	for t in cands:
 		if t == Adventure.NO_TOWN or t == town:
 			continue
 		var d := (_town_center(t) - _town_center(town)).length()
@@ -782,10 +1082,17 @@ static func _other_town(st: Dictionary, town: Vector2i) -> Vector2i:
 	return best
 
 ## Monsters for a quest at world cell `wp`: [[mid, count]...] and the encounter's XP, built for the danger there.
-static func _monsters(st: Dictionary, wp: Vector2i, rng: RandomNumberGenerator, kind: String) -> Dictionary:
+static func _monsters(st: Dictionary, wp: Vector2i, rng: RandomNumberGenerator, kind: String, types: Array = []) -> Dictionary:
 	var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
 	var cfg := Adventure.foe_config(st, ck, rng)
+	# A god's enemies (a divine calling): of the kinds it abhors, wherever they are found.
+	if not types.is_empty():
+		cfg.types = types
+		cfg.match_habitat = false
 	match kind:
+		"champion":
+			cfg.difficulty = 2
+			cfg.composition = "boss"
 		"bounty":
 			cfg.difficulty = 2
 			cfg.composition = "boss"
@@ -821,16 +1128,21 @@ static func _group_text(mids: Array) -> String:
 		return "".join(bits)
 	return ", ".join(bits.slice(0, bits.size() - 1)) + " and " + bits[-1]
 
+## Where world cell wp is, for a notice: the named land there ("the Greywood"), or on maps made before lands had
+## names, "the woods", "the marsh"...
 static func _terrain_word(st: Dictionary, wp: Vector2i) -> String:
+	var nm := Adventure.name_at(st, Vector2(wp))
+	if nm != "":
+		return nm
 	var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
-	return str({"forest": "woods", "mountain": "hills", "swamp": "marsh", "arctic": "snowfields", "graveyard": "old graveyard", "cave": "caves", "underdark": "Underdark caves",
-		"coast": "coast", "islands": "islands", "ocean": "shore"}.get(Adventure.chunk_terrain(st, ck), "wilds"))
+	return "the " + str({"forest": "woods", "mountain": "hills", "swamp": "marsh", "arctic": "snowfields", "graveyard": "old graveyard", "cave": "caves", "underdark": "Underdark caves",
+		"coast": "coast", "islands": "islands", "ocean": "shore", "badlands": "badlands"}.get(Adventure.chunk_terrain(st, ck), "wilds"))
 
 ## Gold for a quest of `kind` at danger `lvl` (a little more than an encounter's individual treasure, less
 ## than a hoard), rounded to 5 gp.
 static func reward_gp(kind: String, lvl: int, rng: RandomNumberGenerator) -> int:
 	var base := 30.0 + 20.0 * pow(float(maxi(1, lvl)), 1.5)
-	var m: float = {"bounty": 1.3, "beasts": 0.8, "recover": 1.0, "deliver": 0.6, "delve": 1.2}.get(kind, 1.0)
+	var m: float = {"bounty": 1.3, "beasts": 0.8, "recover": 1.0, "deliver": 0.6, "delve": 1.2, "lair": 2.0, "grand": 3.0}.get(kind, 1.0)
 	return maxi(5, int(round(base * m * rng.randf_range(0.85, 1.15) / 5.0)) * 5)
 
 ## Bonus XP for a quest of `kind` at danger `lvl` for a party of `psize`: part of a medium encounter's budget.
@@ -839,7 +1151,7 @@ static func reward_xp(kind: String, lvl: int, psize: int) -> int:
 	for i in maxi(1, psize):
 		party.append({"level": clampi(lvl, 1, 20)})
 	var med: int = EncounterBuilder.thresholds(party)[1]
-	var f: float = {"bounty": 0.75, "beasts": 0.5, "recover": 0.6, "deliver": 0.5, "delve": 0.75}.get(kind, 0.5)
+	var f: float = {"bounty": 0.75, "beasts": 0.5, "recover": 0.6, "deliver": 0.5, "delve": 0.75, "lair": 1.0, "grand": 1.5}.get(kind, 0.5)
 	return maxi(10, int(round(med * f / 10.0)) * 10)
 
 ## Now and then an item in the reward (and a quarter less gold): a healing potion or two, from danger 3 now
@@ -877,6 +1189,12 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 	var kind := str(ROLES.get(role, {}).get("gives", ""))
 	if kind == "delve":
 		return _delve(s, o)
+	if kind == "intro":
+		return Opening.quest(s, o)
+	if role == "hermit":
+		return _hermit_quest(s, o)
+	if role == "herald":
+		return _court_quest(s, o)
 	var town := _town_of_npc(o)
 	if kind == "" or town == Adventure.NO_TOWN:
 		return {}
@@ -895,6 +1213,11 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 	var center := _town_center(town)
 	var wp := Vector2i.ZERO
 	var group := {}
+	# The bounty board also pays to clear a lair nearby (a grand one first): one such notice at a time.
+	if kind == "bounty" and _lair_wanted(s, o):
+		var lq := _lair_quest(s, q, town, leader, rng, psize)
+		if not lq.is_empty():
+			return lq
 	match kind:
 		"bounty":
 			wp = _wild_spot(st, town, rng, 60.0, 130.0)
@@ -912,7 +1235,7 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			q.target = {"kind": "kill", "wpos": [wp.x, wp.y], "mids": group.mids, "boss": boss, "boss_mid": boss_mid}
 			var gp := reward_gp(kind, int(group.level), rng)
 			q.reward = {"gp": gp, "xp": reward_xp(kind, int(group.level), psize), "items": []}
-			q.intro = "[b]WANTED, DEAD: %s[/b], a %s%s, last seen in the %s %s %s.\n%s %s.\nReward: %d gp from the town chest, paid on proof by %s." % [
+			q.intro = "[b]WANTED, DEAD: %s[/b], a %s%s, last seen in %s %s %s.\n%s %s.\nReward: %d gp from the town chest, paid on proof by %s." % [
 				boss, str(bossm.get("name", "monster")).to_lower(), (" leading " + _group_text(others)) if not others.is_empty() else "", _terrain_word(st, wp),
 				"about %d ft" % (int((Vector2(wp) - center).length() * 5.0 / 50.0) * 50), compass(Vector2(wp) - center),
 				boss.split(" ")[0] if str(bossm.get("type", "")) == "humanoid" else "The creature", NameGen.pick(rng, CRIMES), gp, npc_name(leader)]
@@ -928,7 +1251,7 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			q.title = "Trouble at the %s farm" % str(o.get("name", "")).split(" ")[-1]
 			q.target = {"kind": "kill", "wpos": [wp.x, wp.y], "mids": group.mids}
 			q.reward = {"gp": gp2, "xp": reward_xp(kind, int(group.level), psize), "items": []}
-			q.intro = "\"Something's been taking my %s at night. Last week it was two; yesterday it went for my youngest when she went to fetch water. I followed the tracks into the %s, about %d ft %s of town, and saw them: %s. I came back faster than I went.\n\nKill them, please. I'll pay what I can: %d gp. It's everything I've put by.\"" % [
+			q.intro = "\"Something's been taking my %s at night. Last week it was two; yesterday it went for my youngest when she went to fetch water. I followed the tracks into %s, about %d ft %s of town, and saw them: %s. I came back faster than I went.\n\nKill them, please. I'll pay what I can: %d gp. It's everything I've put by.\"" % [
 				animals, _terrain_word(st, wp), int((Vector2(wp) - center).length() * 5.0 / 50.0) * 50, compass(Vector2(wp) - center), _group_text(group.mids), gp2]
 			q.goal = "Kill the beasts: %s." % _group_text(group.mids)
 			q.done_text = "\"They're dead? All of them?\" %s sits down heavily on an upturned bucket. \"I'll sleep tonight. Here, take it, you've earned every coin.\"" % str(o.get("name", "")).split(" ")[0]
@@ -948,7 +1271,7 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 				item_name = "T" + item_name.substr(1)
 			q.target = {"kind": "fetch", "wpos": [wp.x, wp.y], "mids": group.mids, "item": item_name}
 			q.reward = {"gp": gp3, "xp": reward_xp(kind, int(group.level), psize), "items": []}
-			q.intro = "\"You want work? Listen. %s stayed here a few nights back, on the way home with %s. Never made it. The carter found the wagon on its side in the %s, %s of here, about %d ft out, and %s picking through what was left.\n\n%s's people will pay %d gp to have it back, and I hold the purse. Bring it here to me.\"" % [
+			q.intro = "\"You want work? Listen. %s stayed here a few nights back, on the way home with %s. Never made it. The carter found the wagon on its side in %s, %s of here, about %d ft out, and %s picking through what was left.\n\n%s's people will pay %d gp to have it back, and I hold the purse. Bring it here to me.\"" % [
 				str(owner.name), str(relic[1]), _terrain_word(st, wp), compass(Vector2(wp) - center), int((Vector2(wp) - center).length() * 5.0 / 50.0) * 50,
 				_group_text(group.mids), str(owner.first), gp3]
 			q.goal = "Find %s and bring it back to %s." % [str(relic[0]), npc_name(o)]
@@ -967,8 +1290,9 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			q.title = "Deliver %s to %s" % [parcel.trim_prefix("a "), str(to.town)]
 			q.target = {"kind": "deliver", "wpos": [wp.x, wp.y], "item": parcel.trim_prefix("a ").capitalize(), "to": str(to.nid), "to_name": npc_name(to), "to_town": str(to.town)}
 			q.reward = {"gp": gp4, "xp": reward_xp(kind, lvl, psize), "items": []}
-			q.intro = "\"I need %s taken to %s in %s, about %d ft %s of here. The road's no place for a lone carter these days. %s will pay you %d gp when it arrives safe, and not a copper if it doesn't.\"" % [
-				parcel, npc_name(to), str(to.town), int(dist * 5.0 / 100.0) * 100, compass(oc - center), str(to.name).split(" ")[0], gp4]
+			q.intro = "\"I need %s taken to %s in %s, about %d ft %s of here. The road's no place for a lone carter these days. %s will pay you %d gp when it arrives safe, and not a copper if it doesn't.%s\"" % [
+				parcel, npc_name(to), str(to.town), int(dist * 5.0 / 100.0) * 100, compass(oc - center), str(to.name).split(" ")[0], gp4,
+				(" Follow the road: the signposts will see you to %s." % str(to.town)) if Adventure.road_link(st, town, other) else ""]
 			q.goal = "Carry %s to %s in %s." % [parcel, npc_name(to), str(to.town)]
 			q.done_text = "%s breaks the seal and checks inside. \"All there. Good work.\" A purse of coins is pressed into your hand." % npc_name(to)
 			group = {"level": lvl}
@@ -984,6 +1308,36 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 		for e in items:
 			names.append(("%d× " % int(e.qty) if int(e.get("qty", 1)) > 1 else "") + Inventory.display_name(e))
 		q.intro = str(q.intro).replace("%d gp" % was, "%d gp and %s" % [int(q.reward.gp), " and ".join(names)])
+	return q
+
+## A bounty-board notice to clear the nearest lair (Lairs) of town `town` not already on a notice: {} when none.
+static func _lair_quest(s: Dictionary, q: Dictionary, town: Vector2i, leader: Dictionary, rng: RandomNumberGenerator, psize: int) -> Dictionary:
+	var st: Dictionary = s.stream
+	var l := Lairs.quest_lair(st, town, _lair_keys_taken(s))
+	if l.is_empty():
+		return {}
+	var grand := bool(Lairs.KINDS[str(l.kind)].grand)
+	var lvl := int(l.danger)
+	var center := _town_center(town)
+	var wp: Vector2i = Rect2i(l.rect).get_center()
+	var d := Vector2(wp) - center
+	var gp := reward_gp("grand" if grand else "lair", lvl, rng)
+	q.kind = "lair"
+	q.title = "%s: %s" % ["Grand bounty" if grand else "Bounty", str(l.name)]
+	q.at = [str(leader.nid)]
+	q.danger = lvl
+	q.target = {"kind": "kill", "wpos": [wp.x, wp.y], "lair": str(l.key), "lair_name": str(l.name), "boss": str(l.boss)}
+	q.reward = {"gp": gp, "xp": reward_xp("grand" if grand else "lair", lvl, psize), "items": []}
+	if grand:
+		q.reward.items = Lairs._item(rng, Lairs.tier_of(lvl))
+	var names: PackedStringArray = []
+	for e in q.reward.items:
+		names.append(Inventory.display_name(e))
+	q.intro = "[b]%s[/b]\n%s, about %s ft %s of %s%s: %s\nPut an end to %s and the town chest pays %d gp%s, on proof, by %s." % [
+		"BY ORDER OF THE TOWN: A GRAND BOUNTY" if grand else "BOUNTY", str(l.name), Inventory._thousands(int(round(d.length() * 5.0 / 50.0)) * 50),
+		compass(d), Adventure.town_name(st, town), Adventure.in_region(st, Vector2(wp)), Lairs.blurb(st, l), str(l.boss), gp, (" and " + ", ".join(names)) if not names.is_empty() else "", npc_name(leader)]
+	q.goal = "Clear %s: defeat %s." % [str(l.name), str(l.boss)]
+	q.done_text = "\"%s, cleared? Gods be thanked.\" %s pays out the bounty from the town chest, and has your names written in the town book." % [str(l.name), npc_name(leader)]
 	return q
 
 ## Server: the party took on quest `q` (from `c`). A parcel to deliver goes into `c`'s pack.
@@ -1007,6 +1361,8 @@ static func handin_problem(eng: EngineBase, q: Dictionary, o: Dictionary, c: Dic
 		"fetch":
 			if carrier(eng, str(q.id)).is_empty():
 				return "Bring %s first." % str(q.target.get("item", "it"))
+		"speak":
+			pass
 		_:
 			if status_of(q) != "ready":
 				return "It isn't done yet."
@@ -1030,7 +1386,17 @@ static func complete(eng: EngineBase, q: Dictionary) -> Dictionary:
 		var mem: Dictionary = s.quest_npc.get(nid, {})
 		mem.n = int(mem.get("n", 0)) + 1
 		mem.next = int(s.get("clock", 0)) + (COOLDOWN if not nid.ends_with(":board") else 0)
+		# Halfling farms are always in trouble (world generation 6): a farmer there has new work in half the time.
+		if nid.ends_with(":farmer") and Adventure.on(s) and Adventure.peoples_on(s.stream) and _town_of_npc({"nid": nid}) != Adventure.NO_TOWN \
+				and TownPeoples.has_rule(Adventure.town_people(s.stream, _town_of_npc({"nid": nid})), "busy_farms"):
+			mem.next = int(s.get("clock", 0)) + COOLDOWN / 2
 		s.quest_npc[nid] = mem
+		# The town knows the party now: no outsiders' prices there any more (TownPeoples "outsiders").
+		if Adventure.on(s):
+			Adventure.befriend(s.stream, _town_of_npc({"nid": nid}))
+	# A divine calling goes on to its next task, or ends.
+	if q.get("chain", null) is Dictionary and Adventure.on(s):
+		_deity_advance(eng, q)
 	return q.get("reward", {})
 
 ## A quest the party gave up: back on offer, the parcel handed back.
@@ -1044,3 +1410,338 @@ static func abandon(eng: EngineBase, q: Dictionary) -> void:
 				who.gear_dirty = true
 	q.status = "offered"
 	q.erase("by")
+
+# ================================================================ a hermit's trouble (Sites)
+
+## Beast trouble for a hermit out in the wilds (a minor site): beasts near the glade, paid in a little coin and
+## what the hermit brews.
+static func _hermit_quest(s: Dictionary, o: Dictionary) -> Dictionary:
+	var st: Dictionary = s.stream
+	var site := Sites.of_object(st, o)
+	if site.is_empty():
+		return {}
+	var nid := str(o.nid)
+	var mem: Dictionary = (s.get("quest_npc", {}) if s.get("quest_npc", null) is Dictionary else {}).get(nid, {})
+	var qid := next_id(s)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Adventure._seed(st), nid, int(mem.get("n", 0)), qid, "hermit"])
+	var c := Sites.center(site)
+	var wp := _wild_spot_at(st, c, rng, 28.0, 55.0)
+	var group := _monsters(st, wp, rng, "beasts")
+	if group.mids.is_empty():
+		return {}
+	var lvl := int(group.level)
+	var psize := maxi(1, int(st.get("psize", 4)))
+	var gp := maxi(5, int(round(reward_gp("beasts", lvl, rng) * 0.6 / 5.0)) * 5)
+	var tier := 0 if lvl <= 4 else (1 if lvl <= 10 else 2)
+	var items: Array = [{"id": ["potion_healing", "potion_greater_healing", "potion_superior_healing"][tier], "qty": 2}]
+	var d := Vector2(wp) - c
+	return {"id": qid, "kind": "beasts", "status": "offered", "giver": nid, "giver_name": npc_name(o), "town": "", "auto": true, "danger": lvl,
+		"title": "The hermit's trouble",
+		"target": {"kind": "kill", "wpos": [wp.x, wp.y], "mids": group.mids},
+		"reward": {"gp": gp, "xp": reward_xp("beasts", lvl, psize), "items": items},
+		"intro": "\"The beasts have gone wrong. There's a pack of them about %d ft %s of here, in %s: %s. They don't hunt to eat any more, they just kill. I won't have it in my wood.\n\nPut them down, and I'll give you what coin I have, %d gp, and two draughts I've been keeping for a day like this.\"" % [
+			int(d.length() * 5.0 / 50.0) * 50, compass(d), _terrain_word(st, wp), _group_text(group.mids), gp],
+		"goal": "Kill the beasts: %s." % _group_text(group.mids),
+		"done_text": "%s listens to the quiet for a long moment, then nods. \"Better. The wood can breathe.\" The coin and the draughts are yours." % str(o.get("name", "The hermit")).split(" ")[0]}
+
+## A court errand from herald `o` (world generation 10, Feywild): by the court's season, clear its gardens of a
+## blight (spring), defeat a champion who insulted it (summer), recover an heirloom (autumn) or hunt what prowls
+## its borders (winter). Pays the season's charm (marked with the court's key: one at a time), bonus XP, and gold
+## only while the court is in high favour.
+static func _court_quest(s: Dictionary, o: Dictionary) -> Dictionary:
+	var st: Dictionary = s.stream
+	var town := _town_of_npc(o)
+	if town == Adventure.NO_TOWN:
+		return {}
+	var nid := str(o.nid)
+	var mem: Dictionary = (s.get("quest_npc", {}) if s.get("quest_npc", null) is Dictionary else {}).get(nid, {})
+	var qid := next_id(s)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Adventure._seed(st), nid, int(mem.get("n", 0)), qid, "court"])
+	var season := Feywild.court_season(st, town)
+	var court := Feywild.court_name(st, town)
+	var wp := _wild_spot(st, town, rng, 50.0, 120.0)
+	var group := _monsters(st, wp, rng, "champion" if season == "summer" else "court")
+	if group.mids.is_empty():
+		return {}
+	var lvl := int(group.level)
+	var psize := maxi(1, int(st.get("psize", 4)))
+	var center := _town_center(town)
+	var d := Vector2(wp) - center
+	var where := "%s, about %d ft %s of the court" % [_terrain_word(st, wp), int(d.length() * 5.0 / 50.0) * 50, compass(d)]
+	var charm := Feywild.court_charm(st, town)
+	var charm_name := Inventory.display_name({"id": charm})
+	var gp := reward_gp("bounty", lvl, rng) if Feywild.favoured(s, town) else 0
+	var pay := "a %s%s" % [charm_name, (" and %d gp, for it is the court's season" % gp) if gp > 0 else ""]
+	var q := {"id": qid, "kind": "court", "status": "offered", "giver": nid, "giver_name": npc_name(o), "town": str(o.get("town", "")), "auto": true, "danger": lvl,
+		"reward": {"gp": gp, "xp": reward_xp("bounty", lvl, psize), "items": [{"id": charm, "qty": 1, "court": Feywild.court_key(town)}]}}
+	match season:
+		"autumn":
+			var relic: String = NameGen.pick(rng, ["the Amber Chalice", "the Harvest Crown", "the Lantern of Falling Leaves", "the Russet Harp"])
+			q.title = "Recover %s" % relic
+			q.target = {"kind": "fetch", "wpos": [wp.x, wp.y], "mids": group.mids, "item": relic.trim_prefix("the ").capitalize()}
+			q.intro = "\"A theft, at %s! %s was carried off before the last feast, and the thieves lair in %s: %s. Bring it back to me and the court will give you %s.\"" % [court, relic, where, _group_text(group.mids), pay]
+			q.goal = "Recover %s and bring it to %s." % [relic, npc_name(o)]
+		"summer":
+			var boss_mid := str(group.mids[0][0])
+			q.title = "A challenge for %s" % court
+			q.target = {"kind": "kill", "wpos": [wp.x, wp.y], "mids": group.mids, "boss_mid": boss_mid}
+			q.intro = "\"Insolence! %s has sent a challenge to %s, and the court will not answer it in person. They wait in %s: %s. Defeat them in the court's name, and receive %s.\"" % [
+				str(Data.monster(boss_mid).get("name", "A champion")), court, where, _group_text(group.mids), pay]
+			q.goal = "Defeat the court's challengers: %s." % _group_text(group.mids)
+		_:
+			var what: String = "a blight in the court's gardens" if season == "spring" else "something prowling the court's borders"
+			q.title = "Cleanse the court's gardens" if season == "spring" else "Hunt the borders of %s" % court
+			q.target = {"kind": "kill", "wpos": [wp.x, wp.y], "mids": group.mids}
+			q.intro = "\"There is %s, in %s: %s. The court would have it ended. Do this, and the court will give you %s.\"" % [what, where, _group_text(group.mids), pay]
+			q.goal = "Destroy them: %s." % _group_text(group.mids)
+	q.done_text = "%s inclines their head. \"The court remembers its friends.\" A %s is pressed into your hand, light as a petal." % [npc_name(o), charm_name]
+	return q
+
+# ================================================================ divine callings (shrines in the wilds: Sites)
+# A wayside shrine belongs to a god. Someone who knows the rites can pray there (a Religion check, once a day for
+# each character: Sites.pray_result). A fair result shows that the shrine's order needs help, and names the priest
+# who keeps its rites in the nearest town: the party goes and tells them (a "speak" goal), and the priest sets
+# the first task. A high result, easier for characters of higher level (Sites.vision_dc), is a revelation: the
+# god or one of its servants speaks to the character there and then, and the first task starts at once.
+# The calling is a chain of two to four tasks (deity_steps), each a quest of its own, one after another: destroy
+# the god's enemies, bring back something taken from the shrine, clear a monster den, and at the end clear a lair
+# near the shrine if there is one, else destroy a champion of its enemies. Every task pays gold and bonus XP when
+# it is handed in (to the priest or at the shrine itself); the last pays like a grand bounty, with a magic item.
+# A quest of the chain carries "chain": {"shrine" (the site's key), "step" (0 = seek the priest), "n", "vision"}.
+
+const DEITY_RELICS := [["the shrine's silver chalice", "The shrine's silver chalice"], ["a reliquary of bone and gold", "A reliquary of bone and gold"],
+	["the lost censer", "The lost censer"], ["the first priest's sealed book", "The first priest's sealed book"],
+	["a bell that rings without a hand", "A bell that rings without a hand"], ["the altar-stone's missing shard", "The altar-stone's missing shard"]]
+const DEFILERS := ["the Defiler", "the Unhallowed", "Gravecaller", "the Blasphemer", "Shrine-breaker", "the Faithless", "the Profane"]
+
+## The priest who keeps the rites for a shrine at world point wp: the nearest town's. {"t" (the town), "npc"}.
+static func priest_for(st: Dictionary, wp: Vector2) -> Dictionary:
+	var ts := Adventure.towns_near(st, wp)
+	if ts.is_empty():
+		return {}
+	return {"t": ts[0], "npc": town_npc(st, ts[0], "priest")}
+
+## How many tasks the calling of shrine `site` has: two near home, three further out, sometimes one more (four
+## at most).
+static func deity_steps(site: Dictionary) -> int:
+	var n := 2 + (1 if int(site.danger) >= 3 else 0) + (1 if int(site.danger) >= 8 else 0)
+	if n < 4 and absi(hash([int(site.seed), "steps"])) % 3 == 0:
+		n += 1
+	return n
+
+static func _cap(t: String) -> String:
+	return t.substr(0, 1).to_upper() + t.substr(1)
+
+## The open quest of shrine `key`'s calling, or {}.
+static func deity_quest(s: Dictionary, key: String) -> Dictionary:
+	for q in list(s):
+		if q.get("chain", null) is Dictionary and str(q.chain.get("shrine", "")) == key and status_of(q) in OPEN:
+			return q
+	return {}
+
+## Server: shrine `site` (its map object `o`) answers `c`'s prayer. Not a revelation (`vision` false): the party
+## learns which priest to see, as a quest of its own. A revelation: the first task starts at once. Returns the
+## quest made ({} when the shrine has nothing to ask).
+static func deity_begin(eng: EngineBase, c: Dictionary, site: Dictionary, _o: Dictionary, vision: bool) -> Dictionary:
+	var s: Dictionary = eng.s
+	var st: Dictionary = s.stream
+	if not deity_quest(s, str(site.key)).is_empty():
+		return {}
+	var priest := priest_for(st, Sites.center(site))
+	if priest.is_empty():
+		return {}
+	var deity := str(site.deity)
+	var chain := {"shrine": str(site.key), "step": 0, "n": deity_steps(site), "vision": vision}
+	if vision:
+		var q1 := _deity_step(eng, site, chain, 1)
+		if q1.is_empty():
+			return {}
+		var servant: String = Sites.SERVANTS[absi(hash([int(site.seed), "servant"])) % Sites.SERVANTS.size()]
+		eng.log_line("[color=#ffe9a8]✨ [b]%s kneels, and the world goes quiet.[/b] Where the shrine stood there is %s, and it speaks without a voice. %s has work for the living, and has chosen who will do it. No priest need explain.[/color]" % [
+			eng.nm(c), servant, _cap(deity)])
+		q1.status = "active"
+		q1.by = str(c.get("name", ""))
+		list(s).append(q1)
+		_deity_announce(eng, q1)
+		return q1
+	var pn: Dictionary = priest.npc
+	var tc := _town_center(priest.t)
+	var d := tc - Sites.center(site)
+	var lvl := int(site.danger)
+	var psize := maxi(1, int(st.get("psize", 4)))
+	var q := {"id": next_id(s), "kind": "deity", "status": "active", "by": str(c.get("name", "")), "giver": Sites.nid_of(site, "shrine"),
+		"giver_name": "the shrine of %s" % deity, "town": str(pn.town), "auto": true, "danger": lvl, "chain": chain,
+		"title": "%s's calling: seek %s" % [_cap(deity), npc_name(pn)],
+		"target": {"kind": "speak", "wpos": [int(tc.x), int(tc.y)], "to": str(pn.nid), "to_name": npc_name(pn), "to_town": str(pn.town)},
+		"reward": {"gp": 0, "xp": maxi(10, int(reward_xp("deliver", lvl, psize) / 20) * 10), "items": []},
+		"intro": "The offerings at the shrine are disturbed, and the candles have burned down in the pattern of a plea. %s's faithful need help. %s, who keeps the rites in %s, will know what is asked." % [_cap(deity), npc_name(pn), str(pn.town)],
+		"goal": "Tell %s in %s what the shrine of %s showed you." % [npc_name(pn), str(pn.town), deity],
+		"done_text": "%s hears you out without a word, then nods slowly. \"Then it has begun. %s does not ask twice.\"" % [npc_name(pn), _cap(deity)]}
+	list(s).append(q)
+	eng.log_line("[color=#ffd166]⛩ %s reads the signs at the shrine: the offerings are disturbed, the candles burned down in the pattern of a plea. [b]%s's faithful need help.[/b] %s in %s, about %s ft %s of here, keeps the rites for this shrine and will know what is asked. (🧭 Quests)[/color]" % [
+		eng.nm(c), _cap(deity), npc_name(pn), str(pn.town), Inventory._thousands(int(round(d.length() * 5.0 / 50.0)) * 50), compass(d)])
+	return q
+
+## A monster den (a minor site) near world point c that nobody has cleared and no quest points at, or {}.
+static func _open_den(eng: EngineBase, c: Vector2) -> Dictionary:
+	var s: Dictionary = eng.s
+	var st: Dictionary = s.stream
+	for site in Sites.near(st, c, 7):
+		if str(site.kind) != "den" or Sites.cleared(eng, str(site.key)):
+			continue
+		if list(s).any(func(q): return status_of(q) in OPEN and str(q.get("target", {}).get("site", "")) == str(site.key)):
+			continue
+		return site
+	return {}
+
+## Task `step` (1..n) of shrine `site`'s calling, as a quest on offer (not yet in the list): {} when nothing fits.
+static func _deity_step(eng: EngineBase, site: Dictionary, chain: Dictionary, step: int) -> Dictionary:
+	var s: Dictionary = eng.s
+	var st: Dictionary = s.stream
+	var n := int(chain.n)
+	var last := step >= n
+	var priest := priest_for(st, Sites.center(site))
+	if priest.is_empty():
+		return {}
+	var pn: Dictionary = priest.npc
+	var qid := next_id(s)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Adventure._seed(st), str(site.key), step, qid, "deity"])
+	for i in 3:
+		rng.randi()
+	var deity := str(site.deity)
+	var c := Sites.center(site)
+	var psize := maxi(1, int(st.get("psize", 4)))
+	var vision := bool(chain.vision)
+	var shrine_nid := Sites.nid_of(site, "shrine")
+	var foes: Array = Sites.FOES_OF.get(str(site.land), ["monstrosity", "undead"])
+	var q := {"id": qid, "kind": "deity", "status": "offered", "giver": shrine_nid if vision else str(pn.nid),
+		"giver_name": ("the shrine of %s" % deity) if vision else npc_name(pn), "town": "" if vision else str(pn.town), "auto": true,
+		"at": [shrine_nid, str(pn.nid)], "chain": {"shrine": str(site.key), "step": step, "n": n, "vision": vision}}
+	var task := ""
+	var what := ""
+	var lvl := int(site.danger)
+	var lair := {}
+	if last:
+		var taken := _lair_keys_taken(s)
+		for l in Lairs.open_near(st, c, 2):
+			if not str(l.key) in taken:
+				lair = l
+				break
+	var den := {}
+	if lair.is_empty() and (last or rng.randf() < 0.4):
+		den = _open_den(eng, c)
+	if not lair.is_empty():
+		var lc := Vector2(Rect2i(lair.rect).get_center())
+		var ld := lc - c
+		lvl = int(lair.danger)
+		q.target = {"kind": "kill", "wpos": [int(lc.x), int(lc.y)], "lair": str(lair.key), "lair_name": str(lair.name), "boss": str(lair.boss)}
+		what = str(lair.name)
+		task = "%s stands about %s ft %s of the shrine%s: %s It is an offence against %s. Put an end to %s." % [str(lair.name),
+			Inventory._thousands(int(round(ld.length() * 5.0 / 50.0)) * 50), compass(ld), Adventure.in_region(st, lc), Lairs.blurb(st, lair), deity, str(lair.boss)]
+		q.goal = "Clear %s: defeat %s." % [str(lair.name), str(lair.boss)]
+	elif not den.is_empty():
+		var dc := Sites.center(den)
+		var dd := dc - c
+		lvl = int(den.danger)
+		q.target = {"kind": "kill", "wpos": [int(dc.x), int(dc.y)], "site": str(den.key), "site_name": "the den"}
+		what = "the den"
+		task = "Foul things have made a den in a hollow of rock about %s ft %s of the shrine, in %s. Cleanse it. Leave nothing alive." % [
+			Inventory._thousands(int(round(dd.length() * 5.0 / 50.0)) * 50), compass(dd), _terrain_word(st, Vector2i(dc))]
+		q.goal = "Clear the den %s of the shrine: leave nothing alive in it." % compass(dd)
+	elif last or rng.randf() < 0.5:
+		var wp := _wild_spot_at(st, c, rng, 50.0, 120.0 if last else 90.0)
+		var group := _monsters(st, wp, rng, "champion" if last else "deity", foes)
+		if group.mids.is_empty():
+			group = _monsters(st, wp, rng, "bounty" if last else "deity")
+		if group.mids.is_empty():
+			return {}
+		lvl = int(group.level)
+		var wd := Vector2(wp) - c
+		var where := "%s, about %s ft %s of the shrine" % [_terrain_word(st, wp), Inventory._thousands(int(round(wd.length() * 5.0 / 50.0)) * 50), compass(wd)]
+		q.target = {"kind": "kill", "wpos": [wp.x, wp.y], "mids": group.mids}
+		if last:
+			var boss_mid := str(group.mids[0][0])
+			var bossm: Dictionary = Data.monster(boss_mid)
+			var boss := "%s %s" % [NameGen.first_name(rng, NameGen.race_for(rng, "human")) if str(bossm.get("type", "")) == "humanoid" else str(bossm.get("name", "The beast")), NameGen.pick(rng, DEFILERS)]
+			var others: Array = group.mids.duplicate(true)
+			others[0] = [boss_mid, int(others[0][1]) - 1]
+			others = others.filter(func(m): return int(m[1]) > 0)
+			q.target.boss = boss
+			q.target.boss_mid = boss_mid
+			what = boss
+			task = "%s, a %s%s, has raised a hand against %s, and waits in %s. Destroy it, and this is ended." % [boss, str(bossm.get("name", "monster")).to_lower(),
+				(" with " + _group_text(others)) if not others.is_empty() else "", deity, where]
+			q.goal = "Destroy %s%s." % [boss, " and all with it" if not others.is_empty() else ""]
+		else:
+			what = "the unclean"
+			task = "%s gather in %s, and their presence fouls holy ground. Destroy them." % [_cap(_group_text(group.mids)), where]
+			q.goal = "Destroy them: %s." % _group_text(group.mids)
+	else:
+		var wp2 := _wild_spot_at(st, c, rng, 45.0, 100.0)
+		var group2 := _monsters(st, wp2, rng, "deity", foes)
+		if group2.mids.is_empty():
+			group2 = _monsters(st, wp2, rng, "deity")
+		if group2.mids.is_empty():
+			return {}
+		lvl = int(group2.level)
+		var relic: Array = NameGen.pick(rng, DEITY_RELICS)
+		var fd := Vector2(wp2) - c
+		q.target = {"kind": "fetch", "wpos": [wp2.x, wp2.y], "mids": group2.mids, "item": str(relic[1])}
+		what = str(relic[0])
+		task = "%s was carried off from the shrine long ago. It lies in %s, about %s ft %s of the shrine, and %s keep it. Bring it home." % [str(relic[1]),
+			_terrain_word(st, wp2), Inventory._thousands(int(round(fd.length() * 5.0 / 50.0)) * 50), compass(fd), _group_text(group2.mids)]
+		q.goal = "Find %s and bring it to %s%s." % [str(relic[0]), "the shrine" if vision else npc_name(pn), "" if vision else " (or to the shrine)"]
+	q.danger = lvl
+	var pay := "grand" if last else "recover"
+	var gp := reward_gp(pay, lvl, rng)
+	q.reward = {"gp": gp, "xp": reward_xp(pay, lvl, psize), "items": []}
+	if last:
+		q.reward.items = Lairs._item(rng, mini(3, Lairs.tier_of(lvl) + (1 if n >= 3 else 0)))
+	else:
+		q.reward.items = reward_items(lvl, rng)
+	var names: PackedStringArray = []
+	for e in q.reward.items:
+		names.append(("%d× " % int(e.qty) if int(e.get("qty", 1)) > 1 else "") + Inventory.display_name(e))
+	var promise := "%d gp%s" % [gp, (" and " + " and ".join(names)) if not names.is_empty() else ""]
+	q.title = "%s's calling (%d of %d): %s" % [_cap(deity), step, n, what]
+	if vision:
+		q.intro = "\"%s\"\nThe words stay when the vision fades. You know, without being told, what the faithful will lay at the shrine for the one who does this: %s.%s" % [
+			task, promise, " And you know it is the last thing asked." if last else ""]
+		q.done_text = ("The shrine is warm under your hand, and the offering is waiting where no hand could have left it. %s is content: the calling is fulfilled." % _cap(deity)) if last \
+			else "The candles at the shrine light themselves as you come near. What was promised lies among the offerings."
+	else:
+		q.intro = "\"%s asks this of you. %s\"\n%s adds: \"The order pays its debts: %s.%s\"" % [_cap(deity), task, str(pn.name).split(" ")[0], promise,
+			" Do this, and it is finished." if last else ""]
+		q.done_text = ("\"It is finished, then.\" %s lays a hand on each of your heads in turn. \"%s has seen what you did. So has this order, and we do not forget our friends.\"" % [npc_name(pn), _cap(deity)]) if last \
+			else "\"It is done, and it is seen.\" %s counts out the order's thanks. \"But %s is not finished with you.\"" % [npc_name(pn), deity]
+	return q
+
+## Tell the party of a task of a calling that has just started.
+static func _deity_announce(eng: EngineBase, q: Dictionary) -> void:
+	eng.log_line("[color=#ffd166]📜 [b]%s[/b][/color]" % str(q.title).replace("[", "[lb]"))
+	eng.log_line("[color=#e8dcc0][i]%s[/i][/color]" % str(q.intro).replace("[", "[lb]"))
+	eng.log_line("[color=#a59cb5]Goal: %s Reward: %s. Hand it in to %s.[/color]" % [str(q.goal), reward_text(q), str(q.get("giver_name", "the shrine"))])
+
+## Server: a task of a calling was handed in: the next starts at once, or the calling is fulfilled.
+static func _deity_advance(eng: EngineBase, q: Dictionary) -> void:
+	var s: Dictionary = eng.s
+	var st: Dictionary = s.stream
+	var chain: Dictionary = q.chain
+	var site := Sites.by_key(st, str(chain.get("shrine", "")))
+	if site.is_empty():
+		return
+	var step := int(chain.get("step", 0))
+	if step < int(chain.get("n", 1)):
+		var nq := _deity_step(eng, site, chain, step + 1)
+		if not nq.is_empty():
+			nq.status = "active"
+			if q.has("by"):
+				nq.by = str(q.by)
+			list(s).append(nq)
+			_deity_announce(eng, nq)
+			return
+	Sites.record(st, str(site.key)).state = "done"
+	eng.log_line("[color=#ffe9a8]✨ [b]%s's calling is fulfilled.[/b] The shrine is at peace, and its order counts you among its friends.[/color]" % _cap(str(site.deity)))

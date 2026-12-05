@@ -118,9 +118,10 @@ func _town_people() -> void:
 	var wild := 0
 	for cx in range(t0.x - 6, t0.x - 2):
 		for o in MapStream.chunk(st, cx, t0.y + 3).objects:
-			if MapObjects.KINDS.get(str(o.k), {}).get("npc", false):
+			# (Road wardens, hermits, pedlars and things to use at minor sites aside: world generation 7.)
+			if MapObjects.KINDS.get(str(o.k), {}).get("npc", false) and str(o.get("nid", "")).begins_with("t"):
 				wild += 1
-	check(wild == 0, "nobody stands out in the wild")
+	check(wild == 0, "no townsfolk stand out in the wild")
 
 # ---------------------------------------------------------------- Adventure quests
 
@@ -208,9 +209,13 @@ func _adventure_quests() -> void:
 	var leader := _put_npc(t0, "leader", _open_near(st, board.pos + Vector2i(1, 0)))
 	hero.pos = _open_near(st, board.pos + Vector2i(0, 1))
 	Session._handle(2, {"type": "npc_talk", "cid": hero.id, "npc": str(board.nid)})
-	var bounties := Quests.offers(st, str(board.nid))
-	check(bounties.size() == 2, "the bounty board holds two notices (%d)" % bounties.size())
-	check(bounties.size() == 2 and str(bounties[0].intro) != str(bounties[1].intro), "two different notices")
+	# (Beside them, a notice to clear a lair nearby, if there is one: see lair_test.)
+	var lair_notes: Array = Quests.offers(st, str(board.nid)).filter(func(q): return str(q.kind) == "lair")
+	check(lair_notes.size() <= 1, "at most one lair notice on the board (%d)" % lair_notes.size())
+	var bounties: Array = Quests.offers(st, str(board.nid)).filter(func(q): return str(q.kind) != "lair")
+	var bsize := Quests.board_size(st, board)
+	check(bounties.size() == bsize, "the bounty board holds %d notices (%d)" % [bsize, bounties.size()])
+	check(bounties.size() == bsize and str(bounties[0].intro) != str(bounties[1].intro), "different notices")
 	# The pay a giver names is the pay you get, whatever the quest (many made up to cover items in rewards).
 	var said_ok := true
 	var with_items := 0
@@ -242,7 +247,7 @@ func _adventure_quests() -> void:
 		Session._handle(2, {"type": "quest_turn_in", "cid": hero.id, "qid": str(b.id), "npc": str(leader.nid)})
 		check(Quests.status_of(b) == "done", "the leader pays the bounty")
 		Session._handle(2, {"type": "npc_talk", "cid": hero.id, "npc": str(board.nid)})
-		check(Quests.offers(st, str(board.nid)).size() == 2, "the board puts up a new notice at once")
+		check(Quests.offers(st, str(board.nid)).filter(func(q): return str(q.kind) != "lair").size() == Quests.board_size(st, board), "the board puts up a new notice at once")
 	# --- recover an item (the innkeeper)
 	var inn := _put_npc(t0, "innkeeper", _open_near(st, hero.pos + Vector2i(-4, 0)))
 	hero.pos = _open_near(st, inn.pos + Vector2i(1, 0))

@@ -119,7 +119,14 @@ func _ready() -> void:
 	check(a.cells == b.cells and str(a.monsters) == str(b.monsters), "same seed and settings: same map")
 	check(a.cells != c.cells, "different seed: different map")
 	var e2 := MapGenerator.generate({"terrain": "cave", "seed": 5, "party": party(3, 2), "enc_seed": 3})
-	check(e2.cells == a.cells, "rerolling monsters keeps the layout")
+	# (Chests are laid beside the monsters, so a chest's square moves with them: compare the rest.)
+	var no_chests := func(mp: Dictionary, other: Dictionary) -> Array:
+		var cs: Array = mp.cells.duplicate()
+		for o in mp.get("objects", []) + other.get("objects", []):
+			if str(o.get("k", "")) == "chest":
+				cs[int(o.y) * int(mp.w) + int(o.x)] = -1
+		return cs
+	check(no_chests.call(e2, a) == no_chests.call(a, e2), "rerolling monsters keeps the layout")
 	var bare := MapGenerator.generate({"terrain": "town", "seed": 9, "include_monsters": false, "w": 200, "h": 3})
 	check(bare.monsters.is_empty() and bare.w == BgAlign.MAX_MAP_W and bare.h == 8, "no monsters; size clamped to %d×8" % BgAlign.MAX_MAP_W)
 	var hid := MapGenerator.generate({"terrain": "dungeon", "seed": 3, "party": party(4, 5), "hidden": 1.0})

@@ -315,14 +315,16 @@ func _towns() -> void:
 	var by := {"village": [], "town": [], "city": []}
 	for rx in range(-14, 15):
 		for ry in range(-14, 15):
-			var corner := Vector2i(rx, ry) * Adventure.REGION + Vector2i(1, 1)
-			if Adventure.town_of(st, corner) == corner:
+			var corner := Adventure.region_town(st, Vector2i(rx, ry))
+			if corner != Adventure.NO_TOWN:
 				by[Adventure.town_size(st, corner)].append(corner)
 	check(not by.village.is_empty() and not by.city.is_empty() and not by.town.is_empty(), "a world has villages, towns and cities (%d / %d / %d)" % [by.village.size(), by.town.size(), by.city.size()])
 	for c in by.city:
 		check(Adventure.town_has(st, c, "bazaar") and Adventure.town_has(st, c, "magic") and Adventure.town_has(st, c, "inn"), "every city has a grand bazaar, a curio shop and an inn")
 		break
-	check(not by.village.any(func(v): return Adventure.town_has(st, v, "bazaar")) and by.village.all(func(v): return Adventure.town_has(st, v, "inn") and Adventure.town_has(st, v, "shop")), "villages have no bazaar, but always an inn and a general store")
+	# (A lizardfolk village's shaman's hut is its inn and its trader its store: world generation 6.)
+	check(not by.village.any(func(v): return Adventure.town_has(st, v, "bazaar")) and by.village.all(func(v): return (Adventure.town_has(st, v, "inn") or Adventure.town_has(st, v, "shaman")) \
+		and (Adventure.town_has(st, v, "shop") or Adventure.town_has(st, v, "trader"))), "villages have no bazaar, but always an inn and a general store")
 	check(by.village.any(func(v): return not Adventure.town_has(st, v, "magic")) or by.village.size() < 3, "some villages have no curio shop")
 	check(by.village.all(func(v): return Adventure.town_scrolls(st, v, true).is_empty()) and by.town.all(func(v): return Adventure.town_scrolls(st, v, true).is_empty()), "only cities list bazaar scrolls")
 	# Magic tiers by danger: further out, rarer magic and higher scrolls.
@@ -348,6 +350,10 @@ func _towns() -> void:
 	for v in by.village:
 		var d := Adventure._town_danger(st, v)
 		var expect := "common" if d < 5 else ("uncommon" if d < 10 else "rare")
+		# (A people may cap it lower: halflings sell nothing above uncommon.)
+		var cap := TownPeoples.max_rarity(Adventure.town_people(st, v))
+		if cap != "" and Inventory.RARITIES.find(cap) < Inventory.RARITIES.find(expect):
+			expect = cap
 		check(Adventure.town_magic_max(st, v) == expect, "a village sells a rarity lower than a town (danger %d: %s)" % [d, Adventure.town_magic_max(st, v)])
 		break
 	# A city chunk builds the bazaar where the plan says.

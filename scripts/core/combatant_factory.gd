@@ -31,6 +31,9 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.color = ch.get("color", "#7a5cff")
 	c.sz = 1
 	c.size = str(Data.race(ch.get("race", "")).get("size", "medium"))
+	c.race = str(ch.get("race", ""))   # kinship in Adventure towns (Adventure.race_of)
+	if ch.get("training", null) is Dictionary and not ch.training.is_empty():
+		c.training = ch.training.duplicate()   # days of tool training done with a gnome tinker (TownRules)
 	c.max_hp = st.max_hp
 	c.hp = st.max_hp
 	c.ac = st.ac

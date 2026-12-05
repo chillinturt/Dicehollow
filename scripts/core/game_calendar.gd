@@ -57,13 +57,13 @@ const RAIDS := [
 	{"id": "goblins", "name": "Goblin raiders", "mids": ["goblin", "hobgoblin", "bugbear", "worg"], "lands": ["forest", "cave", "mountain", "dungeon"],
 		"warn": "🥁 War drums beat somewhere out of sight, then fall silent. Goblins are on the move.",
 		"arrive": "🥁 Goblins pour in, shrieking for blood and loot!"},
-	{"id": "orcs", "name": "Orc war band", "mids": ["orc", "ogre"], "lands": ["forest", "mountain", "arctic"],
+	{"id": "orcs", "name": "Orc war band", "mids": ["orc", "ogre"], "lands": ["forest", "mountain", "arctic", "badlands"],
 		"warn": "🔥 Smoke climbs on the horizon: an orc war band is burning its way toward you.",
 		"arrive": "🔥 The orcs charge, howling the name of their god!"},
-	{"id": "gnolls", "name": "Gnoll hunting party", "mids": ["gnoll", "giant_hyena"], "lands": ["forest", "mountain"],
+	{"id": "gnolls", "name": "Gnoll hunting party", "mids": ["gnoll", "giant_hyena"], "lands": ["forest", "mountain", "badlands"],
 		"warn": "High, cackling laughter carries on the wind. Gnolls are hunting, and they've found a trail.",
 		"arrive": "The gnolls lope in, cackling!"},
-	{"id": "bandits", "name": "Bandits", "mids": ["bandit", "thug", "scout", "bandit_captain", "berserker", "veteran"], "lands": ["forest", "mountain", "town", "coast"],
+	{"id": "bandits", "name": "Bandits", "mids": ["bandit", "thug", "scout", "bandit_captain", "berserker", "veteran"], "lands": ["forest", "mountain", "town", "coast", "badlands"],
 		"warn": "You've been followed for a while now: figures keep pace with you, just out of bowshot.",
 		"arrive": "Bandits close in from every side: \"Your coin or your lives!\""},
 	{"id": "dead", "name": "The restless dead", "mids": ["skeleton", "zombie", "ghoul", "ghast", "ogre_zombie", "wight", "specter", "wraith"],
@@ -79,10 +79,10 @@ const RAIDS := [
 	{"id": "kobolds", "name": "Kobold ambush", "mids": ["kobold"], "lands": ["cave", "mountain", "dungeon"],
 		"warn": "Little scratched warnings and tripwires mark the way: kobolds, and plenty of them.",
 		"arrive": "Kobolds swarm out of every crack, yapping!"},
-	{"id": "skies", "name": "Terror from the sky", "mids": ["harpy", "hippogriff", "griffon", "manticore", "wyvern"], "lands": ["mountain", "arctic"],
+	{"id": "skies", "name": "Terror from the sky", "mids": ["harpy", "hippogriff", "griffon", "manticore", "wyvern"], "lands": ["mountain", "arctic", "badlands"],
 		"warn": "🦅 Shrieks echo off the crags, and wide shadows circle overhead.",
 		"arrive": "🦅 They dive out of the sky!"},
-	{"id": "giants", "name": "Giants' raid", "mids": ["ogre", "hill_giant", "stone_giant", "ettin", "troll"], "lands": ["mountain", "arctic", "forest"],
+	{"id": "giants", "name": "Giants' raid", "mids": ["ogre", "hill_giant", "stone_giant", "ettin", "troll"], "lands": ["mountain", "arctic", "forest", "badlands"],
 		"warn": "The ground shudders under heavy footfalls, and boulders crash down somewhere close.",
 		"arrive": "Giants stride into view, bellowing!"},
 	{"id": "deep", "name": "Raiders from below", "mids": ["drow", "duergar", "grick", "carrion_crawler", "giant_spider"], "lands": ["underdark", "cave"],
@@ -107,7 +107,7 @@ const DRAGONS := {
 	"white": {"lands": ["arctic"], "season": 3, "air": "bitterly cold", "minions": ["kobold"]},
 	"black": {"lands": ["swamp", "cave"], "season": 2, "air": "sour and acrid", "minions": ["lizardfolk", "kobold"]},
 	"green": {"lands": ["forest"], "season": 0, "air": "sickly sweet, like rot", "minions": ["kobold"]},
-	"blue": {"lands": ["mountain"], "season": 1, "air": "sharp, like a storm about to break", "minions": ["kobold"]},
+	"blue": {"lands": ["mountain", "badlands"], "season": 1, "air": "sharp, like a storm about to break", "minions": ["kobold"]},
 	"red": {"lands": ["mountain"], "season": 1, "air": "hot and full of ash", "minions": ["kobold"]},
 }
 const DRAGON_NAMES := ["Vyrathax", "Kalthrax", "Ysmeriel", "Thaxxis", "Orrimund", "Sarvanth", "Glaurex", "Ixenra", "Morrowfang", "Zhaltis",
@@ -115,11 +115,11 @@ const DRAGON_NAMES := ["Vyrathax", "Kalthrax", "Ysmeriel", "Thaxxis", "Orrimund"
 ## Other season bosses: [monster, lands, seasons (indexes), minions].
 const BOSSES := [
 	["owlbear", ["forest"], [0], []], ["giant_ape", ["forest", "mountain"], [0], ["ape"]], ["hydra", ["swamp"], [0], []],
-	["bulette", ["mountain", "forest"], [0], []], ["ankheg", ["forest"], [0], []], ["giant_constrictor_snake", ["swamp", "forest"], [0], []],
-	["wyvern", ["mountain"], [1], []], ["chimera", ["mountain"], [1], []], ["fire_elemental", ["mountain", "cave"], [1], []],
-	["salamander", ["cave", "underdark"], [1], []], ["gorgon", ["mountain"], [1], []], ["hell_hound", ["graveyard", "dungeon"], [1], ["hell_hound"]],
+	["bulette", ["mountain", "forest", "badlands"], [0], []], ["ankheg", ["forest"], [0], []], ["giant_constrictor_snake", ["swamp", "forest"], [0], []],
+	["wyvern", ["mountain"], [1], []], ["chimera", ["mountain", "badlands"], [1], []], ["fire_elemental", ["mountain", "cave"], [1], []],
+	["salamander", ["cave", "underdark"], [1], []], ["gorgon", ["mountain", "badlands"], [1], []], ["hell_hound", ["graveyard", "dungeon"], [1], ["hell_hound"]],
 	["displacer_beast", ["forest"], [2], []], ["werewolf", ["forest"], [2], ["wolf"]], ["troll", ["swamp", "forest", "mountain", "arctic"], [2], []],
-	["green_hag", ["swamp", "forest"], [2], ["twig_blight"]], ["manticore", ["mountain"], [2], []], ["minotaur", ["cave", "underdark", "dungeon"], [2], []],
+	["green_hag", ["swamp", "forest"], [2], ["twig_blight"]], ["manticore", ["mountain", "badlands"], [2], []], ["minotaur", ["cave", "underdark", "dungeon"], [2], []],
 	["hill_giant", ["forest", "mountain"], [2], ["ogre"]], ["bandit_captain", ["forest", "town"], [2], ["bandit", "thug"]],
 	["wight", ["graveyard", "arctic"], [3], ["zombie", "skeleton"]], ["wraith", ["graveyard", "swamp"], [3], ["specter"]],
 	["vampire_spawn", ["graveyard", "town"], [3], ["swarm_of_rats"]], ["banshee", ["graveyard", "swamp"], [3], []], ["mummy", ["graveyard", "dungeon"], [3], ["skeleton"]],
@@ -172,6 +172,8 @@ static func clean(c) -> Dictionary:
 			out[k] = int(c[k])
 	if c.has("lit"):
 		out.lit = str(c.lit)
+	if c.has("lit_base"):
+		out.lit_base = str(c.lit_base)
 	for k in ["raid", "boss"]:
 		if c.get(k, null) is Dictionary:
 			out[k] = (c[k] as Dictionary).duplicate(true)
@@ -600,14 +602,26 @@ static func tick(eng: EngineBase) -> Dictionary:
 	var cal := cal_of(s)
 	if cal.is_empty():
 		return out
-	if cal.get("light", false):
-		var want := day_light(s)
+	# (No sun below the surface: a realm's light is its own, set when the party crosses; see Realms.)
+	var below: bool = s.get("stream", null) is Dictionary and Adventure._below(s.stream)
+	if cal.get("light", false) and not below:
+		# (World generation 10: a twilight region of the Feywild keeps daylight dim; Feywild.adjust_light.)
+		var base := day_light(s)
+		var want := Feywild.adjust_light(eng, base)
 		if want != str(cal.get("lit", "")):
 			var first := str(cal.get("lit", "")) == ""
+			var same_hour := base == str(cal.get("lit_base", base))
 			cal.lit = want
+			cal.lit_base = base
 			out.light = want
-			if not first:
+			if not first and same_hour and want == "dim":
+				out.lines.append("[color=#c9b8ff]🌒 The light thins to an endless violet dusk: this land of the Feywild never sees full day.[/color]")
+			elif not first and same_hour:
+				out.lines.append("[color=#c9b8ff]The twilight lifts, and the day comes back.[/color]")
+			elif not first:
 				out.lines.append("[color=#a59cb5]%s[/color]" % str(PHASE_LINES.get(str(phase(s)[1]), "")))
+		else:
+			cal.lit_base = base
 	# Bands and bosses already on the map: beaten once none of them is left standing.
 	var still: Array = []
 	for a in cal.get("active", []):

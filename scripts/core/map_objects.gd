@@ -99,6 +99,43 @@ const KINDS := {
 		"desc": "Someone to talk to. Walk up to them and press 💬 Talk (or click them)."},
 	"board": {"name": "Bounty board", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true,
 		"desc": "Notices nailed to a wooden board: work for those who can fight. Walk up and press 💬 Talk to read it."},
+	# Things beside an Adventure road (Adventure "the roads"), read like a board: 1 × 1 each.
+	"signpost": {"name": "Signpost", "mat": "wood", "size": "small", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A road sign: which towns lie down each road, and how far. Walk up and press 💬 Read."},
+	"waymark": {"name": "Milestone shrine", "mat": "stone", "size": "small", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A roadside shrine carved with the miles to the towns down the road. Walk up and press 💬 Read."},
+	# Things to use at a minor site (Sites; world generation 7), read like a board: 1 × 1 each.
+	"tower_stair": {"name": "Watchtower stair", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "The stair of a ruined watchtower. Walk up and press 💬 to climb it and look out over the land."},
+	"shrine": {"name": "Wayside shrine", "mat": "stone", "size": "small", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A shrine out in the wilds. Walk up and press 💬 to pray: its god may have work for the faithful."},
+	"standing_stone": {"name": "Standing stone", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A carved stone at the heart of a ring. Walk up and press 💬 to study what it marks."},
+	"toll_post": {"name": "Toll post", "mat": "wood", "size": "small", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "Where bandits take a toll on the road. Press 💬 from up to 40 ft away to pay, talk, or refuse."},
+	# A stair between realms (Adventure world generation 9, Realms): read like a signpost, 💬 to go down or up. 1 × 1.
+	"descent": {"name": "Way down", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "Steps cut into the rock, leading down into the dark below. Walk up and press 💬 to take the party down."},
+	"ascent": {"name": "Way up", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A stair climbing back up into the rock overhead. Walk up and press 💬 to take the party up."},
+	# The Feywild (Adventure world generation 10, Feywild): a fairy ring and a moon-gate between the world and the
+	# Feywild (💬 to cross, both ends on one square), a unicorn in its glade, a hag's stall. 1 × 1 each.
+	"fey_ring": {"name": "Fairy ring", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A ring of pale mushrooms round a glowing stone. Walk up and press 💬 to step across, into the Feywild or back to the world."},
+	"moon_gate": {"name": "Moon-gate", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A ring of pale stone shimmering with moonlight, joining an elf town and the eladrin court on the same ground. Walk up and press 💬 to cross."},
+	"unicorn": {"name": "Unicorn", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A unicorn in its glade. Walk up and press 💬: it may heal you or lift a curse."},
+	"hag_stall": {"name": "Hag's stall", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A crooked stall hung with bottles and bones. Walk up and press 💬 to see what the hag sells, and for what."},
+	# A lake's frozen edge in winter (Adventure world generation 8, MapStream seasons): walkable difficult terrain
+	# that breaks like an object (AC 13, like glass) and leaves open water; whoever stood on it falls in, prone.
+	# Cracked ice is rarer and breaks in a chain: every square of it touching a breaking one goes too. Solid ice is no
+	# object, only its cell (difficult) and ground (MapGenerator.G_ICE).
+	"thin_ice": {"name": "Thin ice", "mat": "glass", "size": "medium", "res": false, "cell": DIFFICULT, "broken": EngineBase.WATER, "lb": 0, "ice": true,
+		"desc": "A lake's frozen edge, thin enough to break: walkable (difficult terrain), but a hard blow, an arrow or a spell cracks it open, and whoever stands on it drops into the icy water."},
+	"brittle_ice": {"name": "Cracked ice", "mat": "glass", "size": "small", "res": false, "cell": DIFFICULT, "broken": EngineBase.WATER, "lb": 0, "ice": true, "chain": true,
+		"desc": "Ice webbed with cracks. Break one square and every square of cracked ice touching it gives way too, in a chain, dropping whoever stands on it into the water."},
 }
 ## What the DM can place by hand, in menu order.
 const PLACEABLE := ["npc", "board", "chest", "stash", "door", "iron_door", "secret_door", "trap", "lamp", "crate", "barrel", "weak_wall", "cracked_wall", "chair", "table_leg", "branch", "rock", "bottle", "pitchfork", "torch"]
@@ -190,7 +227,10 @@ static func is_container(o: Dictionary) -> bool:
 static func is_storage(o: Dictionary) -> bool:
 	if kind(o).get("storage", false):
 		return true
-	return str(o.get("k", "")) == "chest" and o.get("opened", false) and not o.get("locked", false)
+	if str(o.get("k", "")) == "chest" and o.get("opened", false) and not o.get("locked", false):
+		return true
+	# Opened through the loot window (polish chat 1): a loot pile, a forge or a rack keeps what nobody took yet.
+	return o.get("opened", false) and o.get("store", null) is Dictionary and not store_empty(o)
 
 static func store_of(o: Dictionary) -> Dictionary:
 	if not o.get("store", null) is Dictionary:
@@ -720,6 +760,36 @@ static func improvised_attack(eng: CombatEngine, c: Dictionary, o: Dictionary, t
 
 # ================================================================ actions
 
+## The best spell-attack cantrip c knows, as an attack on an object: {"name", "melee", "to_hit", "damage" [{dice, type}],
+## "range" / "reach" (ft), "spell_attack"}; {} when c knows none. Damage scales with level as the spell does (one
+## beam of Eldritch Blast).
+static func _cantrip_attack(eng: CombatEngine, c: Dictionary) -> Dictionary:
+	var best := {}
+	var best_avg := -1.0
+	var cl := int(c.get("cl", c.get("level", 1)))
+	var tier := 1 + (1 if cl >= 5 else 0) + (1 if cl >= 11 else 0) + (1 if cl >= 17 else 0)
+	for e in c.get("casting", []):
+		var ids: Array = e.get("spells", []) + e.get("at_will", [])
+		for sid in ids:
+			var sp: Dictionary = Data.spell(str(sid))
+			var cb = sp.get("combat", null)
+			if sp.is_empty() or int(sp.get("level", 0)) != 0 or not cb is Dictionary or not cb.get("attack", null) in ["ranged", "melee"] or cb.get("damage", []).is_empty():
+				continue
+			if str(cb.get("special", "")) == "magic_stone":
+				continue
+			var dmg: Array = []
+			var avg := 0.0
+			for d in cb.damage:
+				var dice := str(d.dice) if cb.get("beams_scale", false) else Dice.scale_dice(str(d.dice), tier)
+				dmg.append({"dice": dice, "type": str(d.get("type", "force"))})
+				avg += Dice.average(dice)
+			if avg > best_avg:
+				best_avg = avg
+				var melee: bool = str(cb.attack) == "melee"
+				best = {"name": str(sp.name), "melee": melee, "to_hit": int(e.get("attack", 0)), "damage": dmg, "range": maxi(5, int(sp.get("range", 30))),
+					"long_range": 0, "reach": 5, "magic": true, "spell_attack": true}
+	return best
+
 ## Object actions for `c` (added to CombatEngine.get_actions). kind "object" actions run through execute();
 ## attacks with a held object are ordinary weapon actions (kind "weapon").
 static func actions(eng: CombatEngine, c: Dictionary) -> Array:
@@ -743,6 +813,10 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		var rbest := _best_attack(eng, c, false)
 		if not rbest.is_empty():
 			out.append(eng._act("obj_shoot", "Shoot Object", "object", "attack", "object", int(rbest.long_range if int(rbest.long_range) > 0 else rbest.range), "Replaces one attack: shoot or throw at an object with %s (%s to hit)." % [rbest.name, Rules.fmt_mod(int(rbest.to_hit))], {"cat": "basic", "atk": rbest}))
+		# A spell-attack cantrip (Fire Bolt, Ray of Frost...) cast at an object: the caster's action.
+		var cant := _cantrip_attack(eng, c)
+		if not cant.is_empty():
+			out.append(eng._act("obj_cantrip", "Cantrip at Object", "object", "action", "object", int(cant.reach) if cant.melee else int(cant.range), "Your action: cast %s at an object (%s to hit, %s). Ice, crates, doors and walls break like any object." % [cant.name, Rules.fmt_mod(int(cant.to_hit)), " + ".join(cant.damage.map(func(d): return "%s %s" % [d.dice, d.type]))], {"cat": "basic", "atk": cant}))
 	if objs.any(func(o): return liftable(o)):
 		var a := eng._act("obj_lift", "Pick Up", "object", interact_cost, "object", 5, "Pick up an object within 5 ft: swing it or throw it as an improvised weapon. You can wield up to %d lb (Strength × 15)%s." % [carry_capacity(c), use_note], {"cat": "basic"})
 		if not h.is_empty():
@@ -879,7 +953,7 @@ static func _fits_action(aid: String, o: Dictionary) -> bool:
 	match aid:
 		"obj_door": return is_door(o)
 		"obj_disarm": return is_trap(o) and o.get("armed", true)
-		"obj_smash", "obj_shoot": return destructible(o)
+		"obj_smash", "obj_shoot", "obj_cantrip": return destructible(o)
 		"obj_lift": return liftable(o)
 		"obj_open": return is_container(o)
 		"obj_picklock", "obj_force": return o.get("locked", false) and not o.get("opened", false)
@@ -968,6 +1042,9 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				return false
 			_pay_interaction(eng, c, a)
 			body.searched = true
+			if a.get("window", false):
+				_search_to_window(eng, c, body)
+				return true
 			var purse: Dictionary = {}
 			if Inventory.carries_treasure(body, str(eng.s.get("treasure", "mindless"))):
 				purse = Inventory.roll_individual(float(body.get("cr", 0)))
@@ -987,6 +1064,9 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			eng.sfx("pickup", c.id)
 		"obj_harvest":
 			return harvest(eng, c, eng.C(str(o.cid)))
+		"obj_cantrip":
+			eng.pay(c, "action")
+			_attack_object(eng, c, o, a.atk)
 		"obj_smash", "obj_shoot":
 			var piece: Dictionary = Inventory.spend_ammo(c, {"ammo": Inventory.ammo_for(c, a.atk)})
 			if piece.get("none", false):
@@ -1025,7 +1105,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				eng.float_text(c.id, "Needs a tool", "#e8b84a")
 				return false
 			_pay_interaction(eng, c, a)
-			_open(eng, c, o)
+			_open(eng, c, o, a.get("window", false))
 		"obj_picklock", "obj_force":
 			if aid == "obj_picklock" and not _carries_thieves_tools(c):
 				eng.log_line("[color=#888]%s has no thieves' tools to pick the lock with.[/color]" % c.name)
@@ -1051,11 +1131,10 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				eng.log_line("%s %s the %s (%s vs DC %d)." % [eng.nm(c), "forces open" if aid == "obj_force" else "picks the lock of", name_of(o).to_lower(), what, dc])
 				eng.sfx("unlock", c.id)
 				if is_door(o):
-					# A picked lock leaves the door shut but unlocked; forcing it bursts it open.
-					if aid == "obj_force":
-						set_door(eng, o, true, c)
+					# A picked or forced lock opens the door as well (polish chat 1: one verb, no second Open).
+					set_door(eng, o, true, c)
 				else:
-					_open(eng, c, o)
+					_open(eng, c, o, a.get("window", false))
 			else:
 				eng.log_line("%s fails to %s the %s (%s vs DC %d)." % [eng.nm(c), "force open" if aid == "obj_force" else "pick the lock of", name_of(o).to_lower(), what, dc])
 	return true
@@ -1107,7 +1186,12 @@ static func _pay_interaction(eng: CombatEngine, c: Dictionary, a: Dictionary) ->
 		eng.pay(c, "action")
 
 ## Take what's inside: coins and potions go to the opener, weapons are laid on the ground beside the chest.
-static func _open(eng: CombatEngine, c: Dictionary, o: Dictionary) -> void:
+## window (a player opening it from the map, polish chat 1): nothing is taken yet; what's inside goes into the
+## chest's store, which the loot window shows (Take all, or one thing at a time), and the rest stays there.
+static func _open(eng: CombatEngine, c: Dictionary, o: Dictionary, window := false) -> void:
+	if window and c.get("kind", "") == "pc" and not kind(o).get("gone", false):
+		_open_to_window(eng, c, o)
+		return
 	o.opened = true
 	var loot: Dictionary = o.get("loot", {})
 	var got := take_loot(eng, c, loot, o.pos)
@@ -1122,6 +1206,264 @@ static func _open(eng: CombatEngine, c: Dictionary, o: Dictionary) -> void:
 		return
 	eng.log_line("%s opens the %s%s" % [eng.nm(c), name_of(o).to_lower(), (": " + got + ".") if got != "" else ". It's empty."])
 	eng.sfx("chest", c.id)
+
+## Opening for the loot window: the loot moves into the object's store. c.turn.opened_obj lets the opener take
+## it all in the same object interaction (Session "stash" op take_all).
+static func _open_to_window(eng: CombatEngine, c: Dictionary, o: Dictionary) -> void:
+	o.opened = true
+	var loot: Dictionary = o.get("loot", {})
+	o.loot = {}
+	var got := loot_into_store(store_of(o), loot)
+	if c.get("turn", null) is Dictionary:
+		c.turn.opened_obj = str(o.get("id", ""))
+	eng.log_line("%s opens the %s%s" % [eng.nm(c), name_of(o).to_lower(), (": " + got + ".") if got != "" else ". It's empty."])
+	eng.sfx("chest", c.id)
+	if str(o.k) == "pile" and store_empty(o):
+		list(eng.s).erase(o)
+
+## Searching a body for the loot window: what it carried is left in a loot pile on its square (one already there
+## gets it), for the searcher to take or leave.
+static func _search_to_window(eng: CombatEngine, c: Dictionary, body: Dictionary) -> void:
+	var purse: Dictionary = {}
+	if Inventory.carries_treasure(body, str(eng.s.get("treasure", "mindless"))):
+		purse = Inventory.roll_individual(float(body.get("cr", 0)))
+	if str(eng.s.get("treasure", "mindless")) != "off":
+		var sc: Dictionary = Inventory.caster_scroll(body)
+		if not sc.is_empty():
+			purse = purse.duplicate()
+			purse.gear = purse.get("gear", []) + [sc]
+	var book: Array = Inventory.monster_book(body) if eng.s.get("loot_spellbooks", false) else []
+	if not has_loot(purse) and book.is_empty():
+		eng.log_line("%s searches the body of %s and finds nothing of value." % [eng.nm(c), str(body.name)])
+		eng.sfx("pickup", c.id)
+		return
+	var pile: Dictionary = {}
+	for q in at(eng.s, body.pos):
+		if str(q.get("k", "")) == "pile" and q.get("opened", false):
+			pile = q
+	if pile.is_empty():
+		pile = place(eng, make("pile", body.pos, FLOOR, {"opened": true}))
+	var st := store_of(pile)
+	var got := loot_into_store(st, purse)
+	if not book.is_empty():
+		Inventory.add(st, "spellbook", 1, {"book": book, "owner": str(body.name)})
+		got = (got + ", " if got != "" else "") + "a spellbook (%d spells)" % book.size()
+	if c.get("turn", null) is Dictionary:
+		c.turn.opened_obj = str(pile.get("id", ""))
+	eng.log_line("%s searches the body of %s: %s." % [eng.nm(c), str(body.name), got])
+	eng.sfx("pickup", c.id)
+
+## Put the coins, potions, gear and weapons of `loot` into store `st` (a chest's o.store). Returns a summary.
+static func loot_into_store(st: Dictionary, loot: Dictionary) -> String:
+	var bits: PackedStringArray = []
+	var got_c := {}
+	for k in Inventory.COINS:
+		if int(loot.get(k, 0)) > 0:
+			got_c[k] = int(loot[k])
+	if not got_c.is_empty():
+		Inventory.give_coins(st, got_c)
+		bits.append(Inventory.fmt_coins(got_c))
+	for pid in ["potion_healing", "potion_greater_healing", "potion_superior_healing", "potion_supreme_healing"]:
+		var n := int(loot.get(pid, 0))
+		if n > 0:
+			Inventory.add(st, pid, n)
+			bits.append("%d %s%s" % [n, str(Data.item(pid).name).to_lower(), "" if n == 1 else "s"])
+	for g in loot.get("gear", []):
+		if g is Dictionary and not Data.item(str(g.get("id", ""))).is_empty():
+			var got := Inventory.add_entry(st, g)
+			var nm := Inventory.display_name(got)
+			var qn := int(g.get("qty", 1))
+			bits.append(("[color=%s]%s[/color]" % [Inventory.rarity_color(got), nm]) if Inventory.is_magic(Inventory.def(got)) else (("%d× %s" % [qn, nm]) if qn > 1 else nm))
+	for wid in loot.get("items", []):
+		if not Data.item(str(wid)).is_empty():
+			Inventory.add(st, str(wid), 1)
+			bits.append("a %s" % str(Data.item(str(wid)).name).to_lower())
+	return ", ".join(bits)
+
+# ================================================================ using a thing on the map (polish chat 1)
+# One verb per object: a click on a chest, door, body or weapon on the ground does its main verb; the right-click
+# (long press) menu lists every verb that applies right now. The rules underneath are the object actions above.
+
+## Object action ids the map's click and menu now carry (they leave the hotbar unless the classic bar is on).
+const MAP_VERBS := ["obj_open", "obj_door", "obj_picklock", "obj_force", "obj_disarm", "obj_smash", "obj_shoot", "obj_cantrip",
+	"obj_lift", "obj_stow", "obj_search", "obj_harvest"]
+const ATTACK_VERBS := ["obj_smash", "obj_cantrip", "obj_shoot"]
+
+## Whether hotbar action `a` is one of the map verbs (a Fast Hands / Mage Hand copy counts as its base action).
+static func is_map_verb(a: Dictionary) -> bool:
+	return str(a.get("fast_hands", a.get("id", ""))) in MAP_VERBS
+
+## What `c` could do with the thing at `cell`: {"obj": the object (or a body's stand-in), "cell": the square to aim
+## at, "main": the verb a click does ({} = none: the click walks), "verbs": every verb, main first}. A verb is
+## {"id": action id ("stash" opens a storage chest, "pick_up" asks Wield or Pack), "base", "label", "icon",
+## "enabled", "reason", "range", "reach": within range now, "group": "attack" for the ways to break it}. A locked
+## main verb carries "locked" and "choices" (disarm first, pick, force, smash) with odds in their labels.
+## acts: c's actions (CombatEngine.get_actions) when the caller already has them.
+static func verbs_at(eng: CombatEngine, c: Dictionary, cell: Vector2i, acts: Array = []) -> Dictionary:
+	if c.is_empty() or not c.has("pos"):
+		return {}
+	if acts.is_empty():
+		acts = eng.get_actions(c)
+	var cands: Array = []
+	for o in at(eng.s, cell):
+		if not hidden(o) and not kind(o).get("npc", false) and not is_lamp(o):
+			cands.append(o)
+	var seen_cid := {}
+	for b in corpses(eng) + venom_bodies(eng):
+		var m: Dictionary = eng.C(str(b.cid))
+		if seen_cid.has(b.cid) or m.is_empty() or not cell in eng.occupied_cells(m):
+			continue
+		seen_cid[b.cid] = true
+		cands.append(b)
+	var best: Dictionary = {}
+	for o in cands:
+		var r := _verbs_for(eng, c, o, acts, cands)
+		if r.verbs.is_empty():
+			continue
+		if not r.main.is_empty():
+			return r
+		if best.is_empty():
+			best = r
+	return best
+
+static func _verbs_for(eng: CombatEngine, c: Dictionary, o: Dictionary, acts: Array, here: Array) -> Dictionary:
+	var verbs: Array = []
+	var corpse: bool = str(o.get("k", "")) == "corpse"
+	if not corpse and is_storage(o) and c.get("kind", "") == "pc":
+		verbs.append({"id": "stash", "base": "stash", "label": "Open", "icon": "📦", "enabled": true, "reason": "",
+			"range": 5, "reach": _in_reach(eng, c, o, 5), "group": ""})
+	for a in acts:
+		if str(a.get("target", "")) != "object" or str(a.get("kind", "")) != "object":
+			continue
+		var base := str(a.get("fast_hands", a.id))
+		if not base in MAP_VERBS:
+			continue
+		if corpse:
+			if not ((base == "obj_search" and corpses(eng).any(func(b): return b.cid == o.cid)) or (base == "obj_harvest" and venom_bodies(eng).any(func(b): return b.cid == o.cid))):
+				continue
+		elif not _fits_action(base, o):
+			continue
+		verbs.append({"id": str(a.id), "base": base, "label": _verb_label(eng, c, base, o, a), "icon": _verb_icon(base),
+			"enabled": bool(a.get("enabled", true)), "reason": str(a.get("reason", "")), "range": int(a.get("range", 5)),
+			"reach": _in_reach(eng, c, o, int(a.get("range", 5))), "group": "attack" if base in ATTACK_VERBS else "",
+			"quick": str(a.id) != base})
+	# The main verb: what a click does.
+	var main: Dictionary = {}
+	for want in ["stash", "obj_door", "obj_open", "obj_search"]:
+		for v in verbs:
+			if v.id == want:
+				main = v.duplicate()
+				break
+		if not main.is_empty():
+			break
+	var lift := _first_verb(verbs, "obj_lift")
+	var stow := _first_verb(verbs, "obj_stow")
+	if main.is_empty() and str(o.get("k", "")) == "item" and not (lift.is_empty() and stow.is_empty()):
+		main = {"id": "pick_up", "base": "pick_up", "label": "Pick up", "icon": "✋", "enabled": true, "reason": "",
+			"range": 5, "reach": _in_reach(eng, c, o, 5), "group": "", "choices": [stow, lift].filter(func(v): return not v.is_empty())}
+		main.enabled = main.choices.any(func(v): return v.enabled)
+		if not main.enabled:
+			main.reason = str(main.choices[0].reason)
+	if not main.is_empty() and main.base in ["obj_open", "obj_door"] and o.get("locked", false) and not o.get("opened", false) and not o.get("open", false):
+		main.locked = true
+		main.label = "Open (locked)"
+		main.choices = lock_choices(eng, c, o, verbs, acts, here)
+	if not main.is_empty():
+		var rest: Array = verbs.filter(func(v): return v.id != main.id and not (main.base == "pick_up" and v.base in ["obj_lift", "obj_stow"]))
+		verbs = [main] + rest
+	return {"obj": o, "cell": o.pos, "main": main, "verbs": verbs}
+
+static func _first_verb(verbs: Array, base: String) -> Dictionary:
+	for v in verbs:
+		if v.base == base and not v.get("quick", false):
+			return v
+	return {}
+
+## The choices a locked chest or door offers when Open meets the lock: Disarm first (a found trap on the same
+## square), Pick the lock, Force it open, and Smash it (the best way to break it: a weapon, a cantrip or a shot).
+static func lock_choices(eng: CombatEngine, c: Dictionary, o: Dictionary, verbs: Array, acts: Array, here: Array) -> Array:
+	var out: Array = []
+	for t in here:
+		if is_trap(t) and t.get("found", false) and t.get("armed", true):
+			for a in acts:
+				if str(a.get("fast_hands", a.id)) == "obj_disarm" and str(a.id) == "obj_disarm":
+					out.append({"id": "obj_disarm", "base": "obj_disarm", "label": "Disarm the trap first", "icon": "🪤", "cell": t.pos,
+						"enabled": bool(a.get("enabled", true)), "reason": str(a.get("reason", "")), "range": 5, "reach": _in_reach(eng, c, t, 5), "group": ""})
+	var odds := lock_odds(eng, c, o)
+	for v in verbs:
+		if v.base == "obj_picklock" or v.base == "obj_force":
+			var w: Dictionary = v.duplicate()
+			var pct: int = int(odds.pick if v.base == "obj_picklock" else odds.force)
+			w.label = "%s  (%d%%)" % [str(v.label), pct] if w.enabled else str(v.label)
+			w.odds = pct
+			out.append(w)
+	for want in ["obj_smash", "obj_cantrip", "obj_shoot"]:
+		var s := _first_verb(verbs, want)
+		if not s.is_empty() and s.enabled and s.reach:
+			var w2: Dictionary = s.duplicate()
+			w2.label = "Smash it (%s)" % str(s.label).trim_prefix("Hit it with ").trim_prefix("Cast ").trim_prefix("Shoot it with ").trim_suffix(" at it")
+			w2.small = true
+			out.append(w2)
+			break
+	return out
+
+## The chance (in %) that `c` picks / forces the lock of `o`: a d20 + bonus against its DC (checks have no
+## automatic success or failure on a 20 or a 1).
+static func lock_odds(eng: CombatEngine, c: Dictionary, o: Dictionary) -> Dictionary:
+	var dc := int(o.get("dc", 15))
+	var pb := _pick_bonus(c)
+	var fb: int = eng.skill_bonus(c, "athletics")
+	return {"dc": dc, "pick_bonus": pb, "force_bonus": fb,
+		"pick": clampi(21 - (dc - pb), 0, 20) * 5, "force": clampi(21 - (dc - fb), 0, 20) * 5}
+
+## A creature's thieves' tools bonus: proficiency, expertise or Jack of All Trades for a PC (Crafting.check_bonus).
+static func _pick_bonus(c: Dictionary) -> int:
+	if c.get("kind", "") == "pc" and c.has("tools"):
+		return Crafting.check_bonus(c, "thieves_tools", "dex")
+	return int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0)
+
+static func _verb_label(eng: CombatEngine, c: Dictionary, base: String, o: Dictionary, a: Dictionary) -> String:
+	var how := ""
+	if str(a.id).begins_with("fh:"):
+		how = " (Fast Hands)"
+	elif str(a.id).begins_with("mh:"):
+		how = " (Mage Hand)"
+	match base:
+		"obj_open":
+			if kind(o).get("gone", false):
+				return "Gather" + how
+			return ("Search" if str(o.get("k", "")) == "pile" else "Open") + how
+		"obj_door": return ("Close" if o.get("open", false) else "Open") + how
+		"obj_picklock": return "Pick the lock" + how
+		"obj_force": return "Force it open"
+		"obj_disarm": return "Disarm" + how
+		"obj_search": return "Search"
+		"obj_harvest": return "Harvest poison"
+		"obj_lift": return ("Wield it" if str(o.get("k", "")) == "item" else "Pick up") + how
+		"obj_stow": return "Put in pack" + how
+		"obj_smash": return "Hit it with %s" % str(a.get("atk", {}).get("name", "a weapon"))
+		"obj_shoot": return "Shoot it with %s" % str(a.get("atk", {}).get("name", "a weapon"))
+		"obj_cantrip": return "Cast %s at it" % str(a.get("atk", {}).get("name", "a cantrip"))
+	return str(a.get("name", base))
+
+static func _verb_icon(base: String) -> String:
+	return {"obj_open": "🔓", "obj_door": "🚪", "obj_picklock": "🗝", "obj_force": "💪", "obj_disarm": "🪤", "obj_search": "🔍",
+		"obj_harvest": "🧪", "obj_lift": "✋", "obj_stow": "🎒", "obj_smash": "⚔", "obj_shoot": "🏹", "obj_cantrip": "✨"}.get(base, "•")
+
+## Take everything a store holds into `c`'s pack and purse. Returns a summary ("" when it held nothing).
+static func take_all(st: Dictionary, c: Dictionary) -> String:
+	var bits: PackedStringArray = []
+	var coins: Dictionary = Inventory.coins(st).duplicate()
+	if Inventory.coin_count(coins) > 0:
+		var moved := Inventory.transfer_coins(st, c, coins)
+		if not moved.is_empty():
+			bits.append(Inventory.fmt_coins(moved))
+	for e in Inventory.list(st).duplicate():
+		var qn := int(e.get("qty", 1))
+		var moved2 := Inventory.transfer(st, c, str(e.get("uid", "")), 0)
+		if not moved2.is_empty():
+			bits.append((("%d× " % qn) if qn > 1 else "") + Inventory.display_name(moved2))
+	return ", ".join(bits)
 
 ## Give `c` the coins, potions and items in `loot`; weapons are put on the map at (or next to) `p`. Returns a summary.
 static func take_loot(eng: CombatEngine, c: Dictionary, loot: Dictionary, p: Vector2i) -> String:
@@ -1281,6 +1623,9 @@ static func destroy(eng: CombatEngine, o: Dictionary) -> void:
 		else:
 			loot[key] = int(loot.get(key, 0)) + int(kept[key])
 	remove(eng, o, broken)
+	if k.get("ice", false):
+		_ice_breaks(eng, o)
+		return
 	if broken == DIFFICULT and cell_of(o) == WALL:
 		# Rubble where the wall stood (drawn only; the cell is difficult terrain).
 		var props: Array = eng.s.get("props", [])
@@ -1293,6 +1638,40 @@ static func destroy(eng: CombatEngine, o: Dictionary) -> void:
 		var pile := make("pile", o.pos, FLOOR, {"loot": loot})
 		place(eng, pile)
 		eng.log_line("  Something spills out of the wreckage.")
+
+## Ice gives way (world generation 8): open water where it was, whoever stood there falls in and is knocked prone,
+## and cracked ice breaks every square of cracked ice touching it, in a chain.
+static func _ice_breaks(eng: CombatEngine, o: Dictionary) -> void:
+	var todo: Array = [o.pos]
+	var broke: Array = [o.pos]
+	if kind(o).get("chain", false):
+		var i := 0
+		while i < todo.size() and broke.size() < 400:
+			var p: Vector2i = todo[i]
+			i += 1
+			for dy in range(-1, 2):
+				for dx in range(-1, 2):
+					var q := p + Vector2i(dx, dy)
+					for n in at(eng.s, q):
+						if kind(n).get("chain", false):
+							remove(eng, n, int(kind(n).get("broken", EngineBase.WATER)))
+							todo.append(q)
+							broke.append(q)
+	var fell: Array = []
+	for q in broke:
+		var c: Dictionary = eng.creature_at(q)
+		if c.is_empty() or c in fell or not eng.alive(c) or int(c.get("fly", 0)) > 0 and str(c.get("kind", "")) == "monster":
+			continue
+		fell.append(c)
+		if not eng.has_cond(c, "prone"):
+			eng.add_effect(c, {"name": "Prone", "cond": "prone", "src": c.id, "rounds": 99, "tick_cid": c.id})
+	eng.fx("burst", o.pos, o.pos, "#cfeaff", broke, "smash")
+	if broke.size() > 1:
+		eng.log_line("  [color=#9fd0ff]The cracked ice gives way in a chain: %d squares break up into open water![/color]" % broke.size())
+	else:
+		eng.log_line("  [color=#9fd0ff]The ice cracks open into black water![/color]")
+	for c in fell:
+		eng.log_line("  [color=#ffb347]%s drops through the ice into the freezing water and is knocked prone.[/color]" % eng.nm(c))
 
 ## An area spell or effect dealing damage over `cells`: every breakable object there takes it.
 static func area_damage(eng: CombatEngine, cells: Array, parts: Array, src: Dictionary = {}) -> void:
@@ -1416,7 +1795,7 @@ const NODES := {
 const NODES_IN := {
 	"mountain": [["ore_vein", 3.0], ["herb_patch", 1.0]], "cave": [["ore_vein", 1.0]], "underdark": [["ore_vein", 1.0]],
 	"forest": [["timber_pile", 2.0], ["herb_patch", 1.0]], "swamp": [["herb_patch", 2.0], ["clay_bank", 1.0]],
-	"arctic": [["ore_vein", 1.0]], "lake": [["clay_bank", 2.0], ["herb_patch", 1.0]], "coast": [["clay_bank", 1.0]],
+	"arctic": [["ore_vein", 1.0]], "badlands": [["ore_vein", 2.0], ["herb_patch", 0.5]], "lake": [["clay_bank", 2.0], ["herb_patch", 1.0]], "coast": [["clay_bank", 1.0]],
 	"dungeon": [["ore_vein", 1.0], ["herb_patch", 1.0]], "graveyard": [], "ocean": [], "town": [],
 }
 const NODES_ELSE := [["herb_patch", 2.0], ["timber_pile", 1.0]]   # any other habitat: open country
@@ -1487,8 +1866,10 @@ static func side_rng(rng: RandomNumberGenerator, tag: String) -> RandomNumberGen
 
 const DRAWN := {"chest": "chest", "stash": "chest", "crate": "crate", "barrel": "barrel", "chair": "chair", "rock": "stone", "bottle": "bottle",
 	"table_leg": "table_leg", "branch": "branch", "pitchfork": "pitchfork", "torch": "torch", "item": "weapon_item", "pile": "loot_pile",
-	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall", "board": "board", "anvil": "camp_forge", "hide_rack": "hide_rack",
-	"alchemy_bench": "cauldron", "ore_vein": "ore_vein", "timber_pile": "timber_pile", "herb_patch": "herb_patch", "clay_bank": "clay_bank"}
+	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall", "board": "board", "signpost": "signpost", "waymark": "waymark", "tower_stair": "stairs", "shrine": "shrine", "standing_stone": "pillar", "toll_post": "signpost", "anvil": "camp_forge", "hide_rack": "hide_rack",
+	"alchemy_bench": "cauldron", "ore_vein": "ore_vein", "timber_pile": "timber_pile", "herb_patch": "herb_patch", "clay_bank": "clay_bank",
+	"thin_ice": "thin_ice", "brittle_ice": "brittle_ice", "descent": "stairs", "ascent": "stairs",
+	"fey_ring": "fey_ring", "moon_gate": "moon_gate", "unicorn": "unicorn", "hag_stall": "stall"}
 
 ## Objects (state form with "pos", or map-file form with "x" / "y") as MapDecor props to draw. dm: also draw what
 ## the players can't see yet (traps and secret doors nobody has found), marked as such. `s`: the map, so a door

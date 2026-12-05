@@ -40,7 +40,7 @@ func _menu() -> void:
 	add_child(m)
 	await _frames()
 	await audit(m, "menu/welcome")
-	for f in ["_show_host", "_show_join", "_show_solo", "_show_adventure"]:
+	for f in ["_show_host", "_show_join", "_show_solo", "_show_adventure", "_show_new_adventure", "_show_party", "_show_friends", "_show_characters", "_show_options"]:
 		m.call(f)
 		await audit(m, "menu/" + f.trim_prefix("_show_"))
 	# The host screen with a saved game under the name typed in: its summary and the "start rested" tick box.

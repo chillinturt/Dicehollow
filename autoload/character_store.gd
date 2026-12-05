@@ -1217,3 +1217,63 @@ func premades() -> Array:
 	for p in out:
 		Inventory.ensure(p)  # class pack, kit and background gold
 	return out
+
+# ---------------------------------------------------------------- level-1 starter heroes
+
+## The four level-1 heroes on the "Pick your hero" cards of a new adventure (the main menu's Play): plain builds a
+## newcomer can play without reading the rules. Kept apart from premades() (level-5 builds that the tests index
+## into). Each sheet carries "starter" (its card id) and "starter_info" {style, difficulty 1-3, icon}; id "" so the
+## game never writes them into the character folder.
+const STARTERS := [
+	{"id": "fighter", "style": "Hits hard and is hard to kill. Armour, a sword and a shield.", "difficulty": 1, "icon": "sword"},
+	{"id": "cleric", "style": "Heals friends, blesses them and burns undead with holy light.", "difficulty": 2, "icon": "sun"},
+	{"id": "rogue", "style": "Strikes from hiding for big damage, then slips away. Picks locks.", "difficulty": 2, "icon": "hood"},
+	{"id": "wizard", "style": "Powerful spells from far away, but easily hurt. Keep friends in front.", "difficulty": 3, "icon": "hat"},
+]
+
+func starters() -> Array:
+	var out: Array = []
+	var fighter = Rules.new_character()
+	fighter.merge({"name": "Torva Ironhand", "race": "dwarf", "subrace": "mountain", "background": "soldier",
+		"base_scores": {"str": 15, "dex": 13, "con": 14, "int": 8, "wis": 12, "cha": 10},
+		"classes": [{"id": "fighter", "level": 1, "subclass": ""}],
+		"skills": ["perception", "survival"], "fighting_styles": ["defense"],
+		"equipment": {"armor": "chain_mail", "shield": true, "weapons": ["longsword", "javelin"], "weapon_bonus": 0, "armor_bonus": 0},
+		"color": "#a0522d"}, true)
+	out.append(fighter)
+	var cleric = Rules.new_character()
+	cleric.merge({"name": "Aldric Dawnward", "race": "human", "background": "acolyte",
+		"base_scores": {"str": 14, "dex": 10, "con": 14, "int": 8, "wis": 15, "cha": 10},
+		"classes": [{"id": "cleric", "level": 1, "subclass": "life"}],
+		"skills": ["medicine", "persuasion"],
+		"spells": {"cleric": ["sacred_flame", "guidance", "light", "healing_word", "guiding_bolt", "shield_of_faith", "sanctuary"]},
+		"equipment": {"armor": "chain_mail", "shield": true, "weapons": ["mace", "light_crossbow"], "weapon_bonus": 0, "armor_bonus": 0},
+		"color": "#d4a72c"}, true)
+	out.append(cleric)
+	var rogue = Rules.new_character()
+	rogue.merge({"name": "Wren Swiftleaf", "race": "elf", "subrace": "wood", "background": "criminal",
+		"base_scores": {"str": 8, "dex": 15, "con": 14, "int": 12, "wis": 13, "cha": 10},
+		"classes": [{"id": "rogue", "level": 1, "subclass": ""}],
+		"skills": ["acrobatics", "athletics", "investigation", "sleight_of_hand"], "expertise": ["stealth", "perception"],
+		"equipment": {"armor": "leather", "shield": false, "weapons": ["rapier", "shortbow"], "weapon_bonus": 0, "armor_bonus": 0},
+		"color": "#3f7d4e"}, true)
+	out.append(rogue)
+	var wizard = Rules.new_character()
+	wizard.merge({"name": "Mira Quickwick", "race": "gnome", "subrace": "rock", "background": "sage",
+		"base_scores": {"str": 8, "dex": 14, "con": 13, "int": 15, "wis": 12, "cha": 10},
+		"classes": [{"id": "wizard", "level": 1, "subclass": ""}],
+		"skills": ["investigation", "insight"],
+		"spells": {"wizard": ["fire_bolt", "ray_of_frost", "shocking_grasp", "magic_missile", "shield", "sleep", "mage_armor"]},
+		"spellbook": ["magic_missile", "shield", "sleep", "mage_armor", "burning_hands", "thunderwave"],
+		"equipment": {"armor": "", "shield": false, "weapons": ["quarterstaff", "dagger"], "weapon_bonus": 0, "armor_bonus": 0},
+		"color": "#5b4fc9"}, true)
+	out.append(wizard)
+	for p in out:
+		for info in STARTERS:
+			if str(p.classes[0].id) == info.id:
+				p["starter"] = info.id
+				p["starter_info"] = {"style": info.style, "difficulty": info.difficulty, "icon": info.icon}
+		Inventory.ensure(p)
+	# Card order: the STARTERS order.
+	out.sort_custom(func(a, b): return STARTERS.map(func(s): return s.id).find(a.starter) < STARTERS.map(func(s): return s.id).find(b.starter))
+	return out

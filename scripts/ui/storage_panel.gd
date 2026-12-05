@@ -35,7 +35,20 @@ func refresh() -> void:
 		_body.add_child(UIKit.lbl("The chest isn't there any more.", 14, UIKit.MUTED))
 		return
 	var st: Dictionary = o.get("store", {}) if o.get("store", null) is Dictionary else {}
-	var intro := UIKit.lbl("Leave what you don't want to carry here and come back for it. Anyone in the party can take things out. Saving the map keeps what's inside for another session.", 12, UIKit.MUTED)
+	# The loot window (polish chat 1): one button takes the lot; whatever is left stays here.
+	if not MapObjects.store_empty(o):
+		var top := UIKit.hbox(10)
+		var ta := UIKit.btn("✋ Take everything", func(): _ask({"op": "take_all"}), "Take it all: %s." % MapObjects.store_text(o))
+		ta.custom_minimum_size = Vector2(180, 44)
+		ta.add_theme_font_size_override("font_size", 18)
+		ta.add_theme_color_override("font_color", UIKit.GOLD)
+		top.add_child(ta)
+		var what := UIKit.lbl("Inside: %s" % MapObjects.store_text(o), 14, UIKit.INK)
+		what.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		top.add_child(what)
+		_body.add_child(top)
+	var loot: bool = str(o.get("k", "")) != "stash"
+	var intro := UIKit.lbl(("Take what you want: what you leave stays here, and you can put things in too." if loot else "Leave what you don't want to carry here and come back for it.") + " Anyone in the party can take things out. Saving the map keeps what's inside for another session.", 12, UIKit.MUTED)
 	intro.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_body.add_child(intro)
 	if Session.state.get("in_combat", false):

@@ -155,15 +155,17 @@ func _world() -> Dictionary:
 	var wet_town := 0
 	for rx in range(-9, 10):
 		for ry in range(-9, 10):
-			var t := Adventure.town_of(st, Vector2i(rx * Adventure.REGION + 1, ry * Adventure.REGION + 1))
+			var t := Adventure.region_town(st, Vector2i(rx, ry))
 			if t == Adventure.NO_TOWN:
 				continue
 			towns += 1
+			# (Lizardfolk build on stilts over water and halflings dig a millpond: world generation 6.)
+			var wet_people := Adventure.town_people(st, t) in ["lizardfolk", "halfling"]
 			for d in [Vector2i(0, 0), Vector2i(1, 1)]:
 				var ch := MapStream.chunk(st, t.x + d.x, t.y + d.y)
 				check(ch.terrain == "town", "town chunk %s is a town" % str(t + d))
 				for v in ch.cells:
-					if v == EngineBase.WATER:
+					if v == EngineBase.WATER and not wet_people:
 						wet_town += 1
 	check(towns >= 3, "towns still stand here and there (%d)" % towns)
 	check(wet_town == 0, "no water in a town (%d cells)" % wet_town)
@@ -255,7 +257,11 @@ func _groups(st: Dictionary) -> void:
 				for dx in sz:
 					for dy in sz:
 						var q: Vector2i = f.pos + Vector2i(dx, dy)
-						var v: int = ch.cells[q.y * MapStream.CHUNK + q.x] if q.x < MapStream.CHUNK and q.y < MapStream.CHUNK else EngineBase.WALL
+						# A lair's group can stand across the seam, on the next chunk's ground.
+						var nb := Vector2i(floori(float(q.x) / MapStream.CHUNK), floori(float(q.y) / MapStream.CHUNK))
+						var src: PackedByteArray = ch.cells if nb == Vector2i.ZERO else MapStream.chunk(st, cx + nb.x, cy + nb.y).cells
+						var lq: Vector2i = q - nb * MapStream.CHUNK
+						var v: int = src[lq.y * MapStream.CHUNK + lq.x]
 						if sea and v != EngineBase.WATER:
 							bad += 1
 						elif not sea and v == EngineBase.WATER and not EncounterBuilder.wets_ok(md):

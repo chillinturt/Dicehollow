@@ -127,9 +127,10 @@ func _world() -> void:
 	var st: Dictionary = m.stream
 	var home := Vector2(float(st.home[0]), float(st.home[1]))
 	check(Adventure.danger_world(st, home) == 1, "danger 1 where the party sets out")
-	check(Adventure.danger_world(st, home + Vector2(61, 0)) == 2, "danger 2 past 300 ft")
-	check(Adventure.danger_world(st, home + Vector2(0, -300)) == 6, "danger 6 at 1,500 ft")
-	check(Adventure.danger_world(st, home + Vector2(9000, 0)) == Adventure.MAX_DANGER, "danger tops out at %d" % Adventure.MAX_DANGER)
+	check(Adventure.ring_danger(st, home + Vector2(61, 0)) == 2, "danger 2 past 300 ft")
+	check(Adventure.ring_danger(st, home + Vector2(0, -300)) == 6, "danger 6 at 1,500 ft")
+	check(Adventure.ring_danger(st, home + Vector2(9000, 0)) == Adventure.MAX_DANGER, "danger tops out at %d" % Adventure.MAX_DANGER)
+	check(absi(Adventure.danger_world(st, home + Vector2(0, -300)) - 6) <= Adventure.DANGER_SPAN, "the land moves danger at most %d from the ring" % Adventure.DANGER_SPAN)
 	var terrains := {}
 	for rx in range(-6, 7):
 		for ry in range(-6, 7):
@@ -152,7 +153,7 @@ func _world() -> void:
 	var towns := 0
 	for rx in range(-8, 9):
 		for ry in range(-8, 9):
-			if Adventure.town_of(st, Vector2i(rx * Adventure.REGION + 1, ry * Adventure.REGION + 1)) != Adventure.NO_TOWN:
+			if Adventure.region_town(st, Vector2i(rx, ry)) != Adventure.NO_TOWN:
 				towns += 1
 	check(towns >= 4, "towns stand here and there (%d in 17 × 17 regions)" % towns)
 	# Another terrain's chunk is drawn in its own colours.
@@ -195,6 +196,7 @@ func _fights() -> void:
 	var hero: Dictionary = pcs[0]
 	var friend: Dictionary = pcs[1]
 	Session.auto_monsters = false   # the test plays the monsters' turns itself
+	st.party_follow = false   # a split party on purpose (the friend would otherwise come along: Follow.party_on)
 	hero.pos = _open_near(st, _o(st) + Vector2i(10, 25))
 	friend.pos = _open_near(st, _o(st) + Vector2i(60, 25))
 	var a1 := _goblin(_o(st) + Vector2i(30, 25), "A")
@@ -508,12 +510,22 @@ func _start_wild() -> void:
 	hero.pos = Session._fit_near(hero, g.pos + Vector2i(0, 1))
 	Session.request({"type": "npc_talk", "cid": hero.id, "npc": "s:gnome"})
 	var offers := Quests.offers(s, "s:gnome")
-	check(offers.size() == 1 and str(offers[0].kind) == "delve" and Quests.goal_kind(offers[0]) == "fetch", "wild: talking to the gnome brings an Underdark delve")
+	check(offers.size() == 1 and str(offers[0].kind) == "delve" and Quests.goal_kind(offers[0]) == "fetch", "wild: talking to the gnome brings a mine delve")
 	if offers.is_empty():
 		return
 	var dq: Dictionary = offers[0]
 	var wp := Vector2i(int(dq.target.wpos[0]), int(dq.target.wpos[1]))
 	check(r.has_point(wp) and wp.x >= r.position.x + MapStream.CHUNK * 2, "wild: what was left behind lies deep in the caves")
+	var clan := str(Quests.start_npc(st, "gnome").clan)
+	check(str(dq.title).begins_with("Down the %s Mines: " % clan) and str(dq.goal).contains("%s mines" % clan) and not str(dq.title).contains("Underdark"), "wild: the job is a mine delve, not the Underdark (%s)" % str(dq.title))
+	var mch := MapStream.chunk(st, r.position.x / MapStream.CHUNK - 1, r.position.y / MapStream.CHUNK)
+	check(mch.labels.any(func(l): return str(l.text) == "The %s Mines" % clan) and str(m.get("name", "")) == "The %s Mines" % clan, "wild: the mine's sign and the map are named for the gnome's clan (The %s Mines)" % clan)
+	# The mine's deep way: a real stair down to the Upper Underdark in its deepest chunk.
+	var hc := r.end / MapStream.CHUNK - Vector2i.ONE
+	var deep: Array = Realms.crossings_at(st, hc).filter(func(x): return str(x.key).begins_with("w:"))
+	check(deep.size() == 1 and str(deep[0].lower) == "underdark" and str(deep[0].here) == "upper", "wild: the mine's deepest chunk holds a way down to the Underdark")
+	var hch := MapStream.chunk(st, hc.x, hc.y)
+	check(hch.objects.any(func(o): return str(o.get("k", "")) == "descent" and str(o.get("cross", "")).begins_with("w:")), "wild: the way down stands in the mine")
 	check(not dq.target.mids.is_empty() and not dq.reward.items.is_empty() and int(dq.reward.gp) > 0 and int(dq.reward.xp) > 0, "wild: guarded, and paid in gold, XP and an item (%s)" % Quests.reward_text(dq))
 	check(str(dq.intro).contains(" ft ") and Quests.clean_quest(JSON.parse_string(JSON.stringify(dq))).kind == "delve", "wild: the gnome says where; the quest saves")
 	Session.request({"type": "quest_accept", "cid": hero.id, "qid": str(dq.id), "npc": "s:gnome"})

@@ -16,6 +16,26 @@ const STYLE_MATS := {
 	"human": {"wall": 1, "stone": 2, "floor": 1, "street": 2, "path": 3},
 	"dwarf": {"wall": 4, "stone": 4, "floor": 4, "street": 2, "path": 4},
 	"elf": {"wall": 8, "stone": 8, "floor": 8, "street": 3, "path": 3},
+	"northfolk": {"wall": 3, "stone": 2, "floor": 1, "street": 3, "path": 3},
+	# World generation 6: turf-walled burrows, gnome brick, orc logs, dragonborn stone, patched tiefling brick, lizardfolk
+	# reed huts on stilts.
+	"halfling": {"wall": 5, "stone": 2, "floor": 1, "street": 3, "path": 3},
+	"gnome": {"wall": 2, "stone": 4, "floor": 1, "street": 2, "path": 3},
+	"orc": {"wall": 3, "stone": 2, "floor": 3, "street": 3, "path": 3},
+	"dragonborn": {"wall": 4, "stone": 4, "floor": 4, "street": 2, "path": 4},
+	"tiefling": {"wall": 2, "stone": 2, "floor": 1, "street": 2, "path": 2},
+	"lizardfolk": {"wall": 1, "stone": 1, "floor": 7, "street": 1, "path": 1},
+	# World generation 9, the peoples of the Underdark: drow black stone, duergar dressed iron-grey stone, deep gnome
+	# crystal-veined rock.
+	"drow": {"wall": 30, "stone": 30, "floor": 4, "street": 30, "path": 30},
+	"duergar": {"wall": 4, "stone": 4, "floor": 4, "street": 4, "path": 4},
+	"deep_gnome": {"wall": 29, "stone": 4, "floor": 1, "street": 2, "path": 29},
+	# World generation 10, the peoples of the Feywild: eladrin white dressed stone, satyr timber, forest gnome living
+	# wood, fairy flowering hedge over spring flowers.
+	"eladrin": {"wall": 4, "stone": 4, "floor": 4, "street": 4, "path": 4},
+	"satyr": {"wall": 1, "stone": 2, "floor": 1, "street": 3, "path": 3},
+	"forest_gnome": {"wall": 8, "stone": 2, "floor": 8, "street": 3, "path": 3},
+	"fairy": {"wall": 31, "stone": 2, "floor": 15, "street": 31, "path": 15},
 }
 ## Materials for buildings out in each kind of wilderness ("stilts": they stand on a plank deck).
 const WILD_MATS := {
@@ -24,6 +44,7 @@ const WILD_MATS := {
 	"arctic": {"wall": 2, "stone": 2, "floor": 1, "street": 3, "path": 3},
 	"graveyard": {"wall": 4, "stone": 4, "floor": 4, "street": 3, "path": 3},
 	"mountain": {"wall": 2, "stone": 2, "floor": 4, "street": 3, "path": 3},
+	"badlands": {"wall": 2, "stone": 2, "floor": 3, "street": 3, "path": 3},
 }
 ## Outer size of each kind of building, walls included: [length min, max (along the street), depth min, max].
 const SIZES := {

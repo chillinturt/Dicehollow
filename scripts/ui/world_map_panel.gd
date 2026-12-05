@@ -32,6 +32,10 @@ var _cur_key := -1
 var _data_key := ""
 var _palette := PackedByteArray()   # RGBA per atlas code
 var _palette_theme := ""
+## Tint the map by danger (Adventure maps; the host's world_map_view "danger", per chunk). A per-player setting,
+## user://settings.cfg [ui] world_danger.
+var show_danger := false
+var danger_btn: CheckBox
 var _drag_from = null
 var _dragged := false
 var _centred := false
@@ -51,6 +55,13 @@ func _init(get_fog: Callable, get_cid: Callable) -> void:
 	top.add_child(UIKit.btn("✚ Origin", func(): centre_on(Vector2.ZERO), "Centre the map on the world origin, (0, 0)"))
 	top.add_child(UIKit.btn("−", func(): zoom_step(-1), "Zoom out (mouse wheel)"))
 	top.add_child(UIKit.btn("+", func(): zoom_step(1), "Zoom in (mouse wheel)"))
+	show_danger = bool(_setting("world_danger", false))
+	danger_btn = UIKit.check("⚠ Danger", show_danger, func(on: bool):
+		show_danger = on
+		_save_setting("world_danger", on)
+		map.queue_redraw())
+	danger_btn.tooltip_text = "Tint the land you have seen by its danger level: green is safe, red is deadly (Adventure maps)"
+	top.add_child(danger_btn)
 	add_child(top)
 	map = Control.new()
 	map.clip_contents = true
@@ -107,6 +118,26 @@ func set_data(v: Dictionary) -> void:
 			_tex[str(k)] = ImageTexture.create_from_image(_image(b, CHUNK, CHUNK))
 	if is_instance_valid(map):
 		map.queue_redraw()
+
+const SETTINGS := "user://settings.cfg"
+
+func _setting(key: String, default):
+	var cfg := ConfigFile.new()
+	if cfg.load(SETTINGS) != OK:
+		return default
+	return cfg.get_value("ui", key, default)
+
+func _save_setting(key: String, value) -> void:
+	if Array(OS.get_cmdline_args()).any(func(a): return str(a).begins_with("res://tests/")):
+		return   # a test run leaves the player's settings alone
+	var cfg := ConfigFile.new()
+	cfg.load(SETTINGS)
+	cfg.set_value("ui", key, value)
+	cfg.save(SETTINGS)
+
+## The colour a danger level tints the map: green at 1, through yellow, to red at 10 and past.
+static func danger_color(d: int, a := 0.34) -> Color:
+	return Color.from_hsv(lerpf(0.33, 0.0, clampf((d - 1) / 9.0, 0.0, 1.0)), 0.85, 0.95, a)
 
 func _origin() -> Vector2i:
 	var strm = Session.vstate.get("stream", null)
@@ -189,7 +220,7 @@ static func code_color(code: int, theme_id: String) -> Color:
 		EngineBase.WATER:
 			return WATER_COL.darkened(0.3) if g == MapGenerator.G_DEEP else WATER_COL
 		EngineBase.PIT:
-			return PIT_COL
+			return MapDecor.FLOORS[MapGenerator.G_LAVA] if g == MapGenerator.G_LAVA else PIT_COL
 	return floor_col
 
 # ================================================================ where things are
@@ -288,6 +319,9 @@ func _update_info() -> void:
 		info.text = "You are at %s: %s." % [coord_text(p), from_origin_text(p)]
 	else:
 		info.text = "Select one of your characters to see where they are."
+	# World generation 9: below the surface the map shows the realm the party is in (Realms), and only it.
+	if str(data.get("realm", "")) != "":
+		info.text = "In %s. %s" % [str(data.realm), info.text]
 	if not endless:
 		info.text += "  This map doesn't grow, so it is the whole world."
 
@@ -306,14 +340,20 @@ func _update_hover() -> void:
 		lines.append(t)
 	hover_lbl.text = "\n".join(lines) if not lines.is_empty() else "Hover over the map for coordinates."
 
-## " Danger 3." on an Adventure map, " Not explored." where nothing is known.
+## " Danger 3." on an Adventure map (and the named land, where explored), " Not explored." where nothing is known.
 func _square_note(p: Vector2i) -> String:
 	var note := ""
 	if not _known(p):
 		note += "  Not explored."
 	var strm = Session.vstate.get("stream", null)
 	if strm is Dictionary and strm.get("adv", false):
-		note += "  Danger %d." % Adventure.danger_world(strm, Vector2(p) + Vector2(0.5, 0.5))
+		var wp := Vector2(p) + Vector2(0.5, 0.5)
+		var why := Adventure.danger_reasons(strm, wp)
+		note += "  Danger %d%s." % [Adventure.danger_world(strm, wp), (" (" + why + ")") if why != "" else ""]
+		if _known(p):
+			var nm := Adventure.name_at(strm, Vector2(p) + Vector2(0.5, 0.5))
+			if nm != "":
+				note += "  %s (%s)." % [nm.substr(0, 1).to_upper() + nm.substr(1), Adventure.land_word(strm, Vector2(p) + Vector2(0.5, 0.5))]
 	return note
 
 func _known(p: Vector2i) -> bool:
@@ -392,14 +432,76 @@ func _draw_map() -> void:
 	var cur := Rect2(to_screen(o), Vector2(int(st.get("w", 0)), int(st.get("h", 0))) * zoom)
 	if _cur_tex != null:
 		map.draw_texture_rect(_cur_tex, cur, false)
+	# The danger tint, chunk by chunk over what the party has seen.
+	var dg = data.get("danger", null)
+	if show_danger and dg is Dictionary:
+		for cy in range(floori(w0.y / CHUNK), floori(w1.y / CHUNK) + 1):
+			for cx in range(floori(w0.x / CHUNK), floori(w1.x / CHUNK) + 1):
+				var dv = dg.get(MapStream.atlas_key(cx, cy), null)
+				if dv == null:
+					continue
+				var rr := Rect2(to_screen(Vector2(cx * CHUNK, cy * CHUNK)), Vector2(CHUNK, CHUNK) * zoom)
+				map.draw_rect(rr, danger_color(int(dv)))
+				if zoom >= 2.0:
+					var ds := str(int(dv))
+					_label(font, rr.get_center() + Vector2(-font.get_string_size(ds, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x * 0.5, 5), ds, Color(1, 1, 1, 0.85))
 	if MapStream.enabled(st):
 		map.draw_rect(cur, Color(UIKit.GOLD_SOFT, 0.7), false, 1.0)
 	_draw_grid(font, w0, w1, sz)
+	# Named lands (world generation 2), at the middle of what the party has seen of each.
+	# The biggest first; a label that would overlap one already drawn is left out.
+	var regs: Array = data.get("regions", []).duplicate()
+	regs.sort_custom(func(a, b): return int(a.get("n", 1)) > int(b.get("n", 1)))
+	var used: Array = []
+	for rg in regs:
+		var rp := to_screen(Vector2(int(rg.x), int(rg.y)))
+		var txt := str(rg.name)
+		txt = txt.substr(0, 1).to_upper() + txt.substr(1)
+		var fs := 15 if int(rg.get("n", 1)) >= 4 else 13
+		var tw := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, fs).x
+		if rp.x + tw * 0.5 < 0 or rp.x - tw * 0.5 > sz.x or rp.y < -20 or rp.y > sz.y + 20:
+			continue
+		var box := Rect2(rp - Vector2(tw * 0.5 + 4, fs), Vector2(tw + 8, fs + 8))
+		if used.any(func(u): return box.intersects(u)):
+			continue
+		used.append(box)
+		_label(font, rp - Vector2(tw * 0.5, -5), txt, Color("#cfe8c8", 0.75), fs)
 	# Towns, where the adventure set out, the origin.
 	for t in data.get("towns", []):
 		var p := to_screen(Vector2(int(t.x), int(t.y)) + Vector2(0.5, 0.5))
 		_house(p, Color("#e8c37a"))
 		_label(font, p + Vector2(9, 5), str(t.name), Color("#ffe1a0"))
+	# Lairs the party has come upon (struck through once cleared).
+	for lr in data.get("lairs", []):
+		var lp := to_screen(Vector2(int(lr.x), int(lr.y)) + Vector2(0.5, 0.5))
+		var done := bool(lr.get("cleared", false))
+		var col := Color("#8a8a8a") if done else (Color("#ff7a6a") if str(lr.get("kind", "")) in ["fortress", "catacomb"] else Color("#e88a4a"))
+		var pts := PackedVector2Array([lp + Vector2(0, -6), lp + Vector2(6, 0), lp + Vector2(0, 6), lp + Vector2(-6, 0)])
+		map.draw_colored_polygon(pts, col)
+		map.draw_polyline(pts + PackedVector2Array([pts[0]]), Color.BLACK, 1.5)
+		_label(font, lp + Vector2(9, 5), str(lr.name) + (" (cleared)" if done else ""), col.lightened(0.3))
+	# Minor sites (Sites): shrines and watchtowers the party has come upon, and whatever standing stones or a
+	# watchtower's view have pointed out. A small ring, greyed once there is nothing more to do there.
+	for ms in data.get("minor", []):
+		var mp := to_screen(Vector2(int(ms.x), int(ms.y)) + Vector2(0.5, 0.5))
+		var mcol := Color("#8a8a8a") if bool(ms.get("done", false)) else Color("#9fd0ff")
+		if str(ms.get("kind", "")) == "crossing":
+			mcol = Color("#c9b8ff")   # a stair between realms (Realms)
+		map.draw_circle(mp, 4.5, Color.BLACK)
+		map.draw_circle(mp, 3.0, mcol)
+		_label(font, mp + Vector2(8, 4), str(ms.name), mcol.lightened(0.2), 12)
+	# Landmarks (world generation 8): made out from afar before their ground is seen. A peak-shaped marker, sized a
+	# little by the landmark's footprint.
+	for lm in data.get("landmarks", []):
+		var lp := to_screen(Vector2(int(lm.x), int(lm.y)) + Vector2(0.5, 0.5))
+		var lcol := Color("#e6c98a")
+		var r2 := clampf(zoom * 4.0, 7.0, 16.0)
+		var peak := PackedVector2Array([lp + Vector2(-r2, r2 * 0.6), lp + Vector2(0, -r2), lp + Vector2(r2, r2 * 0.6)])
+		map.draw_colored_polygon(peak, lcol.darkened(0.25))
+		map.draw_polyline(peak + PackedVector2Array([peak[0]]), Color.BLACK, 1.5)
+		map.draw_circle(lp + Vector2(0, -r2 * 0.2), r2 * 0.22, {"volcano": Color("#ff7a1a"), "waterfall": Color("#9fd0ff"), "giant_tree": Color("#7fc06a"),
+			"broken_tower": Color("#c9b8ff"), "colossus": Color("#d8d0c0")}.get(str(lm.get("kind", "")), lcol))
+		_label(font, lp + Vector2(r2 + 4, 5), str(lm.name), lcol.lightened(0.2), 13)
 	var home = data.get("home", null)
 	if home is Array and home.size() >= 2 and Vector2i(int(home[0]), int(home[1])) != Vector2i.ZERO:
 		var hp := to_screen(Vector2(int(home[0]), int(home[1])) + Vector2(0.5, 0.5))

@@ -68,8 +68,12 @@ func run_turn(c: Dictionary) -> void:
 	# Nobody in sight, but foes are holed up in a Rope Trick: wait under the rope for them.
 	if allow_move and _nearest_enemy(c).is_empty() and eng.move_budget(c) > 0 and eng.eff_speed(c) > 0:
 		_camp_rope(c)
+	# A fortress bowman (c.ducks) holds the walls: no charging out; after shooting it steps back out of sight.
+	var ducks: bool = c.get("ducks", false)
+	if ducks and allow_move:
+		_duck(c)
 	# Couldn't reach anything: close the distance (Dash is pointless at speed 0).
-	if not allow_move:
+	if not allow_move or ducks:
 		pass
 	elif eng.can_pay(c, "action") and _nearest_enemy(c).size() > 0 and eng.eff_speed(c) > 0:
 		var near = _nearest_enemy(c)
@@ -236,6 +240,39 @@ func _reposition(c: Dictionary) -> void:
 			best = cell
 	c.pos = saved
 	if best != c.pos:
+		eng.move(c, best)
+
+## Step to the nearest square no enemy can see (full cover behind a wall), with the movement left, unless an
+## enemy is already beside it (it would only draw opportunity attacks) or none can see it now.
+func _duck(c: Dictionary) -> void:
+	if eng.move_budget(c) <= 0 or eng.eff_speed(c) <= 0:
+		return
+	var foes: Array = eng.enemies_of(c).filter(func(o): return eng.conscious(o) and o.has("pos"))
+	if foes.is_empty() or foes.any(func(o): return eng.dist(c, o) <= 5):
+		return
+	var seen_by := func() -> bool:
+		for o in foes:
+			if eng.los(o, c):
+				return true
+		return false
+	if not seen_by.call():
+		return
+	var reach = eng.reachable(c, eng.move_budget(c))
+	var saved: Vector2i = c.pos
+	var best: Vector2i = saved
+	var best_d := INF
+	for cell in reach:
+		if reach[cell].get("occupied", false):
+			continue
+		var d := Vector2(cell - saved).length()
+		if d >= best_d:
+			continue
+		c.pos = cell
+		if not seen_by.call():
+			best_d = d
+			best = cell
+	c.pos = saved
+	if best != saved:
 		eng.move(c, best)
 
 func _prefers_range(c: Dictionary) -> bool:

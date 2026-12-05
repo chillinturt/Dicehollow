@@ -61,6 +61,7 @@ static func set_follow(eng: EngineBase, c: Dictionary, leader: Dictionary, gap: 
 	if why != "":
 		return why
 	gap = clampi(gap - gap % 5, 5, 60)
+	c.erase("stay")
 	c.follow = {"cid": str(leader.id), "gap": gap}
 	eng.log_line("[color=#a59cb5]%s follows %s, %d ft behind.[/color]" % [str(c.name), str(leader.name), gap])
 	return ""
@@ -89,6 +90,7 @@ static func form_column(eng: EngineBase, lead: Dictionary, gap: int, order: Arra
 		if o.is_empty() or o.id == lead.id:
 			continue
 		o.erase("follow")
+		o.erase("stay")
 		if problem(eng, o, prev) != "":
 			continue
 		o.follow = {"cid": str(prev.id), "gap": clampi(gap - gap % 5, 5, 60)}
@@ -142,10 +144,55 @@ static func after_move(eng: CombatEngine, leader: Dictionary, walked: Array, dep
 			moved[str(f.id)] = true
 			after_move(eng, f, walked_since(eng, f, from), depth + 1, moved)
 
+# ---------------------------------------------------------------- the party keeps together (default)
+# With state.party_follow on (the default on Adventure maps), the party needs no column: whoever a player walks
+# outside a fight leads, and the rest of the party that player controls comes along behind, nearest first, each a
+# square further back. Creatures in a column set up by hand keep to it; a creature told to stay ("stay": true)
+# stays where it is until it is walked or follows someone again.
+
+## Whether the whole party tags along behind whoever walks (state.party_follow; unset = on in Adventure mode).
+static func party_on(s: Dictionary) -> bool:
+	return bool(s.get("party_follow", Adventure.on(s)))
+
+## Who tags along behind `mover`: its side's creatures that `can` (Callable(o) -> bool, "this player controls
+## it") accepts, on the map and able to walk, not in a hand-made column, not staying put; nearest first.
+static func tagalongs(eng: EngineBase, mover: Dictionary, can: Callable) -> Array:
+	if str(mover.get("team", "")) != "party" or not party_on(eng.s):
+		return []
+	var out: Array = column_candidates(eng, mover).filter(func(o): return not o.get("stay", false) \
+		and not o.has("follow") and followers_of(eng, o).is_empty() and can.call(o))
+	return out
+
+## `mover` has just walked `walked` (its old cell first): its column follows (after_move), then the rest of the
+## party tags along on the same trail, the k-th one (k from 1) about k squares behind.
+static func after_party_move(eng: CombatEngine, mover: Dictionary, walked: Array, can: Callable) -> void:
+	if walked.size() < 2:
+		return
+	var moved := {}
+	after_move(eng, mover, walked, 0, moved)
+	var k := 0
+	for o in tagalongs(eng, mover, can):
+		if moved.has(str(o.id)) or not moves_now(eng, o, mover):
+			continue
+		k += 1
+		_catch_up(eng, o, mover, walked, 5 * k)
+
+## Tell `c` to stay where it is (on) or to come along with the party again (off).
+static func set_stay(eng: EngineBase, c: Dictionary, on: bool) -> void:
+	if on == bool(c.get("stay", false)):
+		return
+	if on:
+		c.stay = true
+		c.erase("follow")
+		eng.log_line("[color=#a59cb5]%s stays put while the others walk on.[/color]" % str(c.name))
+	else:
+		c.erase("stay")
+		eng.log_line("[color=#a59cb5]%s comes along with the party again.[/color]" % str(c.name))
+
 ## Walk follower `f` to the spot `gap` feet back along the trail: its own way to where the leader set off from,
 ## then the leader's path. Already that close: it stays put. Returns whether it moved.
-static func _catch_up(eng: CombatEngine, f: Dictionary, leader: Dictionary, walked: Array) -> bool:
-	var back: int = maxi(1, gap_of(f) / 5)
+static func _catch_up(eng: CombatEngine, f: Dictionary, leader: Dictionary, walked: Array, gap := -1) -> bool:
+	var back: int = maxi(1, (gap_of(f) if gap < 0 else gap) / 5)
 	var lead_pos: Vector2i = walked[-1]
 	if eng.cheb(f.pos, lead_pos) <= back:
 		return false

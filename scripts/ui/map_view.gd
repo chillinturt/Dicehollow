@@ -32,6 +32,10 @@ var path_danger := false
 var target_cells: Array = []
 ## Cells of objects (MapObjects) the aimed action can be used on: outlined in gold.
 var object_cells: Array = []
+## Things the creature being played can use from where it stands: a soft gold frame (polish chat 5). use_hover: the
+## one under the pointer, framed brighter.
+var usable_cells: Array = []
+var use_hover := Vector2i(-1, -1)
 var range_center := Vector2.ZERO
 var range_ft := 0
 var hover := Vector2i(-1, -1)
@@ -64,11 +68,63 @@ var shared_rulers: Dictionary = {}
 const SHARED_RULER_TIME := 4.0
 
 ## The line being drawn right now (map squares) and its colour (battle "draw" mode).
+## World generation 4 (Adventure.height_at): slope light per cell (-1 shadow .. 1 lit, from the north-west) and the
+## sides where the ground drops 10 ft or more (bits 1 east, 2 south, 4 west, 8 north), for the map in play.
+var _h_key := 0
+var _h_shade := PackedFloat32Array()
+var _h_drop := PackedByteArray()
+const SHADE_MAX := 0.16   # strongest slope tint (kept light: phones draw it too)
 var draft := PackedVector2Array()
 var draft_color := Color("#ffd166")
 
+## Textured ground (TerrainArt + ground.gdshader): a child drawn behind this node's own drawing, one quad for the
+## whole map. Rebuilt only when the cells, ground, theme or free-standing props change (_ground_key).
+class GroundLayer extends Node2D:
+	var size := Vector2i.ZERO
+	func _draw() -> void:
+		if size.x > 0:
+			var m := 64 * 0.25
+			draw_rect(Rect2(-m, -m, size.x * 64 + m * 2, size.y * 64 + m * 2), Color.WHITE)
+
+var ground_layer: GroundLayer
+var _ground_key := 0
+var _ground_tex: ImageTexture
+## The index picture last sent to the shader (kept for tests: a dummy renderer can't read textures back).
+var ground_image: Image
+## Whether the last draw used textured ground (tests and art_shots read it).
+var textured := false
+
 func _ready() -> void:
 	Session.bg_arrived.connect(func(_k): queue_redraw())
+	ground_layer = GroundLayer.new()
+	ground_layer.show_behind_parent = true
+	ground_layer.visible = false
+	add_child(ground_layer)
+
+## Bring the ground layer up to date with the map being drawn (only rebuilds when something it shows changed).
+func _update_ground(w: int, h: int, cov: Dictionary) -> void:
+	if ground_layer.material == null:
+		ground_layer.material = TerrainArt.new_material()
+	var fs := []
+	for k in cov:
+		if MapDecor.free_standing(cov, k):
+			fs.append(k)
+	var key := hash([w, h, state.cells, state.get("ground", PackedByteArray()), state.get("theme", "stone"), fs, cov.keys()])
+	if key != _ground_key or _ground_tex == null:
+		_ground_key = key
+		var img := TerrainArt.index_image(state, cov)
+		ground_image = img
+		if _ground_tex != null and Vector2i(_ground_tex.get_size()) == Vector2i(w, h):
+			_ground_tex.update(img)
+		else:
+			_ground_tex = ImageTexture.create_from_image(img)
+		var m := ground_layer.material as ShaderMaterial
+		m.set_shader_parameter("idx_tex", _ground_tex)
+		m.set_shader_parameter("map_size", Vector2(w, h))
+	if ground_layer.size != Vector2i(w, h) or not ground_layer.visible:
+		ground_layer.size = Vector2i(w, h)
+		ground_layer.visible = true
+		ground_layer.queue_redraw()
 
 ## Lines drawn on the map (state.drawings, see Drawings), then the one being drawn.
 func _draw_drawings() -> void:
@@ -91,7 +147,45 @@ func add_ping(cell: Vector2i, col: Color, who: String) -> void:
 	pings.append({"cell": cell, "color": col, "who": who, "t": 0.0})
 	queue_redraw()
 
+## Doors swinging open or shut (polish chat 5): world cell -> [opening?, start msec]; _door_seen: each door's last
+## state, so a change starts a swing.
+var _door_seen := {}
+var _door_anim := {}
+const DOOR_SWING_MS := 320.0
+
+## Props of doors that are swinging get "swing" (0 shut .. 1 open) for MapDecor to draw them part way.
+func _swing_doors(props: Array) -> Array:
+	var strm = state.get("stream", null)
+	var o := Vector2i(int(strm.get("ox", 0)), int(strm.get("oy", 0))) if strm is Dictionary else Vector2i.ZERO
+	var now := Time.get_ticks_msec()
+	var out := props
+	for i in props.size():
+		var p: Dictionary = props[i]
+		var k := str(p.get("k", ""))
+		if k != "door_obj" and k != "door_open":
+			continue
+		var key := Vector2i(int(p.x), int(p.y)) + o
+		var open := k == "door_open"
+		if _door_seen.has(key) and _door_seen[key] != open:
+			_door_anim[key] = [open, now]
+		_door_seen[key] = open
+		if _door_anim.has(key):
+			var a: Array = _door_anim[key]
+			var f := clampf((now - int(a[1])) / DOOR_SWING_MS, 0.0, 1.0)
+			if f >= 1.0:
+				_door_anim.erase(key)
+				continue
+			if out == props:
+				out = props.duplicate()
+			var q := p.duplicate()
+			var e := 1.0 - pow(1.0 - f, 3.0)
+			q.swing = e if a[0] else 1.0 - e
+			out[i] = q
+	return out
+
 func _process(delta: float) -> void:
+	if not _door_anim.is_empty():
+		queue_redraw()
 	if pings.is_empty() and shared_rulers.is_empty():
 		return
 	for p in pings:
@@ -219,8 +313,12 @@ func _draw() -> void:
 	var h: int = state.h
 	var th: Dictionary = THEMES.get(state.get("theme", "stone"), THEMES.stone)
 	var cells: PackedByteArray = state.cells
-	draw_rect(Rect2(-CELL * 0.25, -CELL * 0.25, w * CELL + CELL * 0.5, h * CELL + CELL * 0.5), Color("#0b0910"))
 	var bg_tex: Texture2D = CharacterStore.bg_texture(str(state.get("bg", "")))
+	textured = bg_tex == null and TerrainArt.enabled()
+	if not textured:
+		draw_rect(Rect2(-CELL * 0.25, -CELL * 0.25, w * CELL + CELL * 0.5, h * CELL + CELL * 0.5), Color("#0b0910"))
+		if ground_layer:
+			ground_layer.visible = false
 	var wa := 0.55 if bg_tex else 1.0   # terrain is see-through over a background image
 	if bg_tex:
 		_draw_background(bg_tex, w, h)
@@ -239,7 +337,9 @@ func _draw() -> void:
 		cov = MapDecor.covered(props) if not props.is_empty() else {}
 		if terrain_hint:
 			_draw_terrain_hint(cells, w, h)
-	for y in (0 if img_top else h):
+	if textured:
+		_update_ground(w, h, cov)
+	for y in (0 if (img_top or textured) else h):
 		for x in w:
 			var v = cells[y * w + x]
 			var r = cell_rect(Vector2i(x, y))
@@ -267,7 +367,7 @@ func _draw() -> void:
 						MapDecor.draw_floor(self, r, gc, x, y, true, fa)
 					else:
 						draw_rect(r, Color(base.darkened(0.12), 0.3 if bg_tex else 1.0))
-					if not cov.has(Vector2i(x, y)):
+					if not cov.has(Vector2i(x, y)) and gc != MapGenerator.G_ICE:
 						var b2: Color = MapDecor.FLOORS.get(gc, base) if gc > 0 else base
 						for i in 5:
 							var p = r.position + Vector2(10 + (i * 23) % 44, 12 + (i * 17) % 40)
@@ -281,15 +381,20 @@ func _draw() -> void:
 					draw_line(r.position + Vector2(8, 22), r.position + Vector2(28, 18), wave, 2)
 					draw_line(r.position + Vector2(30, 44), r.position + Vector2(54, 40), wave, 2)
 				EngineBase.PIT:
-					draw_rect(r, Color(0.02, 0.016, 0.03, 0.6 if bg_tex else 1.0))
-					draw_rect(r, Color("#2a2230"), false, 2)
+					if gc == MapGenerator.G_LAVA:
+						MapDecor.draw_floor(self, r, gc, x, y, true, fa)
+					else:
+						draw_rect(r, Color(0.02, 0.016, 0.03, 0.6 if bg_tex else 1.0))
+						draw_rect(r, Color("#2a2230"), false, 2)
 				_:
 					if gc > 0:
 						MapDecor.draw_floor(self, r, gc, x, y, true, fa)
 					elif not bg_tex:
 						draw_rect(r, base)
+	if not img_top:
+		_draw_height(w, h, cells)
 	if not props.is_empty():
-		MapDecor.draw_props(self, props, Vector2.ZERO, CELL)
+		MapDecor.draw_props(self, _swing_doors(props), Vector2.ZERO, CELL)
 	# Damaged objects: a small health bar along the bottom of the cell.
 	for o in state.get("objects", []):
 		if int(o.get("max_hp", 0)) > 0 and int(o.hp) < int(o.max_hp) and not MapObjects.kind(o).get("fixed", false):
@@ -401,6 +506,17 @@ func _draw() -> void:
 		draw_arc(range_center, (range_ft / 5.0 + 0.5) * CELL, 0, TAU, 96, Color(1, 0.85, 0.4, 0.45), 2)
 	for p in target_cells:
 		draw_rect(cell_rect(p).grow(-3), Color(1, 0.3, 0.25, 0.22))
+	# Things in reach to use, and the one under the pointer.
+	for p in usable_cells:
+		if p != use_hover:
+			var ur := cell_rect(p).grow(-3)
+			draw_rect(ur, Color(1, 0.85, 0.45, 0.07))
+			draw_rect(ur, Color(1, 0.85, 0.45, 0.5), false, 2)
+	if use_hover.x >= 0:
+		var hr := cell_rect(use_hover).grow(-2)
+		draw_rect(hr.grow(3), Color(1, 0.85, 0.45, 0.12), false, 5)
+		draw_rect(hr, Color(1, 0.88, 0.5, 0.16))
+		draw_rect(hr, Color(1, 0.88, 0.5, 0.95), false, 3)
 	# Objects the action being aimed can be used on.
 	for p in object_cells:
 		draw_rect(cell_rect(p).grow(-4), Color(1, 0.82, 0.4, 0.85), false, 3)
@@ -423,6 +539,74 @@ func _draw() -> void:
 ## NPCs (Quests): a portrait disc with a gold rim and their name, a bounty board's notices are a prop. Over
 ## their heads a ! (work on offer) or ? (a quest to hand in). Then the goals of quests under way that lie on this
 ## map: a gold ring with a scroll.
+## Work out the height shading of the map in play (only again when the map moves or grows). False when the map
+## has no heights (not an Adventure map of world generation 4).
+func _height_data(w: int, h: int) -> bool:
+	var strm = state.get("stream", null)
+	if not strm is Dictionary or not Adventure.landforms_on(strm):
+		return false
+	var ox := int(strm.get("ox", 0))
+	var oy := int(strm.get("oy", 0))
+	var key := hash([ox, oy, w, h, strm.get("set", {}).get("seed", 0), strm.get("home", null), strm.get("start", null), Adventure.gen(strm)])
+	if key == _h_key:
+		return not _h_shade.is_empty()
+	_h_key = key
+	var bh := Adventure.block_heights(strm, ox, oy, w, h)
+	var hs: PackedInt32Array = bh.h
+	var gs: PackedFloat32Array = bh.g
+	_h_shade = PackedFloat32Array()
+	_h_drop = PackedByteArray()
+	if hs.size() != w * h:
+		return false
+	_h_shade.resize(w * h)
+	_h_drop.resize(w * h)
+	for y in h:
+		for x in w:
+			var i := y * w + x
+			var gx := (gs[i + 1] if x + 1 < w else gs[i]) - (gs[i - 1] if x > 0 else gs[i])
+			var gy := (gs[i + w] if y + 1 < h else gs[i]) - (gs[i - w] if y > 0 else gs[i])
+			_h_shade[i] = clampf((gx + gy) * 0.08, -1.0, 1.0)
+			var d := 0
+			if x + 1 < w and hs[i] - hs[i + 1] >= 10:
+				d |= 1
+			if y + 1 < h and hs[i] - hs[i + w] >= 10:
+				d |= 2
+			if x > 0 and hs[i] - hs[i - 1] >= 10:
+				d |= 4
+			if y > 0 and hs[i] - hs[i - w] >= 10:
+				d |= 8
+			_h_drop[i] = d
+	return true
+
+## Slopes lit from the north-west (a light tint, darker on the far side of a hill) and cliff edges: a dark rim
+## where the ground drops 10 ft or more, and a shadow at the foot of a cliff to the south and east.
+func _draw_height(w: int, h: int, cells: PackedByteArray) -> void:
+	if not _height_data(w, h):
+		return
+	for y in h:
+		for x in w:
+			var i := y * w + x
+			var v: int = cells[i]
+			var s: float = _h_shade[i]
+			if absf(s) * SHADE_MAX > 0.02 and v != EngineBase.WALL and v != EngineBase.WATER:
+				draw_rect(cell_rect(Vector2i(x, y)), Color(1, 1, 1, s * SHADE_MAX) if s > 0.0 else Color(0, 0, 0, -s * SHADE_MAX))
+			var d: int = _h_drop[i]
+			if d == 0:
+				continue
+			var r := cell_rect(Vector2i(x, y))
+			var rim := Color(0.05, 0.04, 0.03, 0.85)
+			var shade := Color(0, 0, 0, 0.28)
+			if d & 1:
+				draw_line(Vector2(r.end.x, r.position.y), r.end, rim, 4.0)
+				draw_rect(Rect2(Vector2(r.end.x, r.position.y), Vector2(CELL * 0.3, CELL)), shade)
+			if d & 2:
+				draw_line(Vector2(r.position.x, r.end.y), r.end, rim, 4.0)
+				draw_rect(Rect2(Vector2(r.position.x, r.end.y), Vector2(CELL, CELL * 0.3)), shade)
+			if d & 4:
+				draw_line(r.position, Vector2(r.position.x, r.end.y), rim, 4.0)
+			if d & 8:
+				draw_line(r.position, Vector2(r.end.x, r.position.y), rim, 4.0)
+
 func _draw_npcs() -> void:
 	var font := ThemeDB.fallback_font
 	for o in state.get("objects", []):

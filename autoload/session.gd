@@ -40,6 +40,9 @@ var engine: CombatEngine
 var ai: CombatAI
 var players := {}         # peer_id -> {"name", "cids": []}
 var auto_monsters := true
+## Admin mode in a solo adventure (the screen sets it): the host gets the DM's powers back. Off, the host
+## plays the party and pays for gear changes in a fight like any player (see dm_free).
+var admin_mode := false
 var _ai_busy := false
 var _in_handle := false
 var _fix_snap: Dictionary = {}     # the state before the request being resolved (see _fix_begin)
@@ -194,6 +197,11 @@ func is_server() -> bool:
 
 func is_dm() -> bool:
 	return role == "dm"
+
+## Whether `peer` handles gear with the DM's free hand (no turn, reach or action costs, stock and attunement
+## rules waived): the DM, except in Adventure mode, where the host plays the party unless Admin mode is on.
+func dm_free(peer: int) -> bool:
+	return peer == 1 and (not Adventure.on(state) or admin_mode)
 
 # ================================================================ lifecycle
 
@@ -738,7 +746,7 @@ func _player_state() -> Dictionary:
 	# Monsters kept off an endless map (MapStream._park) stay with the host.
 	var strm = state.get("stream", null)
 	# ...and so does the world map's memory (MapStream atlas): players ask for it when they open the map.
-	var hide_parked: bool = strm is Dictionary and (strm.has("parked") or strm.has("atlas"))
+	var hide_parked: bool = strm is Dictionary and (strm.has("parked") or strm.has("atlas") or strm.has("realms"))
 	if not hide_objs and not hide_notes and not hide_cal and not hide_parked:
 		return state
 	var st := state.duplicate(false)
@@ -746,6 +754,7 @@ func _player_state() -> Dictionary:
 		st.stream = strm.duplicate(false)
 		st.stream.erase("parked")
 		st.stream.erase("atlas")
+		st.stream.erase("realms")   # the other realms' records (Realms.swap) stay with the host too
 	if hide_cal:
 		st.cal = GameCalendar.for_players(cal)
 	if hide_objs:
@@ -1221,9 +1230,18 @@ func _stream_update(events: Array, toward: Array = []) -> Vector2i:
 	# Wandering groups are built for a party of this size.
 	if MapStream.enabled(state):
 		state.stream.psize = maxi(1, engine.all_combatants().filter(func(c): return c.kind == "pc" and c.team == "party").size())
+		# ...and for the hour: robbers work the roads after dark (Sites).
+		state.stream.night = GameCalendar.hour(state) >= 20 or GameCalendar.hour(state) < 5
+	# World generation 8: the season shows on the ground; when it turns, the map is repainted.
+	_season_check(events)
 	var res: Dictionary = MapStream.update(engine, toward)
 	if res.is_empty():
 		return Vector2i.ZERO
+	return _stream_apply(res, events)
+
+## Apply a change of the endless map's ground (MapStream.update or relocate): tell clients how far everything moved,
+## take away what left with the old ground, bring back parked monsters and place the wandering ones that turned up.
+func _stream_apply(res: Dictionary, events: Array, quiet := false) -> Vector2i:
 	var d: Vector2i = res.shift
 	if d != Vector2i.ZERO:
 		# An earlier map_shift in the same request (ground made before a walk) keeps its own offset.
@@ -1260,8 +1278,30 @@ func _stream_update(events: Array, toward: Array = []) -> Vector2i:
 		# A camp's chief has a name of their own.
 		if str(f.get("name", "")) != "":
 			engine.C(cid).name = str(f.name)
+		# A lair's boss (its fall clears the lair), and fortress bowmen who duck behind the wall after shooting.
+		if str(f.get("lair", "")) != "" and f.get("boss", false):
+			engine.C(cid).lair_boss = str(f.lair)
+		if f.get("ducks", false):
+			engine.C(cid).ducks = true
+		# A minor site's keepers (Sites); the bandits of a toll wait to be paid before they fight (parley).
+		if str(f.get("site", "")) != "":
+			engine.C(cid).site = str(f.site)
+		# World generation 10: a unicorn fighting beside the party against its attackers (Feywild).
+		if f.get("ally", false):
+			engine.C(cid).team = "party"
+			engine.C(cid).ai = true
+			engine.C(cid).unicorn = str(f.get("unicorn", ""))
+			if not engine.C(cid).get("tags", null) is Dictionary:
+				engine.C(cid).tags = {}
+			engine.C(cid).tags.stealth_adv = true
+			engine.C(cid).erase("site")
+		if str(f.get("toll", "")) != "":
+			engine.C(cid).toll = str(f.toll)
+			engine.C(cid).parley = true
+			if f.get("toll_boss", false):
+				engine.C(cid).toll_boss = true
 		named[str(engine.C(cid).name)] = true
-	var lines: Array = ["[color=#a59cb5]New ground comes into view. The map is now %d × %d squares.[/color]" % [state.w, state.h]]
+	var lines: Array = [] if quiet else ["[color=#a59cb5]New ground comes into view. The map is now %d × %d squares.[/color]" % [state.w, state.h]]
 	if not named.is_empty():
 		lines.append("[color=#ff9c8f]Something stirs in the newly seen ground: %s.[/color]" % ", ".join(named.keys()))
 	for line in lines:
@@ -1296,6 +1336,8 @@ func _adventure_begin(fresh: bool) -> void:
 	var goal := _adventure_goal(st)
 	if goal != "":
 		engine.log_line(goal)
+	if Opening.on(st):
+		return   # the opening teaches the rest a step at a time, and hints take over after it
 	engine.log_line("[color=#a59cb5]Rest %s (🏕 Rest under your portrait). If the whole party falls, the game is over%s.[/color]" % [
 		"anywhere no enemy is near" if str(st.get("rest", "safe")) == "safe" else "briefly anywhere safe, and take long rests at an inn",
 		": load the last save to try again" if campaign_name != "" else " (host the game under a name to have it saved)"])
@@ -1313,6 +1355,8 @@ func _adventure_goal(st: Dictionary) -> String:
 		return "about %d ft %s" % [maxi(50, int(round((to - home).length() * 5.0 / 50.0)) * 50), Quests.compass(to - home)]
 	var boss := str(st.start.get("boss", "")) if st.get("start", null) is Dictionary else ""
 	match kind:
+		Opening.KIND:
+			return "[color=#ffd166][b]🛤 The road to %s.[/b] The town is just ahead, to the east. But first, someone by the road needs help.[/color]" % tname
 		"town":
 			return "[color=#ffd166][b]🏘 You set out from %s.[/b] Work first: read the bounty board in the square, and talk to the townsfolk with a [color=#ffd166]![/color] over their heads. Walk inside a shop to trade; rest at the inn. Then out into the wilds.[/color]" % tname
 		"ambush":
@@ -1321,8 +1365,8 @@ func _adventure_goal(st: Dictionary) -> String:
 		"wild":
 			var gnome := Quests.start_npc(st, "gnome")
 			var mouth := Vector2(Adventure.underdark_rect(st).position) + Vector2(0, 10)
-			return "[color=#ffd166][b]🕳 The wilds.[/b] A cave mouth gapes in the rock %s: the way down into the Underdark. %s, a gnome, waits beside it, wringing their hands: walk up and press 💬 Talk.[/color]\n[color=#a59cb5]The nearest town, %s, lies %s.[/color]" % [
-				far.call(mouth), Quests.npc_name(gnome), tname, far.call(tc)]
+			return "[color=#ffd166][b]🕳 The wilds.[/b] A cave mouth gapes in the rock %s: the %s Mines, dug down toward the Underdark. %s, a gnome, waits beside it, wringing their hands: walk up and press 💬 Talk.[/color]\n[color=#a59cb5]The nearest town, %s, lies %s.[/color]" % [
+				far.call(mouth), str(gnome.clan), Quests.npc_name(gnome), tname, far.call(tc)]
 		"camp":
 			return "[color=#ff9c8f][b]🔥 Smoke on the wind.[/b] A goblin camp stands %s: %s's war band. High risk, high reward: the chief sits on a chest of plunder. Scout it, pick your moment, and don't go in all at once.[/color]\n[color=#a59cb5]If you'd rather start safe, %s lies %s.[/color]" % [
 				far.call(Vector2(Adventure.site_center(st))), boss if boss != "" else Adventure.camp_chief(st), tname, far.call(tc)]
@@ -1334,6 +1378,13 @@ func _adventure_tick(events: Array) -> void:
 	if _backstage or not is_server() or not Adventure.on(state) or state.get("adv_over", false):
 		return
 	var before: int = engine.events.size()
+	# Minor sites come upon, and a toll's bandits (see Sites): before the look for fights, so bandits who have
+	# stopped talking start one now.
+	for line in Sites.tick(engine):
+		engine.log_line(line)
+	# Polish chat 4: a first adventure's opening moves on a step when the last one is done.
+	for line in Opening.tick(engine):
+		engine.log_line(line)
 	var r: Dictionary = Adventure.tick(engine)
 	if r.has("start") and not state.in_combat:
 		for sp in r.get("spot", []).slice(0, 3):
@@ -1352,16 +1403,396 @@ func _adventure_tick(events: Array) -> void:
 			Adventure.shop_for(state, c, true)
 	for line in Adventure.notes(engine):
 		engine.log_line(line)
+	# Lairs come upon, and lairs cleared (see Lairs).
+	for line in Lairs.tick(engine):
+		engine.log_line(line)
+	# World generation 8: landmarks made out from afar, Underdark pockets come upon.
+	for line in Landmarks.tick(engine):
+		engine.log_line(line)
+	for line in Adventure.pocket_tick(engine):
+		engine.log_line(line)
+	# World generation 9: stairs between realms come upon.
+	for line in Realms.tick(engine):
+		engine.log_line(line)
+	# World generation 10: the Feywild's unicorn domains (curses held at bay, torches out, a saved unicorn).
+	for line in Feywild.tick(engine):
+		engine.log_line(line)
+	for c2 in engine.all_combatants().filter(func(x): return x.get("unicorn_done", false)):
+		_unicorn_calm(c2)
 	# Nobody left standing (a trap, a fall): the adventure ends here too.
 	if not state.in_combat and _party_fallen():
 		_game_over()
 	if not is_same(events, engine.events):
 		events.append_array(engine.events.slice(before))
 
+# ================================================================ seasons on the ground, travelling by road (world generation 8)
+
+const SEASON_GROUND := ["[color=#b8e6a0]🌱 Spring comes: flowers open in the grass, the ground runs wet, and the lakes thaw.[/color]",
+	"[color=#ffe08a]☀️ Summer comes: the land lies green under a high sun.[/color]",
+	"[color=#e8a860]🍂 Autumn comes: the woods turn red and gold, and leaves drift over the paths.[/color]",
+	"[color=#cfe6ff]❄️ Winter comes: snow lies over the land, and the lakes freeze at their edges. Ice is slow going, and some of it is thin: a hard blow breaks it.[/color]"]
+
+## The season on the map's ground follows the calendar (MapStream.reseason when it turns).
+func _season_check(events: Array) -> void:
+	if not MapStream.enabled(state) or not Adventure.on(state) or not MapStream.season_on(state.stream) or not state.get("cal", null) is Dictionary:
+		return
+	var sea: int = GameCalendar.season(state)
+	if sea == MapStream.season_of(state.stream):
+		return
+	var before: int = engine.events.size()
+	MapStream.reseason(engine, sea)
+	engine.log_line(SEASON_GROUND[sea])
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before))
+
+## Why the party can't take the road now ("" when it can), for character c setting off.
+func _travel_problem(c: Dictionary) -> String:
+	if not Adventure.on(state) or not Adventure.roads_on(state.stream):
+		return "Roads only run on Adventure maps."
+	if state.in_combat:
+		return "Not in the middle of a fight."
+	if not engine.resting().is_empty():
+		return "Finish the rest first (🌙 Restcasting)."
+	if state.get("adv_over", false):
+		return "The adventure is over."
+	var origin: Dictionary = Adventure.travel_origin(state, c)
+	if origin.has("why"):
+		return str(origin.why)
+	var near: String = Adventure.rest_problem(engine, false)
+	if near != "":
+		return near.replace("rest", "set off")
+	return ""
+
+## Take the road (Adventure.travel_options route): the clock moves on by the walking time, and the party arrives at
+## the far town's edge, or (1 in 6 every 4 hours) is stopped on the road by a band that fits the place.
+func _road_travel(route: Dictionary, who: String) -> void:
+	var st: Dictionary = state.stream
+	var hours := float(route.hours)
+	var rounds := int(ceil(hours * GameCalendar.HOUR))
+	GameCalendar.ensure(state)
+	var due: int = GameCalendar.due_within(state, rounds)
+	if due >= 0:
+		var cal: Dictionary = GameCalendar.cal_of(state)
+		var what := "the season's boss" if int(cal.get("next_boss", 1 << 30)) - int(state.get("clock", 0)) <= due + 1 else "a raid"
+		engine.log_line("[color=#ff9c8f]🛣 Not now: %s will find you within %s, before you'd get to %s. Deal with it first (or travel a shorter way).[/color]" % [
+			what, GameCalendar.span_text(due), str(route.name)])
+		return
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var stop := Adventure.travel_trouble(hours, rng)
+	var dist := float(route.dist)
+	var at := Vector2.ZERO
+	if stop >= 0.0:
+		dist = float(route.dist) * stop / maxf(0.01, hours)
+		rounds = int(ceil(stop * GameCalendar.HOUR))
+	var pt: Dictionary = Adventure.travel_point(route, dist)
+	if pt.is_empty():
+		engine.log_line("[color=#a59cb5]The road can't be followed from here.[/color]")
+		return
+	at = pt.at
+	var from_t: String = GameCalendar.time_text(state)
+	engine.pass_time(rounds)
+	var res: Dictionary = MapStream.relocate(engine, Vector2i(at.round()))
+	_stream_apply(res, engine.events, true)
+	# The old ground's notes start afresh at the new place.
+	st.seen_region = ""
+	st.seen_road = ""
+	st.seen_town = ""
+	var trip := Adventure.travel_text({"dist": dist, "hours": Adventure.travel_hours(dist)})
+	if stop < 0.0:
+		engine.log_line("[color=#d9c08a][b]🛣 %s leads the party down the road to %s[/b]: %s (%s → %s, day %d). You arrive at the edge of town.[/color]" % [
+			who if who != "" else "The party", str(route.name), trip, from_t, GameCalendar.time_text(state), GameCalendar.day(state)])
+	else:
+		engine.log_line("[color=#d9c08a]🛣 The party sets off down the road to %s (%s → %s, day %d)...[/color]" % [str(route.name), from_t, GameCalendar.time_text(state), GameCalendar.day(state)])
+		_travel_ambush(Vector2i(at.round()) - Vector2i(int(st.ox), int(st.oy)), trip)
+	_save_dirty = true
+
+## Take the party across a stair between realms (Realms; world generation 9): the map is made afresh round the
+## stair's square in the realm it leads to (the other end of it stands there), 10 minutes pass, and the light is
+## the realm's (dark below; the surface's own when back up).
+func _realm_cross(c: Dictionary, o: Dictionary) -> void:
+	var st: Dictionary = state.stream
+	var to := str(o.get("to", ""))
+	var key := str(o.get("cross", ""))
+	var at: Vector2i = o.pos + Vector2i(int(st.ox), int(st.oy))
+	var down := str(o.get("k", "")) == "descent"
+	var fey_cross := str(o.get("k", "")) in ["fey_ring", "moon_gate"]
+	if fey_cross:
+		_fey_cross(c, o)
+		return
+	if down and not Realms.underground(st):
+		st.surface_light = str(state.get("light", "bright"))   # what the light was, for coming back up
+	engine.pass_time(Realms.CROSS_ROUNDS)
+	var res: Dictionary = MapStream.relocate(engine, at, to)
+	_stream_apply(res, engine.events, true)
+	st.seen_region = ""
+	st.seen_road = ""
+	st.seen_town = ""
+	Realms.mark_found(st, key)
+	_realm_light()
+	var who := str(c.get("name", "The party"))
+	if down:
+		engine.log_line("[color=#c9b8ff][b]🕳 %s leads the party down the long stair into %s.[/b] The daylight is gone: only darkvision, your own lights and whatever glows down here show the way. Danger %d to %d.[/color]" % [
+			who, Realms.name_of(to), int(Realms.INFO[to].danger[0]), int(Realms.INFO[to].danger[1])])
+	else:
+		engine.log_line("[color=#c9b8ff][b]🪜 %s leads the party up the stair to %s.[/b][/color]" % [who, Realms.name_of(to)])
+	_save_dirty = true
+
+## Step the party across a fey crossing (Feywild; world generation 10): a fairy ring or moon-gate, into the Feywild
+## or back out. The map is made afresh round the same square in the other realm; a minute passes; the light is the
+## hour's (dim in a twilight region). Coming back after a day or more there: the DMG time warp (Feywild.warp).
+func _fey_cross(c: Dictionary, o: Dictionary) -> void:
+	var st: Dictionary = state.stream
+	var to := str(o.get("to", ""))
+	var key := str(o.get("cross", ""))
+	var at: Vector2i = o.pos + Vector2i(int(st.ox), int(st.oy))
+	var leaving := Realms.fey(st) and to == ""
+	var spent := int(state.get("clock", 0)) - int(st.get("fey_in", state.get("clock", 0)))
+	engine.pass_time(Feywild.CROSS_ROUNDS)
+	var res: Dictionary = MapStream.relocate(engine, at, to)
+	_stream_apply(res, engine.events, true)
+	st.seen_region = ""
+	st.seen_road = ""
+	st.seen_town = ""
+	Realms.mark_found(st, key)
+	var who := str(c.get("name", "The party"))
+	if to == "feywild":
+		Feywild.entered(state)
+		engine.log_line("[color=#d8b8ff][b]🍄 %s leads the party through %s, into the Feywild.[/b] The same land, but brighter and wilder: the colours too deep, the flowers too large, music just out of hearing. Danger is one higher here than in the world.[/color]" % [
+			who, "the moon-gate" if str(o.k) == "moon_gate" else "the fairy ring"])
+	else:
+		engine.log_line("[color=#d8b8ff][b]🍄 %s leads the party back through %s into the world.[/b][/color]" % [who, "the moon-gate" if str(o.k) == "moon_gate" else "the ring"])
+		if leaving:
+			st.erase("fey_in")
+			var pcs: Array = engine.all_combatants().filter(func(x): return str(x.get("team", "")) == "party" and str(x.get("kind", "")) == "pc" and engine.alive(x))
+			for line in Feywild.warp(engine, pcs, spent):
+				engine.log_line(line)
+	_realm_light()
+	_save_dirty = true
+
+## A unicorn that fought beside the party, its attackers gone: it stands in its glade again, to be talked to.
+func _unicorn_calm(u: Dictionary) -> void:
+	var st: Dictionary = state.stream
+	var site := Sites.by_key(st, str(u.get("unicorn", "")))
+	var at: Vector2i = u.pos
+	_remove_creature(u)
+	if site.is_empty() or not MapObjects.at(state, at).is_empty():
+		return
+	var o := MapObjects.make("unicorn", at, EngineBase.FLOOR, {"name": str(site.get("unicorn", "The unicorn")), "nid": Sites.nid_of(site, "unicorn"), "role": "unicorn",
+		"greet": "The unicorn stands quiet in its glade, unhurt. It watches you with something like gratitude.", "icon": "horse", "color": "#f4f4ff"})
+	o.id = engine.new_id("o")
+	state.cells[at.y * int(state.w) + at.x] = EngineBase.WALL
+	MapObjects.list(state).append(o)
+
+## Creatures the Feywild's sites asked for (a hunted unicorn turns on the party): each where its object stood.
+func _fey_spawns() -> void:
+	for f in Feywild.take_spawns(state):
+		var at: Vector2i = f.pos
+		var ob := MapObjects.at(state, at)
+		if not ob.is_empty():
+			MapObjects.list(state).erase(ob)
+			state.cells[at.y * int(state.w) + at.x] = EngineBase.FLOOR
+		var cid := add_monster(str(f.mid), at)
+		if cid == "":
+			continue
+		var u := engine.C(cid)
+		u.name = str(f.get("name", u.name))
+		u.unicorn = str(f.get("unicorn", ""))
+		u.hunted = true
+		if not u.get("tags", null) is Dictionary:
+			u.tags = {}
+		u.tags.stealth_adv = true   # a native of its domain hides with advantage
+
+## The light of the realm the party is in: dark below the surface; back on the surface, the time of day's (when
+## the calendar sets the light) or whatever it was before the party went down.
+func _realm_light() -> void:
+	var st: Dictionary = state.stream
+	var cal = state.get("cal", null)
+	if Realms.underground(st):
+		state.light = "dark"
+		return
+	if cal is Dictionary and cal.get("light", false):
+		cal.erase("lit")
+		state.light = Feywild.adjust_light(engine, GameCalendar.day_light(state))
+		cal.lit = state.light
+	elif str(st.get("surface_light", "")) in Lighting.AMBIENTS:
+		state.light = str(st.surface_light)
+	st.erase("surface_light")
+
+## Trouble on the road: a band that fits the place, a little way off along the road, and the fight begins.
+func _travel_ambush(at: Vector2i, trip: String) -> void:
+	var st: Dictionary = state.stream
+	var wp := at + Vector2i(int(st.ox), int(st.oy))
+	var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	var cfg: Dictionary = Adventure.foe_config(st, ck, rng)
+	Sites.fit_config(st, ck, cfg)
+	var picks: Array = EncounterBuilder.build(cfg, rng).get("picks", [])
+	var ids: Array = []
+	if not picks.is_empty():
+		var probe0 := CombatantFactory.from_monster("probe", str(picks[0].mid))
+		var anchor := Vector2i(-1, -1)
+		for tries in 80:
+			var rad := rng.randi_range(7, 11) if tries < 50 else rng.randi_range(4, 7)
+			var ang := rng.randf() * TAU
+			var p := at + Vector2i((Vector2(cos(ang), sin(ang)) * rad).round())
+			if engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR and _fits(probe0, p, "", true) and MapObjects.at(state, p).is_empty():
+				anchor = p
+				break
+		if anchor.x < 0:
+			anchor = _fit_near(probe0, at + Vector2i(6, 0))
+		var i := 0
+		for pk in picks:
+			for n in int(pk.count):
+				var probe := CombatantFactory.from_monster("probe", str(pk.mid))
+				var spot := _fit_near(probe, anchor + Vector2i((i % 4) * 2 - 3, (i / 4) * 2 - 1))
+				i += 1
+				if not _fits(probe, spot, "", true) or not MapStream.medium_ok(engine, probe, spot):
+					continue
+				var mc: Dictionary = engine.C(add_monster(str(pk.mid), spot))
+				if mc.is_empty():
+					continue
+				mc.group = "road%d" % int(state.get("clock", 0))
+				ids.append(str(mc.id))
+	if ids.is_empty():
+		engine.log_line("[color=#a59cb5]🛣 Something moves off the road ahead, then thinks better of it. You walk on, but the day is gone: you stop here (%s).[/color]" % trip)
+		return
+	var names := {}
+	for id in ids:
+		names[str(engine.C(id).name)] = true
+	engine.log_line("[color=#ff9c8f][b]⚔ Trouble on the road![/b] %s (%s along the way): %s.[/color]" % ["You're stopped", trip, ", ".join(names.keys())])
+	engine.events.append({"t": "cal_alert", "text": "Trouble on the road!", "kind": "arrive"})
+	var only: Array = ids.duplicate()
+	for c in engine.all_combatants():
+		if c.get("team", "") == "party" and c.has("pos") and engine.alive(c):
+			only.append(str(c.id))
+	engine.start_combat([], only)
+	_ai_hold = {}
+	_maybe_run_ai.call_deferred()
+
 ## Every player character on the map is down or dead.
 func _party_fallen() -> bool:
 	var pcs: Array = engine.all_combatants().filter(func(c): return c.kind == "pc" and c.team == "party")
 	return not pcs.is_empty() and pcs.all(func(c): return c.get("dead", false) or int(c.hp) <= 0)
+
+# ================================================================ the newer peoples' towns (TownRules)
+
+## Start an orc pit bout: character `c` pays `stake` gp and steps into pit boss `o`'s pit, and one of the
+## stronghold's fighters (TownRules.pit_opponent) steps in against them. Only the two of them fight.
+func _start_bout(c: Dictionary, o: Dictionary, stake: int) -> void:
+	var st: Dictionary = state.stream
+	var pit := Rect2i(int(o.pit[0]) - int(st.ox), int(o.pit[1]) - int(st.oy), int(o.pit[2]), int(o.pit[3]))
+	var spots := TownRules.pit_spots(pit)
+	var opp := TownRules.pit_opponent(int(c.get("level", 1)))
+	Inventory.pay(c, stake * 100)
+	c.gear_dirty = true
+	var mine: Vector2i = spots[0] if engine.creature_at(spots[0]).is_empty() or engine.creature_at(spots[0]).id == c.id else engine._free_cell_near(spots[0])
+	var from: Vector2i = c.pos
+	c.pos = mine
+	var fpos: Vector2i = spots[1] if engine.creature_at(spots[1]).is_empty() else engine._free_cell_near(spots[1])
+	var fid := add_monster(str(opp.mid), fpos)
+	var f: Dictionary = engine.C(fid)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([int(state.get("clock", 0)), str(c.id), "bout"])
+	f.name = "%s the %s" % [NameGen.first_name(rng, "orc"), str(opp.title).capitalize()]
+	f.bout = true
+	f.bout_vs = str(c.id)
+	if float(opp.hp_mult) > 1.0:
+		f.max_hp = int(round(int(f.max_hp) * float(opp.hp_mult)))
+		f.hp = int(f.max_hp)
+	f.ac = int(f.ac) + int(opp.ac_up)
+	for a in f.get("attacks", []):
+		a.to_hit = int(a.get("to_hit", 0)) + int(opp.hit_up)
+	state.bout = {"pc": str(c.id), "foe": fid, "stake": stake, "pit": TownRules.pit_key(o), "npc": str(o.get("nid", "")), "from": [from.x, from.y]}
+	engine.log_line("[color=#ffd166]🥊 %s puts down %d gp and steps into the pit. %s steps in to meet them. The crowd roars![/color]" % [str(c.name), stake, str(f.name)])
+	engine.log_line("[color=#a59cb5]Nobody dies in the pit: whoever drops is knocked out. Win, and %s pays back %d gp.[/color]" % [Quests.npc_name(o), stake * 2])
+	engine.start_combat([], [str(c.id), fid])
+	_ai_hold = {}
+	_maybe_run_ai.call_deferred()
+
+## Settle a pit bout once one side is down (or the fight was called off): the winnings, the loser brought round
+## at 1 hit point, the pit fighter gone. True while a bout is on (the usual victory check doesn't apply).
+func _bout_check() -> bool:
+	var b: Dictionary = state.get("bout", {})
+	if b.is_empty():
+		return false
+	var c: Dictionary = engine.C(str(b.pc))
+	var f: Dictionary = engine.C(str(b.foe))
+	var c_down: bool = c.is_empty() or c.get("dead", false) or int(c.get("hp", 0)) <= 0
+	var f_down: bool = f.is_empty() or f.get("dead", false) or int(f.get("hp", 0)) <= 0
+	if not c_down and not f_down and state.in_combat:
+		return true
+	var stake := int(b.get("stake", 0))
+	if state.in_combat:
+		engine.end_combat()
+	if not c.is_empty():
+		if f_down and not c_down:
+			Inventory.give_coins(c, {"gp": stake * 2})
+			c.gear_dirty = true
+			engine.log_line("[color=#7fdc7f][b]🥊 %s wins the bout![/b] The crowd stamps and howls. %d gp in winnings.[/color]" % [str(c.name), stake * 2])
+			engine.sfx("victory")
+		elif c_down:
+			engine.log_line("[color=#ff9c8f][b]🥊 %s is knocked out.[/b] The pit keeps the %d gp stake. A bucket of water later, they come round.[/color]" % [str(c.name), stake])
+		else:
+			Inventory.give_coins(c, {"gp": stake})
+			c.gear_dirty = true
+			engine.log_line("[color=#a59cb5]🥊 The bout is called off: %s gets the %d gp stake back.[/color]" % [str(c.name), stake])
+		# Brought round: up at 1 hit point, no longer unconscious.
+		if int(c.get("hp", 0)) <= 0 and not c.get("dead", false):
+			c.hp = 1
+			c.death = {"s": 0, "f": 0, "stable": false, "dead": false}
+			engine.remove_effects_where(c, func(e): return str(e.get("cond", "")) == "unconscious")
+		var bl: Dictionary = state.stream.get("bouts", {}) if state.stream.get("bouts", null) is Dictionary else {}
+		var pk: Dictionary = bl.get(str(b.get("pit", "")), {})
+		pk[str(c.id)] = GameCalendar.day(state)
+		bl[str(b.get("pit", ""))] = pk
+		state.stream.bouts = bl
+	if not f.is_empty():
+		state.combatants.erase(str(f.id))
+	state.erase("bout")
+	return true
+
+## A gnome master tinker teaches character `c` tool `tool`: 25 gp when it starts, then ten days on the calendar
+## (cut short by a raid or boss falling due: the days done are kept), and the tool goes on the sheet.
+func _train(c: Dictionary, o: Dictionary, tool: String) -> void:
+	GameCalendar.ensure(state)
+	var sh: Dictionary = _sheet_of(c)
+	var done := TownRules.trained_days(c, tool)
+	if done == 0:
+		Inventory.pay(c, TownRules.TRAIN_GP * 100)
+	var left := TownRules.TRAIN_DAYS - done
+	var cut: int = GameCalendar.due_within(state, left * GameCalendar.DAY)
+	var n := left if cut < 0 else mini(left, cut / GameCalendar.DAY)
+	var from: String = GameCalendar.time_text(state)
+	engine.pass_time(n * GameCalendar.DAY)
+	done += n
+	var learned := done >= TownRules.TRAIN_DAYS
+	if learned:
+		c.erase("training")
+		var ct: Array = c.get("tools", []).duplicate()
+		if not tool in ct:
+			ct.append(tool)
+		c.tools = ct
+	else:
+		c.training = {"tool": tool, "days": done}
+	if not sh.is_empty():
+		if learned:
+			sh.erase("training")
+			var own: Array = (sh.get("tools", []) as Array).duplicate() if sh.get("tools", null) is Array else []
+			if not tool in own:
+				own.append(tool)
+			sh.tools = own
+		else:
+			sh.training = c.training.duplicate()
+	_commit_gear(c)
+	if learned:
+		engine.log_line("[color=#c8a0ff]🔧 %s trains with %s and learns %s (%s → %s, day %d).[/color]" % [str(c.name), Quests.npc_name(o),
+			Crafting.tool_name(tool), from, GameCalendar.time_text(state), GameCalendar.day(state)])
+	else:
+		engine.log_line("[color=#c8a0ff]🔧 %s trains with %s for %d day%s: %d of %d days of %s done (%s → %s, day %d).[/color]" % [str(c.name), Quests.npc_name(o),
+			n, "" if n == 1 else "s", done, TownRules.TRAIN_DAYS, Crafting.tool_name(tool), from, GameCalendar.time_text(state), GameCalendar.day(state)])
+		engine.log_line("[color=#ff9c8f][b]The training is cut short![/b] Something is coming. Come back to finish it.[/color]")
 
 ## The whole party has fallen on an Adventure map: the game stops until the host loads the last save (or, as
 ## DM, carries on: adv_continue).
@@ -1654,10 +2085,18 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				var ev0: int = engine.events.size()
 				if engine.move(c, to, free, place) and not place:
 					# Marching order: whoever follows this creature walks after it (and their followers after them).
-					Follow.after_move(engine, c, Follow.walked_since(engine, c, ev0))
+					Follow.after_party_move(engine, c, Follow.walked_since(engine, c, ev0), func(x): return can_control(peer, x))
 					# Walking outside a fight takes time (see GameCalendar.walk).
 					if not state.in_combat:
 						_walk_time(ev0)
+		"use_object":
+			# Polish chat 1, one verb per object: {cid, aid, at: the object's square, walk}. Out of a fight (or for a
+			# party member outside it) with walk, a creature out of reach walks up to the thing first. Opening
+			# from the map fills the loot window instead of the pack ({"window": true} on the action).
+			if not can_control(peer, c):
+				return
+			if not _use_object(peer, c, req):
+				return
 		"follow":
 			# Follow another creature on your side when it walks outside combat (cid follows "leader"; no leader stops).
 			if can_control(peer, c):
@@ -1665,6 +2104,16 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				if why != "":
 					_tell(peer, why)
 					return
+		"stay":
+			# {cid, on}: this creature stays put while the party walks on (off: it comes along again).
+			if can_control(peer, c):
+				Follow.set_stay(engine, c, bool(req.get("on", true)))
+		"party_follow":
+			# {on}: the party tags along behind whoever walks (Follow.party_on). A table setting: the DM's call.
+			if dm:
+				state.party_follow = bool(req.get("on", true))
+				engine.log_line("[color=#a59cb5]%s[/color]" % ("The party keeps together: whoever you walk leads, and the others come along behind." \
+					if state.party_follow else "The party no longer keeps together by itself: each hero walks alone unless it follows someone."))
 		"form_column":
 			# Line up your side behind this creature (the creatures you control, nearest first, or in "order").
 			if can_control(peer, c):
@@ -1759,6 +2208,10 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			# A raid or the season's boss due before the rest is over: it comes in the middle of it, and the
 			# rest is lost (GameCalendar). The party can rest again once it's dealt with.
 			var cut: int = GameCalendar.due_within(state, GameCalendar.DAY / 3 if long_r else GameCalendar.HOUR)
+			# A sheltered campsite (Sites) hides a short rest from whatever is coming: it arrives afterwards.
+			if cut >= 0 and not long_r and Sites.at_camp(state):
+				cut = -1
+				engine.log_line("[color=#a59cb5]🏕 The camp is well hidden: nothing finds you while you rest.[/color]")
 			if cut >= 0:
 				engine.pass_time(cut)
 				engine.log_line("[color=#ff9c8f][b]Your rest is cut short%s![/b] Something is coming.[/color]" % (
@@ -1790,6 +2243,24 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					_tell(peer, wwhy.replace("rest", "wait"))
 					return
 			_wait(str(req.get("what", "hour")), str(c.get("name", "")) if not c.is_empty() else "")
+		"road_travel":
+			# Adventure: take the road to a town the party has been to (Adventure "travelling by road"):
+			# {"cid": who sets off (in a town or by a signpost), "to": "cx,cy"}. The whole party goes.
+			if not dm and (not Adventure.on(state) or not can_control(peer, c)):
+				return
+			var why := _travel_problem(c)
+			if why != "":
+				_tell(peer, why)
+				return
+			var origin: Dictionary = Adventure.travel_origin(state, c)
+			var route: Dictionary = {}
+			for r in Adventure.travel_options(state.stream, origin):
+				if str(r.key) == str(req.get("to", "")):
+					route = r
+			if route.is_empty():
+				_tell(peer, "There's no road from here to a town you've been to by that name.")
+				return
+			_road_travel(route, str(c.get("name", "")))
 		"dm_time":
 			# The DM moves the calendar on: {"rounds": n} or {"what": "dawn" / "noon" / "dusk" / "midnight"}.
 			if dm and not state.in_combat:
@@ -1907,6 +2378,10 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm:
 				state.fabricate_free = bool(req.get("on", false))
 				engine.log_line("[color=#a59cb5]Fabricate: %s.[/color]" % ("the party has raw materials on hand, so it costs nothing" if state.fabricate_free else "raw materials cost half the item's price"))
+		"dm_fey_warp":
+			if dm:
+				state.fey_warp = bool(req.get("on", true))
+				engine.log_line("[color=#a59cb5]Feywild time warp: %s.[/color]" % ("leaving the Feywild after a day or more, each character makes a DC 10 Wisdom save, and if anyone fails, the DMG's time warp table decides how much time passed in the world" if state.fey_warp else "off: time in the Feywild runs as it does in the world"))
 		"dm_auto_cover":
 			if dm:
 				state.auto_cover = bool(req.get("on", true))
@@ -2396,9 +2871,74 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			# Talk with an NPC within reach (see "NPCs and quests").
 			if not _npc_talk(peer, c, req):
 				return
+		"npc_service":
+			# A spellcasting service from a townsperson (an elven healer): {cid, npc, service}.
+			var so := _req_npc(req)
+			if so.is_empty() or c.is_empty() or not can_control(peer, c):
+				return
+			if peer != 1 and not Quests.in_reach(engine, c, so):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(so))
+				return
+			var swhy := Quests.do_service(engine, so, c, str(req.get("service", "")))
+			if swhy != "":
+				_tell(peer, swhy)
+				return
+		"site_use":
+			# Something done at a minor site (Sites): {cid, npc, act}: climb a watchtower, pray at a shrine, study
+			# standing stones, answer a bandit toll (from up to 40 ft off).
+			var uo := _req_npc(req)
+			if uo.is_empty() or c.is_empty() or not can_control(peer, c) or not Adventure.on(state):
+				return
+			if peer != 1 and not Quests.in_reach(engine, c, uo):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(uo))
+				return
+			# A stair between realms (Realms): the whole party goes down, or up.
+			if Realms.is_crossing(uo) and str(req.get("act", "")) == "cross":
+				var cwhy := Realms.cross_problem(engine, c, uo) if Realms.on(state.stream) else "This world has no realms below."
+				if cwhy != "":
+					_tell(peer, cwhy)
+					return
+				_realm_cross(c, uo)
+				return
+			var uwhy := Sites.use(engine, c, uo, str(req.get("act", "")))
+			if uwhy != "":
+				_tell(peer, uwhy)
+				return
+			_fey_spawns()
+		"pit_bout":
+			# A bout in an orc stronghold's fighting pit (TownRules): {cid, npc, stake (gp)}.
+			var po := _req_npc(req)
+			if po.is_empty() or c.is_empty() or not can_control(peer, c):
+				return
+			if peer != 1 and not Quests.in_reach(engine, c, po):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(po))
+				return
+			var bwhy := TownRules.bout_problem(engine, po, c, int(req.get("stake", 0)))
+			if bwhy != "":
+				_tell(peer, bwhy)
+				return
+			_start_bout(c, po, int(req.stake))
+		"npc_train":
+			# A gnome master tinker teaches a tool (TownRules): {cid, npc, tool}. Ten days pass.
+			var tro := _req_npc(req)
+			if tro.is_empty() or c.is_empty() or not can_control(peer, c):
+				return
+			if peer != 1 and not Quests.in_reach(engine, c, tro):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(tro))
+				return
+			var twhy := TownRules.train_problem(engine, tro, c, str(req.get("tool", "")))
+			if twhy != "":
+				_tell(peer, twhy)
+				return
+			_train(c, tro, str(req.tool))
 		"quest_accept", "quest_turn_in", "quest_abandon":
 			if not _quest_op(peer, c, req):
 				return
+		"intro_skip":
+			# Polish chat 4: the host ends a first adventure's opening early (the hint card's Skip the intro).
+			if peer != 1 or not Opening.skip(state.stream):
+				return
+			engine.log_line(Opening.LOG.done)
 		"dm_npc":
 			if not dm or not _dm_npc(req):
 				return
@@ -2657,7 +3197,7 @@ const UNDO_NAMES := {"dm_hp": "hit points", "dm_set_hp": "set hit points", "dm_f
 	"dm_finish_rest": "the end of a rest", "dm_object": "an object", "dm_team": "a side switched", "dm_hidden": "hidden or revealed",
 	"roll": "a roll", "dm_call_check": "a check called", "call_roll": "a called check rolled", "dm_call_close": "a called check closed",
 	"dm_contest": "a contest", "dm_door": "a door", "dm_trap": "a trap", "dm_lamp": "a light",
-	"npc_talk": "a talk", "dm_npc": "an NPC changed", "dm_quest": "a quest changed", "quest_accept": "a quest taken on", "quest_turn_in": "a quest handed in", "quest_abandon": "a quest given up"}
+	"npc_talk": "a talk", "site_use": "something done at a site", "road_travel": "a trip by road", "npc_service": "a spell bought", "pit_bout": "a pit bout", "npc_train": "tool training", "dm_npc": "an NPC changed", "dm_quest": "a quest changed", "quest_accept": "a quest taken on", "quest_turn_in": "a quest handed in", "quest_abandon": "a quest given up"}
 
 var _undo: Array = []            # steps, newest last: {"id", "state", "sheets", "label", "peer", "type", "cid"}
 var _undo_open: Dictionary = {}  # the step the request now running will become
@@ -3139,6 +3679,9 @@ func _contest(req: Dictionary) -> bool:
 	return true
 
 func _check_victory() -> void:
+	# An orc pit bout settles itself: no victory, no experience (see _bout_check).
+	if _bout_check():
+		return
 	var side = engine.side_defeated()
 	var adv := Adventure.on(state)
 	if side == "enemy":
@@ -3781,7 +4324,7 @@ func request_world_map() -> void:
 		_rpc_world_map_req.rpc_id(1)
 
 ## Host: the world map's data: {"chunks": {"cx,cy": bytes} (MapStream.atlas_code per cell, 0 = unseen),
-## "towns": [{"name", "x", "y"}], "home": [x, y] (where an adventure set out), "theme"}. Every viewer gets the
+## "towns": [{"name", "x", "y"}], "regions": [{"name", "id", "x", "y", "n", "word"}] (named lands seen), "home": [x, y] (where an adventure set out), "theme"}. Every viewer gets the
 ## party's shared memory; the map on screen now is drawn over it by the window itself, from the viewer's own fog.
 func world_map_view() -> Dictionary:
 	var out := {"chunks": {}, "towns": [], "theme": str(state.get("theme", "stone"))}
@@ -3791,7 +4334,21 @@ func world_map_view() -> Dictionary:
 	var st: Dictionary = state.stream
 	out.chunks = st.get("atlas", {})
 	out.towns = MapStream.atlas_towns(st)
-	if st.get("home", null) is Array and st.home.size() >= 2:
+	out.lairs = Lairs.atlas_lairs(st)
+	out.minor = Sites.atlas_sites(st) + Adventure.atlas_pockets(st) + Realms.atlas_crossings(st)
+	# World generation 9: the map shows one realm at a time, the one the party is in.
+	out.realm = Realms.name_of(Realms.realm_of(st)) if Realms.realm_of(st) != "" else ""
+	out.landmarks = Landmarks.atlas_landmarks(st)
+	out.regions = MapStream.atlas_regions(st)
+	# The danger of every chunk seen (the window's danger tint), shaped by the land from world generation 4.
+	if Adventure.on(state):
+		var dg := {}
+		for k in out.chunks:
+			var parts := str(k).split(",")
+			if parts.size() == 2:
+				dg[k] = Adventure.danger_chunk(st, Vector2i(int(parts[0]), int(parts[1])))
+		out.danger = dg
+	if st.get("home", null) is Array and st.home.size() >= 2 and Realms.realm_of(st) == "":
 		out.home = [int(st.home[0]), int(st.home[1])]
 	return out
 
@@ -3994,8 +4551,8 @@ func _clear_scenes() -> void:
 # costs a minute at most. Hosting the same name again resumes it (open_campaign).
 
 ## Party-wide settings and the table's clock, kept in `state` and saved with the game.
-const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks",
-	"quests", "quest_seq", "quest_npc", "cal"]
+const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks", "fey_warp",
+	"quests", "quest_seq", "quest_npc", "cal", "party_follow"]
 
 func _game_state() -> Dictionary:
 	var out := {"auto_monsters": auto_monsters}
@@ -4057,7 +4614,7 @@ func _load_game_state(g) -> void:
 		state.treasure = str(g.treasure)
 	if str(g.get("encumbrance", "")) in ["standard", "variant"]:
 		state.encumbrance = str(g.encumbrance)
-	for k in ["attune_free", "fabricate_free", "allow_extra", "auto_cover"]:
+	for k in ["attune_free", "fabricate_free", "allow_extra", "auto_cover", "fey_warp"]:
 		if g.has(k):
 			state[k] = bool(g[k])
 	var sh = g.get("shop", {})
@@ -4514,7 +5071,7 @@ const BACKSTAGE_EDIT := ["move", "face", "set_ai", "dm_place_monster", "dm_remov
 	"dm_spawn", "dm_hp", "dm_set_hp", "dm_condition", "dm_exhaustion", "dm_team", "dm_rename", "dm_clear_dead", "dm_resize", "dm_load_map",
 	"dm_clear_map", "dm_object", "dm_stream", "dm_label", "dm_theme", "dm_fog", "dm_light", "dm_fog_reset", "dm_fog_reveal", "dm_fog_paint",
 	"dm_background", "dm_bg_layer", "dm_bg_rect", "dm_grid_style", "dm_door", "dm_trap", "dm_lamp", "dm_npc", "draw", "draw_erase", "draw_clear"]
-const BACKSTAGE_REFUSE := ["action", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
+const BACKSTAGE_REFUSE := ["action", "use_object", "end_turn", "ai_turn", "roll", "stash", "dm_start_combat", "dm_end_combat", "dm_next_turn",
 	"dm_short_rest", "dm_long_rest", "dm_finish_rest", "dm_interrupt_rest", "rest_task", "rest_end", "rest_order", "adv_rest", "dm_place_character", "dm_owner", "dm_init",
 	"dm_fall", "prepare", "dm_prepare", "dm_mount_mode", "dm_call_check", "call_roll", "dm_call_close", "dm_contest"]
 
@@ -4994,7 +5551,7 @@ func shop(cid := "") -> Dictionary:
 func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 	if c.is_empty() or c.kind != "pc" or not sheets.has(c.id) or not can_control(peer, c):
 		return
-	var dm := peer == 1
+	var dm := dm_free(peer)
 	var op := str(req.get("op", ""))
 	var fighting: bool = state.in_combat
 	if op in ["buy", "sell"]:
@@ -5007,24 +5564,36 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 	if op in ["add", "coins"] and not dm:
 		return
 	var e := Inventory.find(c, str(req.get("uid", "")))
-	# In a fight, drawing a weapon is your free object interaction (then an action); a shield takes an action
-	# (PHB p.146), and so does taking something out of a bag of holding.
+	# In a fight (2014 rules, PHB p.146, 190): each weapon drawn or put away is an object interaction, the
+	# first in a turn free and each more the Use an Object action; a shield on or off is an action; taking
+	# something out of a bag of holding is an action. Dropping is free. See Inventory.hand_plan.
 	var cost := ""
-	if fighting and not dm and op in ["equip", "move", "swap"]:
+	var obj_cost := false
+	if fighting and not dm and op == "move":
 		if not engine.is_turn_of(c):
 			_tell(peer, "Wait for your turn.")
 			return
-		# Swapping weapon sets is one object interaction, unless a shield goes on or off (an action).
-		var shield_moves: bool = Inventory.swap_moves_shield(c) if op == "swap" else (op == "equip" and not e.is_empty() and req.get("on", true) and Inventory.equip_moves_shield(c, e))
-		if op == "move" or Inventory.is_shield(e) or shield_moves:
-			cost = "action"
-		elif not c.turn.get("obj_used", false):
-			cost = "obj"
-		else:
-			cost = "action"
-		if cost == "action" and not engine.can_pay(c, "action"):
+		cost = "action"
+		if not engine.can_pay(c, "action"):
 			_tell(peer, "That takes an action, and %s has none left." % c.name)
 			return
+	elif fighting and not dm and op in ["equip", "swap", "wset"]:
+		var plan := Inventory.hand_plan(c, req, c.turn.get("obj_used", false))
+		if plan.has("err"):
+			_tell(peer, str(plan.err))
+			return
+		if not plan.free:
+			if not engine.is_turn_of(c):
+				_tell(peer, "Wait for your turn.")
+				return
+			if not plan.ok:
+				_tell(peer, str(plan.why))
+				return
+			if int(plan.actions) > 0 and not engine.can_pay(c, "action"):
+				_tell(peer, "%s %s has no action left." % [str(plan.why), c.name])
+				return
+			obj_cost = plan.obj
+			cost = "action" if int(plan.actions) > 0 else ""
 	# Magical Tinkering in a fight takes an action.
 	if fighting and not dm and op == "tinker" and str(req.get("prop", "")) != "":
 		if not engine.is_turn_of(c) or not engine.can_pay(c, "action"):
@@ -5065,9 +5634,9 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 		if err != "":
 			_tell(peer, err)
 			return
-	if cost == "obj":
+	if obj_cost:
 		c.turn.obj_used = true
-	elif cost == "action":
+	if cost == "action":
 		engine.pay(c, "action")
 	match op:
 		"buy":
@@ -5133,7 +5702,7 @@ func _drop_pile(c: Dictionary, entry: Dictionary) -> void:
 func _give(peer: int, c: Dictionary, to: Dictionary, req: Dictionary) -> void:
 	if c.is_empty() or to.is_empty() or c.id == to.id or not can_control(peer, c) or to.kind != "pc" or not sheets.has(c.id) or not sheets.has(to.id):
 		return
-	var dm := peer == 1
+	var dm := dm_free(peer)
 	if state.in_combat and not dm:
 		if not engine.is_turn_of(c):
 			_tell(peer, "Wait for your turn.")
@@ -5376,15 +5945,37 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 	if o.is_empty() or not MapObjects.is_storage(o):
 		_tell(peer, "There's no chest there to store things in.")
 		return
-	var dm := peer == 1
+	var dm := dm_free(peer)
 	if not dm and not MapObjects._in_reach(engine, c, o, 5):
 		_tell(peer, "%s has to stand next to the %s (within 5 ft)." % [c.name, MapObjects.name_of(o).to_lower()])
 		return
 	var op := str(req.get("op", ""))
-	if not op in ["put", "take"]:
+	if not op in ["put", "take", "take_all"]:
 		return
 	var store := MapObjects.store_of(o)
 	var fighting: bool = state.in_combat
+	# Take all (the loot window): everything in one object interaction, and none at all right after opening it
+	# (the opening was the interaction, as it was when opening took everything at once).
+	if op == "take_all":
+		if MapObjects.store_empty(o):
+			return
+		if fighting and not dm and str(c.turn.get("opened_obj", "")) != str(o.get("id", "")):
+			if not engine.is_turn_of(c):
+				_tell(peer, "Wait for your turn.")
+				return
+			if c.turn.get("obj_used", false):
+				if not engine.can_pay(c, "action"):
+					_tell(peer, "That takes an action now (you've had your free object interaction), and %s has none left." % c.name)
+					return
+				engine.pay(c, "action")
+			else:
+				c.turn.obj_used = true
+		var got := MapObjects.take_all(store, c)
+		engine.log_line("%s takes %s from the %s." % [c.name, got, MapObjects.name_of(o).to_lower()])
+		engine.sfx("pickup", c.id)
+		_drop_empty_pile(o)
+		_commit_gear(c)
+		return
 	var src: Dictionary = c if op == "put" else store
 	var dst: Dictionary = store if op == "put" else c
 	var e := {}
@@ -5397,7 +5988,9 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 			if why != "":
 				_tell(peer, why)
 				return
-	if fighting and not dm:
+	# Taking from what you opened this very turn rides on the opening's interaction (the loot window).
+	var just_opened: bool = op == "take" and str(c.get("turn", {}).get("opened_obj", "")) == str(o.get("id", ""))
+	if fighting and not dm and not just_opened:
 		if not engine.is_turn_of(c):
 			_tell(peer, "Wait for your turn.")
 			return
@@ -5428,7 +6021,75 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 	else:
 		engine.log_line("%s takes %s from the %s." % [c.name, what, chest])
 	engine.sfx("pickup", c.id)
+	_drop_empty_pile(o)
 	_commit_gear(c)
+
+## A loot pile emptied through the loot window is gone (a chest stays, to store things in).
+func _drop_empty_pile(o: Dictionary) -> void:
+	if str(o.get("k", "")) == "pile" and MapObjects.store_empty(o):
+		MapObjects.list(state).erase(o)
+
+## The "use_object" request. False when nothing happened (nothing to send).
+func _use_object(peer: int, c: Dictionary, req: Dictionary) -> bool:
+	var aid := str(req.get("aid", ""))
+	var at = req.get("at", null)
+	if not at is Vector2i:
+		return false
+	var a: Dictionary = engine.find_action(c, aid)
+	if a.is_empty() or str(a.get("kind", "")) != "object":
+		return false
+	var probe: Dictionary = a.duplicate()
+	probe.id = str(a.get("fast_hands", aid))
+	var o: Dictionary = MapObjects.target_at(engine, c, probe, at)
+	if o.is_empty():
+		_tell(peer, "There's nothing there to %s." % str(a.get("name", "use")).to_lower())
+		return false
+	var rng := int(a.get("range", 5))
+	if not MapObjects._in_reach(engine, c, o, rng):
+		var outside: bool = _outside_fight(c)
+		if not req.get("walk", false) or (state.in_combat and not outside):
+			_tell(peer, "The %s is out of reach." % MapObjects.name_of(o).to_lower())
+			return false
+		if not _walk_up_to(peer, c, o, rng):
+			_tell(peer, "%s can't find a way to the %s." % [c.name, MapObjects.name_of(o).to_lower()])
+			return true   # it may have walked part of the way
+	if _outside_fight(c):
+		_join_initiative(c)
+		_tell(peer, "%s joins the fight: wait for its turn." % c.name)
+		return true
+	engine.interactive = not _should_auto(c)
+	engine.execute(c.id, aid, {"cell": at, "window": bool(req.get("window", true))})
+	engine.interactive = false
+	return true
+
+## Walk `c` (out of a fight) to the nearest square from which it reaches object `o`, as a "move" request would.
+func _walk_up_to(peer: int, c: Dictionary, o: Dictionary, rng: int) -> bool:
+	var reach_ft: int = maxi(5, rng)
+	var spots: Array = []
+	var r: int = maxi(1, reach_ft / 5)
+	for dy in range(-r, r + 1):
+		for dx in range(-r, r + 1):
+			var q: Vector2i = o.pos + Vector2i(dx, dy)
+			if q == o.pos or not engine.in_bounds(q) or engine.blocks_move(q) or not engine.creature_at(q).is_empty():
+				continue
+			if not engine.los_cells(q, o.pos):
+				continue
+			spots.append(q)
+	spots.sort_custom(func(p, q): return Vector2(p - c.pos).length() < Vector2(q - c.pos).length())
+	for q in spots.slice(0, 6):
+		var ev0: int = engine.events.size()
+		var to: Vector2i = q
+		if not _backstage and c.get("team", "") == "party" and MapStream.enabled(state):
+			var shift: Vector2i = _stream_update(engine.events, [to])
+			to += shift
+			o = MapObjects.by_id(state, str(o.get("id", ""))) if o.has("id") else o
+		if engine.move(c, to, true, false):
+			Follow.after_party_move(engine, c, Follow.walked_since(engine, c, ev0), func(x): return can_control(peer, x))
+			if not state.in_combat:
+				_walk_time(ev0)
+		if MapObjects._in_reach(engine, c, o, rng):
+			return true
+	return false
 
 ## The DM opens, changes or closes the shop.
 func _set_shop(req: Dictionary) -> void:
@@ -6271,6 +6932,10 @@ func _quest_tick(events: Array) -> void:
 		_spawn_quest(q)
 	for line in Quests.update(engine):
 		engine.log_line(line)
+	# (The opening's steps follow its quest: the same request that finishes the job moves it on.)
+	if Adventure.on(state):
+		for line in Opening.tick(engine):
+			engine.log_line(line)
 	if not is_same(events, engine.events):
 		events.append_array(engine.events.slice(before))
 
@@ -6406,6 +7071,7 @@ func _calendar_tick(events: Array) -> void:
 		_spawn_event(r.spawn)
 	if not is_same(events, engine.events):
 		events.append_array(engine.events.slice(before))
+	_season_check(events)
 
 ## A raid or a season boss arrives: its monsters a little way off from the party, and the fight begins.
 func _spawn_event(sp: Dictionary) -> void:

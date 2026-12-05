@@ -13,7 +13,13 @@ const WALL_MOUNTED := ["hearth", "keg", "wallshelf", "oven", "rack", "trophy", "
 ## Colours as the battle map's themes: forest, cave, snow, swamp, ruins, badlands, village, stone, beach.
 const FLOORS := {
 	1: Color("#6b4a2f"), 2: Color("#5d5a58"), 3: Color("#6e5a3e"), 4: Color("#55525a"), 5: Color("#3f5e34"), 6: Color("#7a2630"),
-	7: Color("#a08a4a"), 8: Color("#4f5a36"), 9: Color("#c4a96e"),
+	7: Color("#a08a4a"), 8: Color("#4f5a36"), 9: Color("#c4a96e"), 11: Color("#8c7650"),
+	# Seasons and landmarks (world generation 8): snow, lake ice, autumn leaves, spring flowers, mud, ash, lava.
+	12: Color("#dfe6ee"), 13: Color("#a9d3ec"), 14: Color("#8a5a2a"), 15: Color("#4d6e3a"), 16: Color("#5a4a34"), 17: Color("#3a3534"), 18: Color("#c8501e"),
+	# The realms below (world generation 9): fungus mat, crystal-flecked stone, the Lower Underdark's black basalt.
+	19: Color("#3d2f4a"), 29: Color("#33405a"), 30: Color("#1f1d22"),
+	# The Feywild (world generation 10): fey meadow, twilight moss.
+	31: Color("#4f9a3e"), 32: Color("#3a4f6e"),
 	20: Color("#2f4a2c"), 21: Color("#3d3328"), 22: Color("#c9d3dc"), 23: Color("#36442c"), 24: Color("#3a4038"), 25: Color("#6b5640"),
 	26: Color("#4a5a36"), 27: Color("#3b3646"), 28: Color("#7a7650"),
 }
@@ -23,7 +29,9 @@ const WALLS := {
 	20: [Color("#16241a"), Color("#3f6b3a")], 21: [Color("#15100c"), Color("#5c4a38")], 22: [Color("#56606e"), Color("#8f9aa8")],
 	23: [Color("#1a2214"), Color("#4d5e34")], 24: [Color("#1b1e1b"), Color("#6a706a")], 25: [Color("#2e2218"), Color("#8f7556")],
 	26: [Color("#1f2a17"), Color("#3f5a30")], 27: [Color("#17141d"), Color("#5a5168")], 9: [Color("#6e5a3a"), Color("#b39a68")],
-	28: [Color("#3a3826"), Color("#8a8460")],
+	28: [Color("#3a3826"), Color("#8a8460")], 12: [Color("#8d98a6"), Color("#e6edf4")], 17: [Color("#151213"), Color("#4a4240")],
+	19: [Color("#1e1626"), Color("#4a3a5c")], 29: [Color("#161c2a"), Color("#4f6a90")], 30: [Color("#0c0b0e"), Color("#35323a")],
+	31: [Color("#1d3a1a"), Color("#5c9a48")], 32: [Color("#141c2c"), Color("#4a5a86")],
 }
 ## Water drawn over ground code 10 (MapGenerator.G_DEEP) is deep: the open sea, the middle of a lake.
 const DEEP_WATER := Color(0.07, 0.19, 0.33)
@@ -78,6 +86,51 @@ static func draw_floor(ci: CanvasItem, r: Rect2, code: int, x: int, y: int, deta
 			var dk := Color(base.darkened(0.2), a)
 			for i in 4:
 				ci.draw_circle(o + Vector2(fposmod(n * 97.0 * (i + 1), 1.0), fposmod(n * 61.0 * (i + 2), 1.0)) * s, s * 0.04, dk)
+		12:  # snow: soft drifts and a sparkle
+			var lt := Color("#ffffff", a * 0.7)
+			ci.draw_circle(o + Vector2(fposmod(n * 41.0, 0.6) + 0.2, fposmod(n * 23.0, 0.6) + 0.2) * s, s * 0.16, Color(base.lightened(0.08), a))
+			ci.draw_circle(o + Vector2(fposmod(n * 67.0, 0.8) + 0.1, fposmod(n * 31.0, 0.8) + 0.1) * s, s * 0.03, lt)
+		13:  # ice: pale sheen and a crack line
+			ci.draw_line(o + Vector2(0.1, 0.25 + fposmod(n * 7.0, 0.5)) * s, o + Vector2(0.9, 0.2 + fposmod(n * 11.0, 0.6)) * s, Color("#ffffff", a * 0.55), maxf(1.0, s / 40.0))
+			ci.draw_rect(Rect2(o + Vector2(0.15, 0.6) * s, Vector2(0.3, 0.08) * s), Color("#e8f6ff", a * 0.4))
+		14:  # fallen leaves: red, orange and gold
+			for i in 5:
+				var lc: Color = [Color("#c0532a"), Color("#d9922e"), Color("#a8331f"), Color("#e0b040"), Color("#7a4a22")][i]
+				ci.draw_circle(o + Vector2(fposmod(n * 37.0 * (i + 1), 0.8) + 0.1, fposmod(n * 59.0 * (i + 2), 0.8) + 0.1) * s, s * 0.07, Color(lc, a))
+		15:  # spring flowers on the grass
+			for i in 4:
+				var fc: Color = [Color("#f2e14a"), Color("#ffffff"), Color("#e07ad0"), Color("#8ab4ff")][i]
+				ci.draw_circle(o + Vector2(fposmod(n * 43.0 * (i + 1), 0.8) + 0.1, fposmod(n * 71.0 * (i + 2), 0.8) + 0.1) * s, s * 0.05, Color(fc, a))
+		16:  # mud: a wet sheen
+			ci.draw_circle(o + Vector2(0.5, 0.55) * s, s * 0.28, Color(base.darkened(0.25), a))
+			ci.draw_arc(o + Vector2(0.45, 0.5) * s, s * 0.14, PI, TAU, 6, Color("#9ab0b8", a * 0.5), maxf(1.0, s / 45.0))
+		19:  # fungus mat: soft pale spots and a faint glow
+			for i in 4:
+				ci.draw_circle(o + Vector2(fposmod(n * 31.0 * (i + 1), 0.8) + 0.1, fposmod(n * 47.0 * (i + 2), 0.8) + 0.1) * s, s * 0.06, Color("#8a6ab0", a * 0.6))
+			ci.draw_circle(o + Vector2(fposmod(n * 13.0, 0.6) + 0.2, fposmod(n * 17.0, 0.6) + 0.2) * s, s * 0.03, Color("#b8f0d0", a * 0.7))
+		29:  # crystal-flecked stone: a glint or two
+			ci.draw_line(o + Vector2(0.2 + fposmod(n * 9.0, 0.5), 0.3) * s, o + Vector2(0.3 + fposmod(n * 9.0, 0.5), 0.15) * s, Color("#a8d8ff", a * 0.8), maxf(1.0, s / 36.0))
+			ci.draw_circle(o + Vector2(fposmod(n * 23.0, 0.7) + 0.15, fposmod(n * 29.0, 0.6) + 0.3) * s, s * 0.035, Color("#d8f0ff", a * 0.8))
+		31:  # fey meadow: bright flowers in the grass
+			for i in 3:
+				var fc: Color = [Color("#ff9ad8"), Color("#fff27a"), Color("#a8e0ff")][i]
+				ci.draw_circle(o + Vector2(fposmod(n * 41.0 * (i + 1), 0.8) + 0.1, fposmod(n * 67.0 * (i + 2), 0.8) + 0.1) * s, s * 0.045, Color(fc, a))
+		32:  # twilight moss: a faint glint of dew
+			ci.draw_circle(o + Vector2(fposmod(n * 19.0, 0.7) + 0.15, fposmod(n * 23.0, 0.7) + 0.15) * s, s * 0.035, Color("#c8d8ff", a * 0.8))
+		30:  # basalt: dark cracks
+			ci.draw_line(o + Vector2(0.1, 0.2 + fposmod(n * 7.0, 0.6)) * s, o + Vector2(0.9, 0.3 + fposmod(n * 5.0, 0.5)) * s, Color("#0a090c", a), maxf(1.0, s / 40.0))
+		17:  # ash and cinders
+			for i in 5:
+				ci.draw_circle(o + Vector2(fposmod(n * 29.0 * (i + 1), 0.8) + 0.1, fposmod(n * 53.0 * (i + 2), 0.8) + 0.1) * s, s * 0.035, Color("#6e2a18", a) if i == 0 else Color(base.lightened(0.15), a))
+		18:  # lava: bright cracks in a dark crust
+			ci.draw_rect(r, Color("#7a1e0a", a))
+			ci.draw_line(o + Vector2(0.1, 0.3 + fposmod(n * 5.0, 0.4)) * s, o + Vector2(0.9, 0.5) * s, Color("#ffb030", a), maxf(2.0, s / 18.0))
+			ci.draw_circle(o + Vector2(fposmod(n * 19.0, 0.6) + 0.2, 0.7) * s, s * 0.1, Color("#ff7a1a", a))
+		11:  # a road's packed earth: pebbles and a lighter worn patch
+			ci.draw_circle(o + Vector2(0.5, 0.5) * s, s * 0.32, Color(base.lightened(0.07), a))
+			var dk := Color(base.darkened(0.25), a)
+			for i in 5:
+				ci.draw_circle(o + Vector2(fposmod(n * 83.0 * (i + 1), 1.0), fposmod(n * 47.0 * (i + 3), 1.0)) * s, s * 0.035, dk)
 		4:  # big flagstones
 			var dk := Color(base.darkened(0.3), a)
 			var off := 0.5 if y % 2 == 0 else 0.0
@@ -159,10 +212,41 @@ static func draw_wall(ci: CanvasItem, r: Rect2, code: int, x: int, y: int, detai
 # ---------------------------------------------------------------- props
 
 static func draw_props(ci: CanvasItem, props: Array, off: Vector2, cs: float, shown: Callable = Callable()) -> void:
+	# Shadows first, so no prop's shadow falls over its neighbour (polish chat 5; only at a readable size).
+	if cs >= 20.0:
+		for p in props:
+			if shown.is_valid() and not shown.call(Vector2i(int(p.x), int(p.y))):
+				continue
+			draw_shadow(ci, p, off, cs)
 	for p in props:
 		if shown.is_valid() and not shown.call(Vector2i(int(p.x), int(p.y))):
 			continue
 		draw_prop(ci, p, off, cs)
+
+## Props that stand up off the ground, with how tall they look (a cell is 1): a soft shadow falls south-east of them.
+const SHADOW_HEIGHT := {"tree": 1.0, "palm": 0.9, "giant_mushroom": 0.8, "statue": 0.7, "pillar": 0.7, "stalagmite": 0.6,
+	"tent": 0.6, "well": 0.4, "fountain": 0.35, "stall": 0.5, "cart": 0.4, "barrel": 0.35, "bigbarrel": 0.45, "crate": 0.35,
+	"keg": 0.3, "table_round": 0.3, "table_long": 0.3, "worktable": 0.3, "bench": 0.2, "chair": 0.25, "armchair": 0.3,
+	"bar": 0.35, "counter": 0.35, "shelf": 0.45, "bed": 0.25, "anvil": 0.25, "altar": 0.35, "pew": 0.25, "bush": 0.4,
+	"crystal": 0.5, "sarcophagus": 0.3, "urn": 0.3, "hay": 0.35, "trough": 0.2, "cauldron": 0.3, "signpost": 0.6,
+	"waymark": 0.5, "dummy": 0.5, "chest": 0.25, "chest_open": 0.25, "timber_pile": 0.3, "ore_vein": 0.3, "board": 0.5,
+	"brazier": 0.35, "lamp": 0.6, "lamp_out": 0.6, "camp_forge": 0.3, "forge": 0.4, "gatepost": 0.6, "moon_gate": 0.8,
+	"unicorn": 0.5, "rubble": 0.15, "stone": 0.2, "hoard": 0.2, "glowcap": 0.3, "mushroom": 0.2, "plant": 0.3}
+
+static func draw_shadow(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) -> void:
+	var ht: float = SHADOW_HEIGHT.get(str(p.get("k", "")), 0.0)
+	if ht <= 0.0:
+		return
+	var pw := int(p.get("w", 1))
+	var ph := int(p.get("h", 1))
+	var r := Rect2(off + Vector2(int(p.x), int(p.y)) * cs, Vector2(pw, ph) * cs)
+	var c := r.get_center() + Vector2(cs * 0.12, cs * 0.16) * ht
+	var rx := r.size.x * 0.42
+	var ry := r.size.y * 0.3
+	ci.draw_set_transform(c, 0.0, Vector2(1.0, ry / rx))
+	ci.draw_circle(Vector2.ZERO, rx * 1.05, Color(0, 0, 0, 0.12))
+	ci.draw_circle(Vector2.ZERO, rx * 0.85, Color(0, 0, 0, 0.16))
+	ci.draw_set_transform(Vector2.ZERO)
 
 ## A door object (MapObjects "doors"): a slab across the doorway when closed, swung against the frame when open.
 ## Secret doors nobody has found are only drawn on the DM's screen: a dashed outline over the wall.
@@ -186,7 +270,24 @@ static func _draw_door(ci: CanvasItem, p: Dictionary, r: Rect2, s: float, lw: fl
 	var post := s * 0.12
 	var posts := [Rect2(r.position, Vector2(post, s)), Rect2(Vector2(r.end.x - post, r.position.y), Vector2(post, s))] if not vert \
 		else [Rect2(r.position, Vector2(s, post)), Rect2(Vector2(r.position.x, r.end.y - post), Vector2(s, post))]
-	if str(p.k) == "door_obj":
+	if p.has("swing"):
+		# Part way through swinging (MapView): the leaf turns about its hinge on the left (or top) post.
+		var sw := float(p.swing)
+		var ang := sw * PI * 0.5
+		var hinge2 := Vector2(r.position.x + post, c.y) if not vert else Vector2(c.x, r.position.y + post)
+		var d := Vector2(cos(ang), sin(ang)) if not vert else Vector2(sin(ang), cos(ang))
+		var nrm := Vector2(-d.y, d.x)
+		var ln := lerpf(s - post * 2.0, s * 0.46, sw)
+		var th := lerpf(s * 0.3, s * 0.12, sw)
+		var quad := PackedVector2Array([hinge2 - nrm * th * 0.5, hinge2 + d * ln - nrm * th * 0.5, hinge2 + d * ln + nrm * th * 0.5, hinge2 + nrm * th * 0.5])
+		var shq := PackedVector2Array()
+		for v in quad:
+			shq.append(v + Vector2(s * 0.03, s * 0.03))
+		ci.draw_colored_polygon(shq, Color(0, 0, 0, 0.3))
+		ci.draw_colored_polygon(quad, wood)
+		quad.append(quad[0])
+		ci.draw_polyline(quad, dark, lw * 1.5)
+	elif str(p.k) == "door_obj":
 		var slab := Rect2(Vector2(r.position.x, c.y - s * 0.15), Vector2(s, s * 0.3)) if not vert else Rect2(Vector2(c.x - s * 0.15, r.position.y), Vector2(s * 0.3, s))
 		ci.draw_rect(Rect2(slab.position + Vector2(s * 0.03, s * 0.03), slab.size), Color(0, 0, 0, 0.35))
 		ci.draw_rect(slab, wood)
@@ -458,6 +559,88 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 				if i % 2 == 0:
 					ci.draw_rect(Rect2(q.position + Vector2(i * s * 0.25, 0), Vector2(s * 0.25, q.size.y)), Color("#b03a3a") if (int(p.x) / 3) % 2 == 0 else Color("#3a6ab0"))
 			ci.draw_rect(q, Color("#5a4632"), false, lw)
+		"web":
+			# Strands from the corners and a spiral between them.
+			var wc := Color(0.92, 0.92, 0.95, 0.75)
+			for k in 4:
+				var cq: Vector2 = [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)][k]
+				ci.draw_line(c, cq, wc, lw)
+			for k in 3:
+				ci.draw_arc(c, s * (0.12 + 0.12 * k), 0, TAU, 8, wc, lw * 0.8)
+		"eggs":
+			for k in 3:
+				ci.draw_circle(c + Vector2(cos(k * 2.1), sin(k * 2.1)) * s * 0.16, s * 0.15, Color("#d8d4c0"))
+				ci.draw_circle(c + Vector2(cos(k * 2.1), sin(k * 2.1)) * s * 0.16 + Vector2(-s * 0.04, -s * 0.04), s * 0.05, Color("#f4f2e8"))
+		"bones":
+			var bc := Color("#e0d8c0")
+			ci.draw_line(c + Vector2(-0.3, -0.15) * s, c + Vector2(0.25, 0.2) * s, bc, lw * 2.5)
+			ci.draw_line(c + Vector2(-0.2, 0.25) * s, c + Vector2(0.3, -0.2) * s, bc, lw * 2.0)
+			ci.draw_circle(c + Vector2(0.05, -0.28) * s, s * 0.1, bc)
+		"giant_mushroom":  # a fungus tree of the Underdark (an obstacle, like a tree)
+			ci.draw_rect(Rect2(c + Vector2(-0.08, -0.05) * s, Vector2(0.16, 0.45) * s), Color("#c8bca8"))
+			ci.draw_circle(c + Vector2(0, -0.1) * s, s * 0.46, Color("#4a2a6a"))
+			ci.draw_circle(c + Vector2(0, -0.12) * s, s * 0.4, Color("#7a4aa8"))
+			for k in 4:
+				ci.draw_circle(c + Vector2(cos(k * 1.7) * 0.22, -0.12 + sin(k * 1.7) * 0.18) * s, s * 0.05, Color("#d6b0f0"))
+		"glowcap":  # little glowing toadstools
+			for k in 3:
+				var gp := c + Vector2(-0.2 + k * 0.2, 0.1 - (k % 2) * 0.2) * s
+				ci.draw_circle(gp, s * 0.12, Color("#7af0c0", 0.25))
+				ci.draw_circle(gp, s * 0.06, Color("#b8ffe0"))
+		"crystal":  # a cluster of glowing crystal
+			for k in 3:
+				var ang := -PI / 2 + (k - 1) * 0.55
+				var base := c + Vector2(0, 0.3) * s
+				var tip := base + Vector2(cos(ang), sin(ang)) * s * (0.6 - 0.1 * absf(k - 1))
+				var side := Vector2(cos(ang + PI / 2), sin(ang + PI / 2)) * s * 0.09
+				ci.draw_colored_polygon(PackedVector2Array([base - side, tip, base + side]), Color("#6ab0f0") if k != 1 else Color("#a8e0ff"))
+			ci.draw_circle(c, s * 0.42, Color("#a8e0ff", 0.12))
+		"stalagmite":
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.3, 0.32) * s, c + Vector2(0, -0.38) * s, c + Vector2(0.3, 0.32) * s]), STONE_DARK)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.16, 0.3) * s, c + Vector2(0, -0.24) * s, c + Vector2(0.12, 0.3) * s]), STONE)
+		"bush":  # brambles: a thorny tangle
+			ci.draw_circle(c, s * 0.34, Color("#2e5a26"))
+			for k in 5:
+				var ang := k * TAU / 5.0
+				ci.draw_line(c, c + Vector2(cos(ang), sin(ang)) * s * 0.4, Color("#5a3a22"), lw)
+				ci.draw_circle(c + Vector2(cos(ang + 0.5), sin(ang + 0.5)) * s * 0.2, s * 0.05, Color("#c02a4a"))
+		"glowflower":  # glowing Feywild flowers
+			for k in 3:
+				var gp := c + Vector2(-0.22 + k * 0.22, 0.12 - (k % 2) * 0.24) * s
+				ci.draw_circle(gp, s * 0.16, Color("#f0b8ff", 0.22))
+				ci.draw_circle(gp, s * 0.07, Color("#ffe8ff"))
+		"fey_ring":  # a fairy ring's heart: a glowing stone among the mushrooms
+			ci.draw_circle(c, s * 0.44, Color("#c48ad8", 0.25))
+			ci.draw_circle(c, s * 0.26, Color("#e8d8f0"))
+			ci.draw_arc(c, s * 0.34, 0, TAU, 20, Color("#ffd8ff"), lw)
+		"moon_gate":  # a ring of pale stone, moonlight within
+			ci.draw_circle(c, s * 0.46, Color("#d8e0f0"))
+			ci.draw_circle(c, s * 0.34, Color("#7ab0ff", 0.85))
+			ci.draw_circle(c + Vector2(-0.08, -0.1) * s, s * 0.1, Color("#f0f8ff", 0.9))
+		"unicorn":  # a white horse with a golden horn
+			ci.draw_circle(c + Vector2(0.02, 0.08) * s, s * 0.32, Color("#f4f4ff"))
+			ci.draw_circle(c + Vector2(-0.18, -0.16) * s, s * 0.16, Color("#ffffff"))
+			ci.draw_line(c + Vector2(-0.26, -0.26) * s, c + Vector2(-0.42, -0.46) * s, Color("#f0c850"), maxf(2.0, lw * 1.5))
+			ci.draw_arc(c + Vector2(0.02, 0.08) * s, s * 0.32, 0, TAU, 16, Color("#b8c0d8"), lw)
+		"mushroom":
+			ci.draw_rect(Rect2(c + Vector2(-0.06, -0.02) * s, Vector2(0.12, 0.3) * s), Color("#d8ccb8"))
+			ci.draw_circle(c + Vector2(0, -0.08) * s, s * 0.3, Color("#8a4ab0"))
+			ci.draw_circle(c + Vector2(-0.1, -0.14) * s, s * 0.06, Color("#d6b0f0"))
+			ci.draw_circle(c + Vector2(0.12, -0.04) * s, s * 0.05, Color("#d6b0f0"))
+		"hoard":
+			for k in 5:
+				ci.draw_circle(c + Vector2(cos(k * 1.3) * 0.22, sin(k * 1.7) * 0.2) * s, s * 0.11, Color("#b08a20"))
+				ci.draw_circle(c + Vector2(cos(k * 1.3) * 0.22, sin(k * 1.7) * 0.2) * s, s * 0.07, Color("#f0c850"))
+		"slit":
+			# An arrow slit through the wall: stone either side of a dark, narrow gap.
+			ci.draw_rect(r, STONE_DARK)
+			ci.draw_rect(r.grow(-s * 0.06), STONE)
+			ci.draw_rect(Rect2(c - Vector2(s * 0.08, s * 0.4), Vector2(s * 0.16, s * 0.8)), Color("#101014"))
+			ci.draw_rect(Rect2(c - Vector2(s * 0.4, s * 0.08), Vector2(s * 0.8, s * 0.16)), Color("#101014"))
+		"nest":
+			ci.draw_circle(c, s * 0.42, Color("#5a4428"))
+			ci.draw_circle(c, s * 0.3, Color("#7a6038"))
+			ci.draw_circle(c, s * 0.18, Color("#3a2c18"))
 		"tent":
 			var q := r.grow(-s * 0.08)
 			ci.draw_rect(q, Color("#8a7a58"))
@@ -492,6 +675,18 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 		"stone":
 			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.22, 0.3) * s, c + Vector2(-0.28, -0.1) * s, c + Vector2(-0.08, -0.36) * s, c + Vector2(0.2, -0.3) * s, c + Vector2(0.28, 0.05) * s, c + Vector2(0.2, 0.32) * s]), STONE_DARK)
 			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.16, 0.2) * s, c + Vector2(-0.2, -0.08) * s, c + Vector2(-0.05, -0.27) * s, c + Vector2(0.14, -0.22) * s, c + Vector2(0.18, 0.04) * s]), STONE)
+		"spray":  # a waterfall's spray (world generation 8 landmark)
+			for i in 4:
+				ci.draw_circle(c + Vector2(-0.25 + i * 0.17, -0.1 + (i % 2) * 0.18) * s, s * (0.14 + 0.03 * (i % 2)), Color(1, 1, 1, 0.35))
+		"thin_ice":  # thin lake ice: a few cracks over the ice ground
+			ci.draw_line(c + Vector2(-0.3, -0.1) * s, c + Vector2(0.05, 0.05) * s, Color("#5a7f99", 0.8), lw)
+			ci.draw_line(c + Vector2(0.05, 0.05) * s, c + Vector2(0.3, -0.2) * s, Color("#5a7f99", 0.8), lw)
+			ci.draw_line(c + Vector2(0.05, 0.05) * s, c + Vector2(0.1, 0.32) * s, Color("#5a7f99", 0.8), lw)
+		"brittle_ice":  # cracked ice: webbed with cracks, breaks in a chain
+			for i in 6:
+				var ang := TAU * i / 6.0 + 0.3
+				ci.draw_line(c, c + Vector2(cos(ang), sin(ang)) * s * 0.42, Color("#3e5f78", 0.9), lw * 1.3)
+			ci.draw_arc(c, s * 0.22, 0, TAU, 10, Color("#3e5f78", 0.8), lw)
 		"pillar":
 			ci.draw_circle(c, s * 0.36, STONE_DARK)
 			ci.draw_circle(c, s * 0.3, STONE)
@@ -532,7 +727,7 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 			ci.draw_rect(r.grow(-s * 0.25), Color("#c9a14a"))
 			ci.draw_circle(c, s * 0.06, Color("#fff0a0"))
 		"banner":
-			ci.draw_rect(Rect2(r.position + Vector2(s * 0.3, s * 0.1), Vector2(s * 0.4, s * 0.7)), Color("#7a2630"))
+			ci.draw_rect(Rect2(r.position + Vector2(s * 0.3, s * 0.1), Vector2(s * 0.4, s * 0.7)), Color(str(p.get("color", "#7a2630"))))   # a dragonborn clan flies its own colour
 			ci.draw_circle(c, s * 0.08, Color("#c9a14a"))
 		"ring":
 			ci.draw_rect(r.grow(-s * 0.15), Color("#c8a870"), false, lw * 2)
@@ -541,6 +736,30 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 		"rubble":
 			for i in 4:
 				ci.draw_circle(r.position + Vector2(0.25 + (i % 2) * 0.45, 0.3 + (i / 2) * 0.4) * s, s * (0.1 + 0.03 * (i % 3)), STONE_DARK.lightened(0.1 * (i % 2)))
+		"signpost":
+			# A road sign: a post with two arms pointing opposite ways.
+			ci.draw_rect(Rect2(c + Vector2(-s * 0.05, -s * 0.38), Vector2(s * 0.1, s * 0.78)), WOOD_DARK)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-s * 0.3, -s * 0.34), c + Vector2(s * 0.24, -s * 0.34), c + Vector2(s * 0.38, -s * 0.24),
+				c + Vector2(s * 0.24, -s * 0.14), c + Vector2(-s * 0.3, -s * 0.14)]), WOOD)
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(s * 0.3, -s * 0.06), c + Vector2(-s * 0.24, -s * 0.06), c + Vector2(-s * 0.38, s * 0.04),
+				c + Vector2(-s * 0.24, s * 0.14), c + Vector2(s * 0.3, s * 0.14)]), WOOD.darkened(0.12))
+			ci.draw_line(c + Vector2(-s * 0.22, -s * 0.24), c + Vector2(s * 0.16, -s * 0.24), WOOD_DARK, lw)
+			ci.draw_line(c + Vector2(-s * 0.16, s * 0.04), c + Vector2(s * 0.22, s * 0.04), WOOD_DARK, lw)
+		"waymark":
+			# A milestone shrine: a rounded standing stone with the miles carved on it.
+			ci.draw_rect(Rect2(c + Vector2(-s * 0.24, -s * 0.2), Vector2(s * 0.48, s * 0.56)), STONE_DARK)
+			ci.draw_circle(c + Vector2(0, -s * 0.2), s * 0.24, STONE_DARK)
+			ci.draw_rect(Rect2(c + Vector2(-s * 0.19, -s * 0.2), Vector2(s * 0.38, s * 0.52)), STONE)
+			ci.draw_circle(c + Vector2(0, -s * 0.2), s * 0.19, STONE)
+			for i in 3:
+				ci.draw_line(c + Vector2(-s * 0.1, -s * (0.14 - i * 0.1)), c + Vector2(s * 0.1, -s * (0.14 - i * 0.1)), STONE_DARK, lw)
+			ci.draw_circle(c + Vector2(-s * 0.3, s * 0.3), s * 0.06, Color("#d9c25a"))
+			ci.draw_circle(c + Vector2(s * 0.3, s * 0.32), s * 0.05, Color("#c96a6a"))
+		"rail":
+			# A bridge railing over the water: a post and its rail.
+			ci.draw_circle(c, s * 0.15, WOOD_DARK)
+			ci.draw_circle(c, s * 0.1, WOOD)
+			ci.draw_arc(c, s * 0.32, 0, TAU, 12, Color(WOOD, 0.55), lw)
 		"gatepost":
 			ci.draw_circle(c, s * 0.38, Color("#3e2c1a"))
 			ci.draw_circle(c, s * 0.3, Color("#6a4c2c"))

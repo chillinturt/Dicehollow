@@ -48,7 +48,7 @@ static func make(settings: Dictionary) -> Dictionary:
 	var adv := bool(settings.get("adventure", false))
 	var out := {"on": true, "set": keep, "ox": 0, "oy": 0, "max": clampi(int(settings.get("endless_max", DEFAULT_MAX)), 40, MAX_LIMIT),
 		"foes": clampf(float(settings.get("endless_foes", 0.0)), 0.0, 1.0), "spawned": [], "grown": 0,
-		"treasure": adv or bool(settings.get("endless_loot", false))}
+		"treasure": adv or bool(settings.get("endless_loot", false)), "gen": Adventure.GEN}
 	if adv:
 		out.adv = true
 		out.rest = str(settings.get("adventure_rest", "safe")) if str(settings.get("adventure_rest", "safe")) in Adventure.RESTS else "safe"
@@ -65,6 +65,8 @@ static func clean(st) -> Dictionary:
 		return {}
 	var out := make(st.set)
 	out.set = st.set.duplicate(true)
+	# The world builder it was made with (maps made before this was kept are generation 1).
+	out.gen = clampi(int(st.get("gen", 1)), 1, Adventure.GEN)
 	out.ox = int(st.get("ox", 0))
 	out.oy = int(st.get("oy", 0))
 	out.max = clampi(int(st.get("max", DEFAULT_MAX)), 40, MAX_LIMIT)
@@ -97,6 +99,8 @@ static func clean(st) -> Dictionary:
 			if site is Dictionary and site.get("rect", null) is Array and site.rect.size() == 4:
 				sites.append({"key": str(site.get("key", "")), "kind": str(site.get("kind", "")), "shop": str(site.get("shop", "")),
 					"name": str(site.get("name", "")), "town": str(site.get("town", "")), "rect": site.rect.map(func(x): return int(x))})
+				if TownPeoples.has(str(site.get("people", ""))):
+					sites[-1].people = str(site.people)
 		out.sites = sites.slice(-200)
 		out.shops = st.get("shops", {}).duplicate(true) if st.get("shops", null) is Dictionary else {}
 		var sd := Adventure.clean_start(st.get("start", null))
@@ -105,7 +109,48 @@ static func clean(st) -> Dictionary:
 		for k in ["seen_danger", "psize"]:
 			if st.has(k):
 				out[k] = int(st[k])
+		var lairs := Lairs.clean(st.get("lairs", null))
+		if not lairs.is_empty():
+			out.lairs = lairs
+		var minor := Sites.clean(st.get("minor", null))
+		if not minor.is_empty():
+			out.minor = minor
 		out.seen_town = str(st.get("seen_town", ""))
+		out.seen_region = str(st.get("seen_region", ""))
+		out.seen_road = str(st.get("seen_road", ""))
+		# World generation 8: the season painted on the ground, landmarks made out, Underdark pockets found.
+		out.season = clampi(int(st.get("season", 0)), 0, 3)
+		var marks: Dictionary = Landmarks.clean(st.get("landmarks", null))
+		if not marks.is_empty():
+			out.landmarks = marks
+		var pockets := Adventure.pockets_clean(st.get("pockets", null))
+		if not pockets.is_empty():
+			out.pockets = pockets
+		# Towns the party has been to (road travel, Adventure "travelling by road").
+		var visited: Array = []
+		for k in st.get("visited", []):
+			if str(k).split(",").size() == 2 and not str(k) in visited:
+				visited.append(str(k))
+		if not visited.is_empty():
+			out.visited = visited.slice(-200)
+		# World generation 9: the realm the party is in, crossings found, and the other realms' own records.
+		for k in ["friends", "bouts"]:
+			if st.get(k, null) is Dictionary and not st[k].is_empty():
+				out[k] = st[k].duplicate(true)
+		var found := Realms.clean_found(st.get("crossings", null))
+		if not found.is_empty():
+			out.crossings = found
+		if Realms.INFO.has(str(st.get("realm", ""))):
+			out.realm = str(st.realm)
+			if str(st.get("surface_light", "")) in Lighting.AMBIENTS:
+				out.surface_light = str(st.surface_light)   # the light up top, for coming back up
+		# World generation 10: when the party stepped into the Feywild (its time warp), and the courts' anger.
+		for k in ["fey_in", "fey_anger"]:
+			if st.has(k):
+				out[k] = int(st[k])
+		var others := Realms.clean_store(st.get("realms", null), out.set, int(out.gen))
+		if not others.is_empty():
+			out.realms = others
 	return out
 
 # ================================================================ growing the map
@@ -313,6 +358,99 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 		for f in out.foes:
 			f.pos += d
 	return true
+
+## Server: carry the party far across the world (road travel): the map is made afresh around world cell `to`, at
+## the size it is now, and every party creature (with its mounts and summons) stands near `to`. Monsters left
+## behind are parked (they come back with their ground, see _park) and corpses go; what the party saw of the old
+## ground stays on the world map. Returns what update() returns ({"shift", "rects", "foes", "remove"?, "back"?}),
+## and "placed": the party creatures' ids that found room.
+## `realm` (world generation 9, Realms): the realm the party arrives in (a crossing), or null to stay in this one.
+## The old realm's monsters are parked with it, the fog's memory of the old ground is forgotten, and the new realm's
+## records come out (Realms.swap).
+static func relocate(eng: EngineBase, to: Vector2i, realm = null) -> Dictionary:
+	var s: Dictionary = eng.s
+	var st: Dictionary = s.stream
+	var out := {"shift": Vector2i.ZERO, "rects": [], "foes": [], "placed": []}
+	atlas_record(eng)
+	var party: Array = []
+	for c in eng.all_combatants():
+		if not c.has("pos"):
+			continue
+		if str(c.get("team", "")) == "party":
+			party.append(c)
+		elif eng.alive(c) and not c.get("dead", false):
+			if str(c.get("quest", "")) != "":
+				if not out.has("remove"):
+					out.remove = []
+				out.remove.append(str(c.id))
+			else:
+				_park(eng, st, c)
+		else:
+			if not out.has("remove"):
+				out.remove = []
+			out.remove.append(str(c.id))
+	if realm != null and str(realm) != Realms.realm_of(st):
+		Realms.swap(st, str(realm))
+		s.fog_seen = {}
+		out.realm = Realms.realm_of(st)
+		# Nothing of the old realm stays: everything on the map (objects, items, zones...) is carried far off it first.
+		resize_shift(s, s.w, s.h, Vector2i(1 << 20, 1 << 20))
+	var w: int = s.w
+	var h: int = s.h
+	var new_o := to - Vector2i(w / 2, h / 2)
+	var d := Vector2i(int(st.ox), int(st.oy)) - new_o
+	# Everything moves with the world (most of it off the map, where it is dropped); the ground is made anew.
+	s.props = []
+	s.labels = []
+	resize_shift(s, w, h, d)
+	st.ox = new_o.x
+	st.oy = new_o.y
+	out.shift = d
+	var whole := Rect2i(0, 0, w, h)
+	out.rects.append(whole)
+	_fill(eng, st, whole, out)
+	# The party: big creatures and mounts first, riders on their mounts.
+	var at := to - new_o
+	party.sort_custom(func(a, b): return eng.occupied_cells(a).size() > eng.occupied_cells(b).size())
+	for c in party:
+		c.pos = Vector2i(-100000, -100000)
+	var taken := {}
+	for c in party:
+		if str(c.get("mount", "")) != "" and not eng.C(str(c.mount)).is_empty():
+			continue
+		var spot = _arrive_spot(eng, c, at, taken)
+		if spot == null:
+			spot = at
+		c.pos = spot
+		for q in eng.occupied_cells(c):
+			taken[q] = true
+		out.placed.append(str(c.id))
+	for c in party:
+		var m: Dictionary = eng.C(str(c.get("mount", "")))
+		if str(c.get("mount", "")) != "" and not m.is_empty():
+			c.pos = m.pos
+			out.placed.append(str(c.id))
+	_unpark(eng, st, whole, out)
+	stitch(eng, out.rects)
+	return out
+
+## A free, open spot for party creature c near `at` (rings out to 12), none of its cells in `taken`.
+static func _arrive_spot(eng: EngineBase, c: Dictionary, at: Vector2i, taken: Dictionary):
+	for rad in 13:
+		for dy in range(-rad, rad + 1):
+			for dx in range(-rad, rad + 1):
+				if maxi(absi(dx), absi(dy)) != rad:
+					continue
+				var p := at + Vector2i(dx, dy)
+				var ok := true
+				for q in eng.occupied_cells(c, p):
+					if not eng.in_bounds(q) or taken.has(q) or eng.blocks_move(q) or eng.cell(q) in [EngineBase.WATER, EngineBase.PIT] \
+							or not eng.creature_at(q).is_empty() or not Quests.npc_at(eng.s, q).is_empty():
+						ok = false
+						break
+				if ok:
+					return p
+	return null
 
 # ================================================================ monsters off the map
 
@@ -569,6 +707,8 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 			var oq := base + Vector2i(int(o.x), int(o.y))
 			if r.has_point(oq) and MapObjects.at(s, oq).is_empty():
 				var obj := MapObjects.make(str(o.k), oq, int(o.get("under", FLOOR)))
+				if str(o.k) == "trap":
+					obj = MapObjects.make_trap(str(o.get("trap", "pit")), oq)
 				for k in ["loot", "locked", "dc", "item"]:
 					if o.has(k):
 						obj[k] = o[k]
@@ -586,6 +726,8 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 				var sites: Array = st.get("sites", [])
 				sites.append({"key": skey, "kind": str(site.kind), "shop": str(site.shop), "name": str(site.name), "town": str(site.town),
 					"rect": [wr.position.x, wr.position.y, wr.size.x, wr.size.y]})
+				if str(site.get("people", "")) != "":
+					sites[-1].people = str(site.people)
 				st.sites = sites.slice(-200)
 		# Wandering monsters: once per chunk, by chance, when the chunk is first fully inside the map (never in a
 		# town). With treasure on, each group guards a chest. A goblin camp's war band is always there.
@@ -600,13 +742,16 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 			for f in grp.get("foes", []):
 				f.pos += base
 				out.foes.append(f)
+			var chests: Array = grp.get("chests", []).duplicate()
 			if grp.has("chest"):
-				var q: Vector2i = base + grp.chest.pos
+				chests.append(grp.chest)
+			for gc in chests:
+				var q: Vector2i = base + gc.pos
 				if MapObjects.at(s, q).is_empty() and s.cells[q.y * w + q.x] == FLOOR:
-					var chest := MapObjects.make("chest", q, FLOOR, {"loot": grp.chest.loot})
-					if grp.chest.get("locked", false):
+					var chest := MapObjects.make("chest", q, FLOOR, {"loot": gc.loot})
+					if gc.get("locked", false):
 						chest.locked = true
-						chest.dc = int(grp.chest.dc)
+						chest.dc = int(gc.dc)
 					chest.id = eng.new_id("o")
 					s.cells[q.y * w + q.x] = DIFFICULT
 					MapObjects.list(s).append(chest)
@@ -627,14 +772,38 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 ## guarded chest when the stream has treasure; a goblin camp's war band and its chief's hoard always.
 static func chunk_group(st: Dictionary, key: Vector2i, ch: Dictionary) -> Dictionary:
 	var adv := bool(st.get("adv", false))
+	if ch.get("quiet", false):
+		return {"rolled": true, "foes": []}
 	var site := Adventure.site_of(st, key) if adv else ""
 	var frng := RandomNumberGenerator.new()
-	frng.seed = hash([int(st.get("set", {}).get("seed", 0)), key.x, key.y, "foes"])
+	frng.seed = hash([Adventure._seed(st), key.x, key.y, "foes"])   # (the realm's own seed below the surface)
 	if site == "camp":
 		return _camp_group(st, frng, ch, key)
+	# Polish chat 4: the opening's shed keeps its locked chest (its goblins are the villager's quest), and
+	# nothing wanders near the start.
+	if site == "shed":
+		return {"rolled": true, "foes": [], "chest": Opening.chest(st)}
+	if adv and Opening.quiet_chunk(st, key):
+		return {"rolled": true, "foes": []}
+	if adv and site == "":
+		var lair := Lairs.at_chunk(st, key)
+		if not lair.is_empty():
+			return Lairs.group(st, lair, key)
+		# World generation 7: a minor site's own keepers (Sites), and never a wandering group on top of them.
+		var minor := Sites.at_chunk(st, key)
+		if not minor.is_empty():
+			return Sites.group(st, minor, key, ch)
 	var chance := float(st.get("foes", 0.0))
-	if site == "underdark":
+	if adv and Adventure._below(st):
+		chance = maxf(chance, 0.5)   # the realms below teem
+	elif site == "underdark":
 		chance = maxf(chance, 0.6)
+		# World generation 8: the deepest chunk of an Underdark pocket keeps a guarded hoard.
+		var pk := Adventure.pocket_at(st, key) if adv and Adventure._start_site(st, key) == "" else {}
+		if not pk.is_empty() and key == Adventure.pocket_hoard_chunk(pk):
+			return _pocket_group(st, frng, ch, key, pk)
+	elif adv:
+		chance = minf(1.0, chance * Sites.chance_mult(st, key))   # roads: worked at night, quiet by day
 	if chance <= 0.0:
 		return {}
 	var out := {"rolled": true, "foes": []}
@@ -745,6 +914,36 @@ static func _camp_group(st: Dictionary, rng: RandomNumberGenerator, ch: Dictiona
 			break
 	return out
 
+## World generation 8: the deepest chunk of an Underdark pocket: always a group of things from below, guarding a
+## hoard graded like an enclosed lair's (Lairs.hoard, every keeper can reach you) but a tier lower: coin, an item
+## a tier below the danger's, sometimes a second, and a potion. The hoard is there with or without treasure on.
+static func _pocket_group(st: Dictionary, rng: RandomNumberGenerator, ch: Dictionary, key: Vector2i, pk: Dictionary) -> Dictionary:
+	var out := {"rolled": true, "foes": []}
+	var group := _foes(st, rng, ch, key)
+	var tag := "pk%s" % str(pk.key)
+	for f in group.foes:
+		f.group = tag
+		out.foes.append(f)
+	var lvl := int(group.get("level", _level(st)))
+	if group.has("chest"):
+		out.chest = {"pos": group.chest, "loot": pocket_hoard(rng, lvl), "locked": rng.randf() < 0.5, "dc": 13}
+	return out
+
+## An Underdark pocket's hoard at danger `lvl` (see _pocket_group).
+static func pocket_hoard(rng: RandomNumberGenerator, lvl: int) -> Dictionary:
+	var loot := MapObjects.roll_loot(rng, lvl, true)
+	var t := Lairs.tier_of(lvl)
+	loot.gp = int(loot.get("gp", 0)) * 3 + 15 * lvl + 30
+	var gear: Array = loot.get("gear", [])
+	# (Below 5th level a tier lower means no sure magic item: an uncommon one half the time.)
+	if t > 0 or rng.randf() < 0.5:
+		gear.append_array(Lairs._item(rng, t - 1))
+	if t > 0 and rng.randf() < 0.4:
+		gear.append_array(Lairs._item(rng, t - 1))
+	gear.append({"id": "potion_healing", "qty": 1})
+	loot.gear = gear.filter(func(e): return e is Dictionary and Data.items.has(str(e.get("id", ""))))
+	return loot
+
 ## The first map of an Adventure that sets out from a set piece (Adventure.setup_start): the w × h cells at
 ## world (0, 0), made of chunks like the ground that grows later, so it all fits together. Returns the map's
 ## {"cells", "ground" (PackedByteArray), "props", "labels", "objects" (map-file form), "monsters" (map-file
@@ -800,6 +999,8 @@ static func paint_first(st: Dictionary, w: int, h: int) -> Dictionary:
 					var sites: Array = st.get("sites", [])
 					sites.append({"key": "%d,%d,%s" % [cx, cy, str(site.i)], "kind": str(site.kind), "shop": str(site.shop), "name": str(site.name),
 						"town": str(site.town), "rect": [wr.position.x, wr.position.y, wr.size.x, wr.size.y]})
+					if str(site.get("people", "")) != "":
+						sites[-1].people = str(site.people)
 					st.sites = sites
 			# Monsters: a camp now if it is all on the map (otherwise when it comes fully into view); no wandering
 			# groups on the first map.
@@ -807,7 +1008,7 @@ static func paint_first(st: Dictionary, w: int, h: int) -> Dictionary:
 			if site_k == "camp" and not Rect2i(0, 0, w, h).encloses(Rect2i(base, Vector2i(CHUNK, CHUNK))):
 				continue
 			st.spawned.append("%d,%d" % [cx, cy])
-			if site_k != "camp":
+			if site_k != "camp" and site_k != "shed":
 				continue
 			var grp := chunk_group(st, key, ch)
 			for f in grp.get("foes", []):
@@ -855,6 +1056,8 @@ static func _foes(st: Dictionary, rng: RandomNumberGenerator, ch: Dictionary, ck
 	if bool(st.get("adv", false)):
 		cfg = Adventure.foe_config(st, ck, rng)
 		res.level = int(cfg.level)
+		# World generation 7: who wanders here fits the place (bandits on roads, the dead by graveyards...).
+		Sites.fit_config(st, ck, cfg)
 	else:
 		cfg = st.set.duplicate(true)
 		if cfg.get("party", []).is_empty():
@@ -982,11 +1185,36 @@ static func _foes(st: Dictionary, rng: RandomNumberGenerator, ch: Dictionary, ck
 ## Make the new ground in `rects` reachable on foot from where the party stands: every pocket of open ground
 ## there that the party can't walk to gets the shortest tunnel dug to it (through as few walls as possible,
 ## preferring new ground); pockets under 8 cells are filled in instead.
+## Closed doors count as ways through (a closed door is a wall square): they're opened for the search and shut
+## again after. Walled lairs (Lairs) keep their walls: a pocket inside one that runs off the map's edge is left
+## for the rest of the lair to join up with when it comes into view, and tunnels avoid their walls.
 static func stitch(eng: EngineBase, rects: Array) -> void:
+	var s: Dictionary = eng.s
+	var shut: Array = []
+	for o in MapObjects.list(s):
+		if MapObjects.is_door(o) and o.get("pos", null) is Vector2i and eng.in_bounds(o.pos) and eng.cell(o.pos) == WALL:
+			shut.append(o.pos)
+			s.cells[o.pos.y * int(s.w) + o.pos.x] = FLOOR
+	_stitch(eng, rects)
+	for q in shut:
+		if s.cells[q.y * int(s.w) + q.x] == FLOOR:
+			s.cells[q.y * int(s.w) + q.x] = WALL
+
+static func _stitch(eng: EngineBase, rects: Array) -> void:
 	var s: Dictionary = eng.s
 	var w: int = s.w
 	var h: int = s.h
 	var n := w * h
+	var walled := PackedByteArray()
+	walled.resize(n)
+	var st = s.get("stream", null)
+	if st is Dictionary and bool(st.get("adv", false)):
+		var o := Vector2i(int(st.ox), int(st.oy))
+		for wr in Lairs.walled_rects(st, Rect2i(o, Vector2i(w, h))):
+			var lr: Rect2i = Rect2i(wr.position - o, wr.size).intersection(Rect2i(0, 0, w, h))
+			for y in range(lr.position.y, lr.end.y):
+				for x in range(lr.position.x, lr.end.x):
+					walled[y * w + x] = 1
 	var starts: Array = []
 	for c in eng.all_combatants():
 		if c.get("team", "") == "party" and eng.alive(c) and not eng.in_rope(c):
@@ -1050,7 +1278,7 @@ static func stitch(eng: EngineBase, rects: Array) -> void:
 			if dist[cur] != b:
 				continue
 			for nb in _nbrs(cur, w, h):
-				var step := 0 if _open(s.cells[nb]) else (1 if is_new[nb] else 4)
+				var step := 0 if _open(s.cells[nb]) else (40 if walled[nb] else (1 if is_new[nb] else 4))
 				var nd := b + step
 				if nd < dist[nb]:
 					dist[nb] = nd
@@ -1062,7 +1290,9 @@ static func stitch(eng: EngineBase, rects: Array) -> void:
 	# Big pockets first: their tunnels may run through tiny pockets, which must then stay open.
 	pockets.sort_custom(func(x, y): return x.size() > y.size())
 	for reg in pockets:
-		if reg.size() < 8:
+		if walled.size() == n and reg.any(func(i): return walled[i]) and reg.any(func(i): return i % w == 0 or i / w == 0 or i % w == w - 1 or i / w == h - 1):
+			continue
+		if reg.size() < 8 and not reg.any(func(i): return walled[i]):
 			for i in reg:
 				if is_new[i] and not main[i]:
 					s.cells[i] = WALL
@@ -1137,79 +1367,149 @@ static func _dig(eng: EngineBase, p: Vector2i) -> void:
 ## sliders and colours, and towns have a fixed set of shops; new ground holds no chests (a guarded one comes with
 ## a wandering group, see _fill), and crates hold loot only when the stream has treasure on.
 static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
+	# World generation 9: a realm below the surface builds its own ground (Realms).
+	if Adventure._below(st) and bool(st.get("adv", false)):
+		return Realms.chunk(st, cx, cy)
 	var cfg: Dictionary = st.get("set", {})
 	var base_terrain := str(cfg.get("terrain", "forest"))
 	var adv := bool(st.get("adv", false))
 	var kind := Adventure.chunk_terrain(st, Vector2i(cx, cy)) if adv else base_terrain
-	# The look it is built with: the sea's shores and islands are the region's land, with a beach along the water.
+	var gen2 := adv and Adventure.gen(st) >= 2
+	# The look it is built with: the sea's shores and islands are the land's, with a beach along the water.
 	var terrain := kind
 	if Adventure.WATER_TERRAINS.has(kind):
-		terrain = Adventure.region_terrain(st, Adventure._region_of(Vector2i(cx, cy)))
+		terrain = Adventure.land_terrain(st, Vector2i(cx, cy))
 		if not str(Adventure.terrain_info(terrain).get("layout", "")) in ["outdoor", "cave"]:
 			terrain = "forest"
 	var t: Dictionary = Adventure.terrain_info(terrain)
 	var site := Adventure.site_of(st, Vector2i(cx, cy)) if adv else ""
-	var g := MapGenerator.new()
-	var own := terrain == "underdark" or Adventure.WATER_TERRAINS.has(terrain)
-	g.s = MapGenerator.defaults_for("cave" if terrain == "underdark" else ("forest" if own else terrain))
-	if terrain == base_terrain:
-		g.s.merge(cfg, true)
-	else:
-		# Another terrain: its own look and sliders; the rest (seed, objects, loot, style...) from the map.
-		for k in cfg:
-			if not k in ["terrain", "obstacles", "difficult", "water", "pits", "cover", "habitat"]:
-				g.s[k] = cfg[k]
-		g.s.terrain = terrain
-		if own:
-			# The Underdark and the sea's terrains aren't generator terrains: their sliders are their own.
-			g.s.terrain = "cave" if terrain == "underdark" else "forest"
-			for k in ["obstacles", "difficult", "water", "pits", "cover"]:
-				g.s[k] = t[k]
-	g.w = CHUNK
-	g.h = CHUNK
-	g.rng.seed = hash([int(cfg.get("seed", 0)), cx, cy, base_terrain, "chunk"])
-	g.cells = PackedByteArray()
-	g.cells.resize(CHUNK * CHUNK)
-	g.ground = PackedByteArray()
-	g.ground.resize(CHUNK * CHUNK)
+	# From world generation 2 the chunk's biome may change its sliders (a pine wood in the snow, tarns).
+	var biome := Adventure.chunk_biome(st, Vector2i(cx, cy)) if gen2 and kind != "town" and site == "" else ""
+	if biome != "" and Adventure.biome_terrain(st, biome) != terrain:
+		biome = ""
+	# (World generation 10: the Feywild's chunks lie over the same land, but grow their own trees and stones.)
+	var cseed := hash([int(cfg.get("seed", 0)), cx, cy, base_terrain, "chunk"])
+	if adv and Adventure._fey(st):
+		cseed = hash([cseed, "feywild"])
+	var g = _chunk_gen(cfg, base_terrain, terrain, biome, cseed)
 	var sites: Array = []
+	# World generation 4: the shape of the land (Adventure "the lie of the land"): woods and clearings from a
+	# world field, seeded cave openings.
+	var forms := adv and Adventure.landforms_on(st)
+	var wo := Vector2(cx * CHUNK, cy * CHUNK)
+	var field := (func(c: Vector2i) -> float: return Adventure.woods_at(st, wo + Vector2(c) + Vector2(0.5, 0.5))) if forms else Callable()
 	match str(t.layout):
-		"cave": _cave_chunk(g)
+		"cave": _cave_chunk(g, Adventure.cave_ports(st, Vector2i(cx, cy)) if forms else {})
 		"town":
 			if adv:
 				var town := Adventure.town_of(st, Vector2i(cx, cy))
-				sites = _town_chunk(g, Adventure.town_blocks(st, town, Vector2i(cx, cy) - town), Adventure.town_name(st, town))
+				var rel := Vector2i(cx, cy) - town
+				if Adventure.peoples_on(st):
+					# World generation 5: the town's people builds it (TownLayouts).
+					var people := Adventure.town_people(st, town)
+					if TownLayouts.uses_plan(people):
+						sites = TownLayouts.paint(g, st, town, rel)
+					else:
+						g.s.style = TownPeoples.style_of(people)
+						var walls: Array = []
+						if Adventure.town_size(st, town) == "city" and TownPeoples.has_rule(people, "walls"):
+							walls = ["west" if rel.x == 0 else "east", "north" if rel.y == 0 else "south"]
+						sites = _town_chunk(g, Adventure.town_blocks(st, town, rel), Adventure.town_name(st, town), people, walls)
+				else:
+					sites = _town_chunk(g, Adventure.town_blocks(st, town, rel), Adventure.town_name(st, town))
 			else:
 				_town_chunk(g)
-		_: _outdoor_chunk(g)
+		_: _outdoor_chunk(g, field, str(t.get("theme", "")) == "badlands")
+	# Generation 2: where biomes meet, both looks mix over a strip each side of the border.
+	var blended := PackedByteArray()
+	if gen2 and biome != "" and str(t.layout) == "outdoor":
+		blended = _blend(g, st, Vector2i(cx, cy), cfg, base_terrain, field)
+	# Generation 4: ridges of cliff with passes, scree at their feet.
+	if forms and str(t.layout) == "outdoor" and site == "":
+		blended = _ridges(g, st, Vector2i(cx, cy), blended)
 	# The sea, its beaches and islands, lakes and rivers (not in towns, nor on a start's set piece but the road,
 	# which fords whatever it crosses).
+	var lakes: Array = []
 	if adv and str(t.layout) in ["outdoor", "cave"] and terrain != "underdark" and site in ["", "road"]:
-		var region := Adventure.region_terrain(st, Adventure._region_of(Vector2i(cx, cy)))
-		_waters(g, st, Vector2i(cx, cy), str(t.layout) == "cave", region == "arctic")
+		var land := Adventure.land_terrain(st, Vector2i(cx, cy))
+		lakes = _waters(g, st, Vector2i(cx, cy), str(t.layout) == "cave", land == "arctic")
+	# World generation 5: a pier out from a coastal human town into the water beside it.
+	if adv and Adventure.peoples_on(st) and str(t.layout) == "outdoor" and site == "":
+		_docks(g, st, Vector2i(cx, cy))
 	# An Adventure start's set piece.
 	var extra := {}
 	match site:
 		"road": _road_chunk(g)
-		"underdark": _seal_underdark(g, Adventure.underdark_rect(st), Vector2i(cx, cy) * CHUNK)
-		"mouth": _mouth_chunk(g)
+		"underdark": _seal_underdark(g, Adventure.underdark_rect_at(st, Vector2i(cx, cy)), Vector2i(cx, cy) * CHUNK)
+		"mouth": _mouth_chunk(g, _mine_name(st, Vector2i(cx, cy)))
 		"camp":
 			extra = _camp_chunk(g)
 			g.label("Goblin camp", CHUNK / 2.0, 1.5, "place", "")
+		"shed": extra = Opening.paint_shed(g)
+	# A lair (Lairs): its ground over the chunk's own.
+	var lair := Lairs.at_chunk(st, Vector2i(cx, cy)) if adv and site == "" else {}
+	# World generation 3: the roads between towns (Adventure "the roads"), with their bridges, fords, signposts
+	# and waystations. Roads keep out of lairs.
+	var road := {}
+	if adv and Adventure.roads_on(st) and str(t.layout) in ["outdoor", "cave"] and terrain != "underdark" and site in ["", "road"] and lair.is_empty():
+		road = _roads(g, st, Vector2i(cx, cy), str(t.layout) == "cave")
+		sites.append_array(road.get("sites", []))
+	var lair_paint := Lairs.paint(g, st, lair, Vector2i(cx, cy)) if not lair.is_empty() else {}
+	# World generation 8: a landmark (Landmarks) over the chunk's own ground.
+	var mark: Dictionary = Landmarks.at_chunk(st, Vector2i(cx, cy)) if adv and site == "" and lair.is_empty() else {}
+	var mark_paint: Dictionary = Landmarks.paint(g, st, mark, Vector2i(cx, cy)) if not mark.is_empty() else {}
+	# World generation 7: a minor site (Sites) over the chunk's own ground.
+	var minor := Sites.at_chunk(st, Vector2i(cx, cy)) if adv and site == "" and lair.is_empty() else {}
+	var minor_paint := Sites.paint(g, st, minor, Vector2i(cx, cy)) if not minor.is_empty() else {}
+	if not minor_paint.is_empty():
+		sites.append_array(minor_paint.sites)
+	# World generation 10: the Feywild's bright meadows, brambles and (in a twilight region) glowing flowers.
+	var fey_lights: Array = []
+	if adv and Adventure._fey(st) and str(t.layout) == "outdoor":
+		var fkeep := {}
+		for pd in [lair_paint, minor_paint]:
+			if not pd.is_empty():
+				fkeep.merge(pd.keep)
+		if not mark_paint.is_empty():
+			fkeep.merge(mark_paint.changed)
+		fey_lights = Feywild.dress(g, st, Vector2i(cx, cy), biome if biome != "" else Adventure.chunk_biome(st, Vector2i(cx, cy)), fkeep)
 	var level := _level(st)
 	if adv:
 		level = Adventure.danger_world(st, Vector2(cx * CHUNK + CHUNK / 2, cy * CHUNK + CHUNK / 2))
 	var loot := str(cfg.get("loot", "normal")) if bool(st.get("treasure", false)) else "none"
 	# Adventure towns: the people who live there (a leader by the bounty board, an innkeeper, a farmer, a merchant).
 	var npcs: Array = Quests.town_npcs(st, Vector2i(cx, cy), g, sites) if adv and str(t.layout) == "town" else []
+	npcs.append_array(road.get("npcs", []))
+	if not minor_paint.is_empty():
+		npcs.append_array(minor_paint.npcs)
+	# A road warden a little way out of a town (Sites.road_guard), on the verge.
+	var warden := Sites.road_guard(st, Vector2i(cx, cy)) if adv and str(t.layout) != "town" and site == "" else {}
+	if not warden.is_empty() and not Sites._road_cells(g).is_empty():
+		var wv: Dictionary = Sites._verge(g, 1)
+		var wq: Vector2i = wv.at
+		if g._in(wq) and g._at(wq) != EngineBase.WATER and not g.keep_clear.has(wq):
+			g._put(wq, FLOOR)
+			g.props = g.props.filter(func(pr): return Vector2i(int(pr.x), int(pr.y)) != wq)
+			warden.x = wq.x
+			warden.y = wq.y
+			npcs.append(warden)
+	if site == "road" and Opening.on(st) and Vector2i(cx, cy) == Opening.ROAD_CK:
+		# Polish chat 4: the opening's villager, by the road (the ring is drawn by the client).
+		var vg := Opening.villager(st)
+		g._put(Opening.VILLAGER, FLOOR)
+		g.props = g.props.filter(func(pr): return Vector2i(int(pr.x), int(pr.y)).distance_to(Opening.VILLAGER) > 1.5)
+		npcs.append(vg)
 	if site == "mouth":
-		# A gnome by the cave mouth, with work down in the Underdark.
-		var gn := Quests.start_npc(st, "gnome")
+		# A gnome by the cave mouth, with work down in the Underdark (world generation 8: a pocket's own gnome).
+		var own_mouth := Adventure._start_site(st, Vector2i(cx, cy)) == "mouth"
+		var pk := {} if own_mouth else Adventure.pocket_at(st, Vector2i(cx, cy))
+		var gn := Quests.start_npc(st, "gnome", "" if pk.is_empty() else str(pk.key))
 		gn.k = "npc"
 		gn.x = 15
 		gn.y = 7
 		npcs.append(gn)
 	var objs: Array = MapObjects.scatter(g, float(cfg.get("interactables", 0.0)), level, str(t.layout), loot, false)
+	objs.append_array(road.get("objects", []))
 	if site == "camp":
 		# Plunder in the tents' shadow: crates and barrels with loot, not over the gates or the hoard.
 		var keep := {}
@@ -1218,9 +1518,28 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 		if extra.get("hoard", null) is Vector2i:
 			keep[extra.hoard] = true
 		objs = objs.filter(func(o): return not keep.has(Vector2i(int(o.x), int(o.y))))
+	if site == "shed":
+		# Clutter stays out of the opening's shed and off its doorstep.
+		objs = objs.filter(func(o): return not Opening.SHED.grow(1).has_point(Vector2i(int(o.x), int(o.y))))
+	if not lair_paint.is_empty():
+		# Clutter stays off the lair's doors, monsters and treasure; then the lair's own doors and traps.
+		var lkeep: Dictionary = lair_paint.keep
+		var lobj := {}
+		for o in lair_paint.objects:
+			lobj[Vector2i(int(o.x), int(o.y))] = true
+		objs = objs.filter(func(o): return not lkeep.has(Vector2i(int(o.x), int(o.y))) and not lobj.has(Vector2i(int(o.x), int(o.y))))
+		objs.append_array(lair_paint.objects)
+	if not mark_paint.is_empty():
+		var mchanged: Dictionary = mark_paint.changed
+		objs = objs.filter(func(o): return not mchanged.has(Vector2i(int(o.x), int(o.y))))
+	if not minor_paint.is_empty():
+		# Clutter stays off a site's own things, its keepers' ground and its box.
+		var mkeep: Dictionary = minor_paint.keep
+		objs = objs.filter(func(o): return not mkeep.has(Vector2i(int(o.x), int(o.y))))
+		objs.append_array(minor_paint.objects)
 	# Raw materials to gather in the wilds (MapObjects.pick_node): an ore vein in the rock, felled timber, herbs,
 	# clay by the water. On their own seed, so the rest of the chunk is what it always was.
-	if adv and str(t.layout) != "town" and site != "camp":
+	if adv and str(t.layout) != "town" and site != "camp" and lair.is_empty() and minor.is_empty() and mark.is_empty() and not road.get("quiet", false):
 		var nrng := RandomNumberGenerator.new()
 		nrng.seed = hash([int(cfg.get("seed", 0)), cx, cy, "nodes"])
 		var nk := MapObjects.pick_node(nrng, Adventure.chunk_habitat(st, Vector2i(cx, cy)))
@@ -1241,18 +1560,120 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 				g.cells[int(n.y) * CHUNK + int(n.x)] = FLOOR
 		objs = npcs + objs
 	objs.append_array(MapObjects.doors_from_props(g))   # building doorways: real doors, closed
+	if not fey_lights.is_empty():
+		var lused := {}
+		for o in objs:
+			lused[Vector2i(int(o.x), int(o.y))] = true
+		objs.append_array(fey_lights.filter(func(o): return not lused.has(Vector2i(int(o.x), int(o.y)))))
+	# World generation 9: a way down into the Underdark (Realms), the ground round it cleared.
+	if adv and Realms.on(st):
+		var downs := Realms.crossings_at(st, Vector2i(cx, cy))
+		if not downs.is_empty():
+			var cobjs := Realms.paint_crossings(g, downs, Vector2i(cx, cy))
+			var clear := {}
+			for o in cobjs:
+				for dy in range(-2, 3):
+					for dx in range(-2, 3):
+						clear[Vector2i(int(o.x) + dx, int(o.y) + dy)] = true
+			objs = objs.filter(func(o): return not clear.has(Vector2i(int(o.x), int(o.y))) or str(o.get("k", "")) == "npc")
+			objs.append_array(cobjs)
+	# World generation 8: the season on the ground (snow and lake ice in winter, autumn leaves, spring flowers).
+	if adv and str(t.layout) == "outdoor" and season_on(st):
+		objs.append_array(_season(g, st, Vector2i(cx, cy), biome if biome != "" else Adventure.chunk_biome(st, Vector2i(cx, cy)), lakes, objs))
 	# Another terrain's colours: its floor and walls where the chunk has no material of its own.
 	if adv and str(t.layout) != "town":
 		var theme := str(t.theme)
 		var base_theme := str(MapGenerator.TERRAINS.get(base_terrain, {}).get("theme", ""))
 		var bi := MapGenerator.BIOME_THEMES.find(theme)
 		if theme != base_theme and bi >= 0:
+			var mixed: bool = blended.size() == g.ground.size()
 			for i in g.ground.size():
-				if g.ground[i] == MapGenerator.G_NONE:
+				if g.ground[i] == MapGenerator.G_NONE and not (mixed and blended[i]):
 					g.ground[i] = MapGenerator.G_BIOME + bi
 	var res := {"cells": g.cells, "ground": g.ground, "props": g.props, "labels": g.labels, "objects": objs, "terrain": kind, "sites": sites}
 	res.merge(extra)
+	if road.get("quiet", false):
+		res.quiet = true   # a roadside inn: no wandering monsters here
+	if not minor_paint.is_empty():
+		res.minor = minor_paint.spots
+		if minor_paint.quiet:
+			res.quiet = true   # a campsite, a hermit, a pedlar: nothing prowls here
 	return res
+
+## A chunk generator for `terrain` (biome `biome`'s sliders over it, when given), seeded with `sd`: the map's own
+## settings when it is the map's terrain, else that terrain's look and sliders with the rest (seed, objects,
+## loot, style...) from the map.
+static func _chunk_gen(cfg: Dictionary, base_terrain: String, terrain: String, biome: String, sd: int):
+	var t: Dictionary = Adventure.terrain_info(terrain)
+	var g := MapGenerator.new()
+	var own := terrain == "underdark" or Adventure.WATER_TERRAINS.has(terrain) or Adventure.LAND_TERRAINS.has(terrain)
+	g.s = MapGenerator.defaults_for("cave" if terrain == "underdark" else ("forest" if own else terrain))
+	if terrain == base_terrain:
+		g.s.merge(cfg, true)
+	else:
+		for k in cfg:
+			if not k in ["terrain", "obstacles", "difficult", "water", "pits", "cover", "habitat"]:
+				g.s[k] = cfg[k]
+		g.s.terrain = terrain
+		if own:
+			# The Underdark, the sea's terrains and the Adventure-only lands aren't generator terrains: their
+			# sliders are their own.
+			g.s.terrain = "cave" if terrain == "underdark" else "forest"
+			for k in ["obstacles", "difficult", "water", "pits", "cover"]:
+				g.s[k] = t[k]
+	var tweak: Dictionary = Adventure.BIOMES.get(biome, {}).get("set", {})
+	for k in tweak:
+		g.s[k] = tweak[k]
+	g.w = CHUNK
+	g.h = CHUNK
+	g.rng.seed = sd
+	g.cells = PackedByteArray()
+	g.cells.resize(CHUNK * CHUNK)
+	g.ground = PackedByteArray()
+	g.ground.resize(CHUNK * CHUNK)
+	return g
+
+## Generation 2: mix the looks of the biomes that meet in chunk `ck` (built in `g` as its own biome). Each cell
+## takes the biome Adventure.cell_biome gives it: open country of another biome takes that biome's layout (its
+## trees or rocks, pools and rough ground, from a second chunk built with its sliders), and every cell takes its
+## biome's colours; a pine wood's walls are trees. Returns a mask of the cells whose colours are set here.
+static func _blend(g, st: Dictionary, ck: Vector2i, cfg: Dictionary, base_terrain: String, field := Callable()) -> PackedByteArray:
+	var mask := PackedByteArray()
+	var bs := Adventure.chunk_biomes(st, ck)
+	var own: String = bs[0]
+	var own_walls := str(Adventure.BIOMES.get(own, {}).get("walls", ""))
+	if bs.size() == 1 and own_walls == "":
+		return mask
+	mask.resize(CHUNK * CHUNK)
+	var base_theme := str(Adventure.terrain_info(base_terrain).get("theme", ""))
+	var alt := {}
+	var codes := {}
+	var code_of := func(theme: String) -> int:
+		var bi := MapGenerator.BIOME_THEMES.find(theme)
+		return MapGenerator.G_NONE if theme == base_theme or bi < 0 else MapGenerator.G_BIOME + bi
+	var o := ck * CHUNK
+	for y in CHUNK:
+		for x in CHUNK:
+			var i := y * CHUNK + x
+			var b := own if bs.size() == 1 else Adventure.cell_biome(st, o.x + x, o.y + y)
+			var bt := Adventure.biome_terrain(st, b)
+			var info := Adventure.terrain_info(bt)
+			if str(info.get("layout", "")) != "outdoor":
+				b = own   # a cave patch next door changes nothing up here
+				bt = Adventure.biome_terrain(st, b)
+				info = Adventure.terrain_info(bt)
+			if b != own:
+				if not alt.has(b):
+					var ag = _chunk_gen(cfg, base_terrain, bt, b, hash([int(cfg.get("seed", 0)), ck.x, ck.y, b, "blend"]))
+					_outdoor_chunk(ag, field, str(info.get("theme", "")) == "badlands")
+					alt[b] = ag.cells
+				g.cells[i] = alt[b][i]
+			if not codes.has(b):
+				codes[b] = [code_of.call(str(info.get("theme", ""))), code_of.call(str(Adventure.BIOMES.get(b, {}).get("walls", info.get("theme", ""))))]
+			var cc: Array = codes[b]
+			g.ground[i] = int(cc[1]) if g.cells[i] == WALL else int(cc[0])
+			mask[i] = 1
+	return mask
 
 ## Where a gathering node of kind `k` goes in chunk generator `g` (objects `objs` already placed), or (-1, -1):
 ## open ground clear of props and paths, an ore vein against rock, clay beside water.
@@ -1286,11 +1707,12 @@ static func _node_spot(g, rng: RandomNumberGenerator, k: String, objs: Array) ->
 ## lakes and rivers become water; beaches are cleared to sand, with a palm here and there. In caves (`cave`)
 ## lakes and rivers fill only the open passages, while the sea cuts through. `snowy`: an arctic shore, snow
 ## rather than sand.
-static func _waters(g, st: Dictionary, ck: Vector2i, cave: bool, snowy: bool) -> void:
+static func _waters(g, st: Dictionary, ck: Vector2i, cave: bool, snowy: bool) -> Array:
 	var dry := Adventure.dry_rects(st, ck)
 	var base := ck * CHUNK
 	var gone := {}
 	var sand: Array = []
+	var lakes: Array = []   # lake squares (not rivers, not the sea), for winter ice (_season)
 	var any := false
 	for y in CHUNK:
 		for x in CHUNK:
@@ -1319,8 +1741,10 @@ static func _waters(g, st: Dictionary, ck: Vector2i, cave: bool, snowy: bool) ->
 					g.gset(p, MapGenerator.G_NONE)
 					gone[p] = true
 					any = true
+					if k == Adventure.W_LAKE:
+						lakes.append(p)
 	if not any:
-		return
+		return lakes
 	g.props = g.props.filter(func(pr):
 		for dx in int(pr.get("w", 1)):
 			for dy in int(pr.get("h", 1)):
@@ -1329,11 +1753,12 @@ static func _waters(g, st: Dictionary, ck: Vector2i, cave: bool, snowy: bool) ->
 		return true)
 	# Palms on the beach, back from the water's edge.
 	if snowy or cave:
-		return
+		return lakes
 	for p in sand:
 		if g.rng.randf() < 0.035 and g._at(p) == FLOOR and not g._near(p, EngineBase.WATER, 1) and not g._near(p, WALL, 1):
 			g._put(p, WALL)
 			g.prop("palm", p.x, p.y)
+	return lakes
 
 ## A road through the wilds (an ambush start): two rows of packed dirt along the chunk's middle, where a town's
 ## streets run, so it leads straight into the first town; the verges either side cleared.
@@ -1348,6 +1773,234 @@ static func _road_chunk(g) -> void:
 				g.gset(p, MapGenerator.G_DIRT)
 				g.keep_clear[p] = true
 	g.props = g.props.filter(func(p): return int(p.y) + int(p.get("h", 1)) <= r0 - 1 or int(p.y) > r0 + 2)
+
+## World generation 3: lay the roads that pass near chunk `ck` (Adventure.roads_near) over its ground. Each cell
+## within Adventure.ROAD_HALF of a road's middle line (bent a little by the river-bend noise, never near a town) is
+## road: packed earth, cobbles by a city, flagstones in dwarf country; over a river, a lake or the sea it is a
+## timber bridge deck with railings over the water beside it, and through shallows a ford (difficult terrain).
+## The verge is cleared of trees and rocks (in caves the road is a tunnel). Then the chunk's signposts and its
+## waystation, if any. Every cell is worked out from world coordinates, so roads run on across chunk edges.
+## Returns {"objects": map-file objects (signposts, a milestone shrine), "npcs": [an innkeeper], "sites": [a
+## roadside inn], "quiet": true when an inn stands here}.
+static func _roads(g, st: Dictionary, ck: Vector2i, cave: bool) -> Dictionary:
+	var out := {"objects": [], "npcs": [], "sites": []}
+	var roads := Adventure.roads_near(st, ck)
+	if roads.is_empty():
+		return out
+	var base := ck * CHUNK
+	var area := Rect2(Vector2(base), Vector2(CHUNK, CHUNK)).grow(Adventure.ROAD_VERGE + Adventure.ROAD_BEND + 1.0)
+	var segs: Array = []   # [a, b, bend, road, box]
+	for e in roads:
+		var pts: PackedVector2Array = e.pts
+		var amp: PackedFloat32Array = e.amp
+		for j in pts.size() - 1:
+			var sb := Rect2(pts[j], Vector2.ZERO).expand(pts[j + 1])
+			if sb.intersects(area):
+				segs.append([pts[j], pts[j + 1], (amp[j] + amp[j + 1]) * 0.5, e, sb.grow(Adventure.ROAD_VERGE + Adventure.ROAD_BEND + 0.5)])
+	if segs.is_empty():
+		return out
+	var wseed := int(st.get("set", {}).get("seed", 0))
+	var bend: FastNoiseLite = Adventure._noises(wseed)[5]
+	var dry := Adventure.dry_rects(st, ck)
+	var dwarf := str(st.get("set", {}).get("style", "human")) == "dwarf"
+	var changed := {}
+	var rails: Array = []
+	for y in CHUNK:
+		for x in CHUNK:
+			var p := Vector2(base.x + x + 0.5, base.y + y + 0.5)
+			var bv := Vector2(bend.get_noise_2d(p.x, p.y), bend.get_noise_2d(p.x - 733.0, p.y + 291.0))
+			var best := INF
+			var be: Dictionary = {}
+			for sg in segs:
+				if not (sg[4] as Rect2).has_point(p):
+					continue
+				var q: Vector2 = p + bv * float(sg[2])
+				var d := q.distance_to(Geometry2D.get_closest_point_to_segment(q, sg[0], sg[1]))
+				if d < best:
+					best = d
+					be = sg[3]
+			if best >= Adventure.ROAD_VERGE:
+				continue
+			var c := Vector2i(x, y)
+			var v: int = g._at(c)
+			if best < Adventure.ROAD_HALF:
+				var wk := Adventure.water_kind(st, base.x + x, base.y + y, dry) if v == EngineBase.WATER else Adventure.W_LAND
+				if wk == Adventure.W_SHALLOW:
+					g._put(c, DIFFICULT)   # a ford: wade across, no swimming
+					g.gset(c, MapGenerator.G_ROAD)
+				elif wk in [Adventure.W_SEA, Adventure.W_LAKE, Adventure.W_RIVER]:
+					g._put(c, FLOOR)       # a bridge deck
+					g.gset(c, MapGenerator.G_PLANK)
+				else:
+					g._put(c, FLOOR)
+					g.gset(c, _road_mat(st, be, p, dwarf))
+				g.keep_clear[c] = true
+				changed[c] = true
+			elif v == EngineBase.WATER:
+				if best < 1.9 and Adventure.water_kind(st, base.x + x, base.y + y, dry) in [Adventure.W_SEA, Adventure.W_LAKE, Adventure.W_RIVER]:
+					rails.append(c)
+			elif not cave and (v == WALL or v == PIT):
+				g._put(c, FLOOR)
+				changed[c] = true
+	if not changed.is_empty():
+		g.props = g.props.filter(func(pr):
+			for dx in int(pr.get("w", 1)):
+				for dy in int(pr.get("h", 1)):
+					if changed.has(Vector2i(int(pr.x) + dx, int(pr.y) + dy)):
+						return false
+			return true)
+	for c in rails:
+		g.prop("rail", c.x, c.y)
+	# A waystation: a roadside inn, or a milestone shrine that reads like a signpost.
+	var way := Adventure.road_way(st, ck)
+	if not way.is_empty():
+		if str(way.kind) != "inn" or not _way_inn(g, st, ck, way, out):
+			var e: Dictionary = way.road
+			var picks: Array = Adventure._towns_ahead(st, e, float(way.s), true) + Adventure._towns_ahead(st, e, float(way.s), false)
+			var cands: Array = Adventure._post_cands(way.at, way.dir).filter(func(q): return Adventure._chunk_of(Vector2(q)) == ck)
+			var lines := Adventure._sign_text(st, picks, way.at)
+			_put_post(g, ck, cands, "waymark", "Milestone shrine", "A weathered stone shrine to the gods of the road, carved with the miles:\n" + "\n".join(lines), out)
+	for post in Adventure.road_posts(st, ck):
+		_put_post(g, ck, post.cands, "signpost", "Signpost", "The signpost reads:\n" + "\n".join(post.lines), out)
+	return out
+
+## What a road is paved with near world point p on road e: flagstones in dwarf country and cobbles by a city,
+## within 70 squares of either town it joins; packed earth elsewhere.
+static func _road_mat(st: Dictionary, e: Dictionary, p: Vector2, dwarf: bool) -> int:
+	for t in [e.a, e.b]:
+		if p.distance_to(Adventure._town_centre(st, t)) < 70.0:
+			# World generation 5: the town's own people paves its road (dwarves in flagstone).
+			if Adventure.peoples_on(st):
+				dwarf = Adventure.town_people(st, t) == "dwarf"
+			if dwarf:
+				return MapGenerator.G_FLAG
+			if Adventure.town_size(st, t) == "city":
+				return MapGenerator.G_COBBLE
+	return MapGenerator.G_ROAD
+
+## Put a readable post (MapObjects "signpost" or "waymark") on the first of world cells `cands` that is open
+## ground beside the road in chunk `ck`.
+static func _put_post(g, ck: Vector2i, cands: Array, k: String, nm: String, text: String, out: Dictionary) -> void:
+	var cov := {}
+	for p in g.props:
+		for dx in int(p.get("w", 1)):
+			for dy in int(p.get("h", 1)):
+				cov[Vector2i(int(p.x) + dx, int(p.y) + dy)] = true
+	for o in out.objects:
+		cov[Vector2i(int(o.x), int(o.y))] = true
+	for q in cands:
+		var c: Vector2i = q - ck * CHUNK
+		if not g._in(c) or c.x < 1 or c.y < 1 or c.x > CHUNK - 2 or c.y > CHUNK - 2:
+			continue
+		if g._at(c) != FLOOR or g.keep_clear.has(c) or cov.has(c):
+			continue
+		g._put(c, WALL)
+		g.keep_clear[c] = true
+		out.objects.append({"k": k, "x": c.x, "y": c.y, "under": FLOOR, "name": nm, "greet": text.substr(0, 590), "nid": "%s%d,%d" % [k.substr(0, 1), q.x, q.y],
+			"role": k, "icon": "scroll", "color": "#8a6a3a"})
+		return
+
+## A roadside inn beside the road at waystation `way` in chunk `ck`: a house with beds to let, facing the road,
+## its door path cleared, an innkeeper inside who knows the miles to the towns down the road. Its site counts as
+## an inn for rests. False (nothing built) when no room beside the road could be found.
+static func _way_inn(g, st: Dictionary, ck: Vector2i, way: Dictionary, out: Dictionary) -> bool:
+	var base := ck * CHUNK
+	var at: Vector2 = way.at - Vector2(base)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([int(st.get("set", {}).get("seed", 0)), ck.x, ck.y, "wayinn"])
+	# Every spot in the chunk where a 7 × 6 house fits clear of the road (2 squares off it) and off the water,
+	# the nearest to the waystation's point of the road first.
+	var road_cells: Array = []
+	for q in g.keep_clear:
+		if g._in(q) and g.gat(q) in [MapGenerator.G_ROAD, MapGenerator.G_COBBLE, MapGenerator.G_FLAG, MapGenerator.G_PLANK]:
+			road_cells.append(q)
+	if road_cells.is_empty():
+		return false
+	var rect := Rect2i()
+	var bd := INF
+	for size in [Vector2i(7, 6), Vector2i(6, 7)]:
+		for y0 in range(0, CHUNK - size.y + 1):
+			for x0 in range(0, CHUNK - size.x + 1):
+				var r := Rect2i(x0, y0, size.x, size.y)
+				var d := Vector2(r.get_center()).distance_to(at)
+				if d >= bd:
+					continue
+				var ok := true
+				for yy in range(y0 - 2, r.end.y + 2):
+					for xx in range(x0 - 2, r.end.x + 2):
+						var q := Vector2i(xx, yy)
+						if g._in(q) and (g.keep_clear.has(q) or (r.has_point(q) and g._at(q) == EngineBase.WATER)):
+							ok = false
+							break
+					if not ok:
+						break
+				if ok:
+					bd = d
+					rect = r
+	if bd == INF:
+		return false
+	# The door faces the road: the side toward the nearest road square.
+	var rc := Vector2(rect.get_center())
+	var near_q: Vector2i = road_cells[0]
+	for q in road_cells:
+		if Vector2(q).distance_squared_to(rc) < Vector2(near_q).distance_squared_to(rc):
+			near_q = q
+	var v := Vector2(near_q) - rc
+	var face := ("east" if v.x > 0 else "west") if absf(v.x) > absf(v.y) else ("south" if v.y > 0 else "north")
+	var horiz := face in ["north", "south"]
+	var style := str(g.s.get("style", "human"))
+	if not StructureBuilder.STYLE_MATS.has(style):
+		style = "human"
+	var clear := rect.grow(1).intersection(Rect2i(0, 0, CHUNK, CHUNK))
+	for yy in range(clear.position.y, clear.end.y):
+		for xx in range(clear.position.x, clear.end.x):
+			g._put(Vector2i(xx, yy), FLOOR)
+	g.props = g.props.filter(func(pr): return not clear.intersects(Rect2i(int(pr.x), int(pr.y), int(pr.get("w", 1)), int(pr.get("h", 1)))))
+	g.labels = g.labels.filter(func(l): return not clear.has_point(Vector2i(floori(float(l.x)), floori(float(l.y)))))
+	# The way from the door to the road.
+	var step := {"north": Vector2i(0, -1), "south": Vector2i(0, 1), "west": Vector2i(-1, 0), "east": Vector2i(1, 0)}[face] as Vector2i
+	for u in (range(rect.position.x, rect.end.x) if horiz else range(rect.position.y, rect.end.y)):
+		var q: Vector2i = (Vector2i(u, rect.position.y if face == "north" else rect.end.y - 1) if horiz else Vector2i(rect.position.x if face == "west" else rect.end.x - 1, u)) + step
+		for k in 6:
+			if not g._in(q) or g.keep_clear.has(q):
+				break
+			if g._at(q) in [WALL, PIT, DIFFICULT]:
+				g._put(q, FLOOR)
+			q += step
+	var nl: int = g.labels.size()
+	StructureBuilder.building(g, rect, face, "house", style, StructureBuilder.STYLE_MATS[style])
+	var info: Dictionary = TavernGenerator.make_info(rng, style)
+	var nm := str(info.name)
+	if g.labels.size() > nl:
+		g.labels[nl].text = nm
+	else:
+		g.label(nm, rect.position.x + rect.size.x / 2.0, float(rect.end.y) - 0.5 if face == "north" else float(rect.position.y) + 0.5, "shop", "")
+	out.sites.append({"i": "w", "kind": "inn", "shop": "", "name": nm, "town": "", "rect": rect})
+	out.quiet = true
+	# The innkeeper, inside.
+	var cov := {}
+	for pr in g.props:
+		for dx in int(pr.get("w", 1)):
+			for dy in int(pr.get("h", 1)):
+				cov[Vector2i(int(pr.x) + dx, int(pr.y) + dy)] = true
+	var spot := Vector2i(-1, -1)
+	var sbd := 1 << 30
+	for yy in range(rect.position.y + 1, rect.end.y - 1):
+		for xx in range(rect.position.x + 1, rect.end.x - 1):
+			var q := Vector2i(xx, yy)
+			var d := (q - rect.get_center()).length_squared()
+			if g._at(q) == FLOOR and not cov.has(q) and d < sbd:
+				sbd = d
+				spot = q
+	if spot.x < 0:
+		return true
+	var e: Dictionary = way.road
+	var lines := Adventure._sign_text(st, Adventure._towns_ahead(st, e, float(way.s), true) + Adventure._towns_ahead(st, e, float(way.s), false), way.at)
+	var who := NameGen.person(rng, style)
+	out.npcs.append({"k": "npc", "x": spot.x, "y": spot.y, "name": str(who.name), "title": "Innkeeper", "role": "waykeeper",
+		"nid": "w%d,%d:innkeeper" % [ck.x, ck.y], "icon": "mug", "color": "#a0522d",
+		"greet": ("Welcome to %s! A bed for the night, a hot meal, and walls between you and the dark. Safe to rest here. Down the road: %s." % [nm, "; ".join(lines)]).substr(0, 590)})
+	return true
 
 ## The rock around a wild start's Underdark caves (world rect `r`; this chunk's world corner `base`): two
 ## squares of solid wall along every side, but for the cave mouth: a 3-square gap in the middle of the west
@@ -1364,9 +2017,16 @@ static func _seal_underdark(g, r: Rect2i, base: Vector2i) -> void:
 				g._put(Vector2i(x, y), WALL)
 	g.props = g.props.filter(func(p): return not g.keep_clear.has(Vector2i(int(p.x), int(p.y))))
 
+## The sign over a gnome mine's mouth (mouth chunk ck): "The <clan> Mines", for a wild start's mine or a pocket.
+static func _mine_name(st: Dictionary, ck: Vector2i) -> String:
+	if Adventure._start_site(st, ck) == "mouth":
+		return "The %s Mines" % str(Quests.start_npc(st, "gnome").clan)
+	var pk := Adventure.pocket_at(st, ck)
+	return ("The %s Mines" % str(pk.clan)) if not pk.is_empty() else "The Mines"
+
 ## Open ground before the cave mouth (the chunk west of the caves): a clear way to the gap in the rock on the
-## east edge, with boulders either side of it.
-static func _mouth_chunk(g) -> void:
+## east edge, with boulders either side of it, and the mine's name `title` on a sign.
+static func _mouth_chunk(g, title: String) -> void:
 	for x in range(8, CHUNK):
 		for y in range(8, 13):
 			var p := Vector2i(x, y)
@@ -1379,7 +2039,7 @@ static func _mouth_chunk(g) -> void:
 		g._put(p, WALL)
 		g.prop("stone", p.x, p.y)
 	g.props = g.props.filter(func(p): return str(p.k) == "stone" or not Rect2i(8, 7, CHUNK - 8, 7).has_point(Vector2i(int(p.x), int(p.y))))
-	g.label("Cave to the Underdark", 15.0, 12.5, "place", "")
+	g.label(title, 15.0, 12.5, "place", "")
 
 ## A goblin camp in the middle of the chunk: a ring of cleared, trampled ground inside a log palisade with two
 ## gates, tents around a fire, bedrolls, a banner and the plunder. Returns {"gates": [cells just inside each
@@ -1470,17 +2130,85 @@ static func _camp_chunk(g) -> Dictionary:
 	return {"gates": gates, "hoard": hoard}
 
 ## Open country: clumps of trees or boulders, pools, rough ground, pits and cover, as the terrain's sliders say.
-static func _outdoor_chunk(g) -> void:
+## `field` (world generation 4): how thick the trees grow at a chunk cell, 0 to 1 (Adventure.woods_at). Trees
+## then gather into groves and leave clearings, and the chunk's own scatter of pools, rough ground and lone
+## trees is about half as thick; `rocky` (the badlands): the thick patches are boulder fields.
+static func _outdoor_chunk(g, field := Callable(), rocky := false) -> void:
 	g.cells.fill(FLOOR)
-	for i in g._density(float(g.s.obstacles), 0.06):
+	if not field.is_valid():
+		for i in g._density(float(g.s.obstacles), 0.06):
+			var c: Vector2i = g._random_cell_of([FLOOR])
+			if c.x >= 0:
+				g._blob(c, g.rng.randf_range(0.6, 2.2), WALL, [FLOOR])
+		g._overlays([FLOOR])
+		return
+	var n: int = g._density(float(g.s.obstacles), 0.06)
+	for i in int(n * 1.8):
 		var c: Vector2i = g._random_cell_of([FLOOR])
-		if c.x >= 0:
-			g._blob(c, g.rng.randf_range(0.6, 2.2), WALL, [FLOOR])
+		if c.x < 0:
+			continue
+		var f: float = field.call(c)
+		if g.rng.randf() >= pow(f, 1.3):
+			continue
+		if rocky and f > 0.6:
+			# A boulder field: small rocks and rubble.
+			g._blob(c, g.rng.randf_range(0.4, 1.0), WALL, [FLOOR])
+			g._blob(c + Vector2i(g.rng.randi_range(-2, 2), g.rng.randi_range(-2, 2)), g.rng.randf_range(0.6, 1.4), DIFFICULT, [FLOOR])
+		else:
+			g._blob(c, g.rng.randf_range(0.6, 2.2) * (0.8 + 0.5 * f), WALL, [FLOOR])
+	var keep := {}
+	for k in ["water", "difficult", "pits", "cover"]:
+		keep[k] = g.s[k]
+		g.s[k] = float(g.s[k]) * 0.5
 	g._overlays([FLOOR])
+	for k in keep:
+		g.s[k] = keep[k]
+
+## World generation 4: the cliffs of chunk ck's ridges (Adventure.ridge_mask) as rock, in the chunk's own look; its
+## passes cleared of trees; scree (rough ground) at the cliffs' feet. Returns `blended` (the border-mix mask) with
+## the cliff squares taken out of it.
+static func _ridges(g, st: Dictionary, ck: Vector2i, blended: PackedByteArray) -> PackedByteArray:
+	var clear := Adventure.pass_clear(st, ck)
+	if clear.size() == CHUNK * CHUNK:
+		for i in CHUNK * CHUNK:
+			if clear[i] and g.cells[i] == WALL:
+				g.cells[i] = FLOOR
+	var m := Adventure.ridge_mask(st, ck)
+	if m.is_empty():
+		return blended
+	var mixed: bool = blended.size() == g.ground.size()
+	for i in CHUNK * CHUNK:
+		if m[i]:
+			g.cells[i] = WALL
+			g.ground[i] = MapGenerator.G_NONE
+			if mixed:
+				blended[i] = 0
+	var o := ck * CHUNK
+	var cliff := func(x: int, y: int) -> bool:
+		if x >= 0 and y >= 0 and x < CHUNK and y < CHUNK:
+			return m[y * CHUNK + x] == 1
+		return Adventure.cliff_at(st, o + Vector2i(x, y))
+	for y in CHUNK:
+		for x in CHUNK:
+			var i := y * CHUNK + x
+			if m[i] or g.cells[i] != FLOOR:
+				continue
+			var d := 3
+			for dy in range(-2, 3):
+				for dx in range(-2, 3):
+					if maxi(absi(dx), absi(dy)) < d and cliff.call(x + dx, y + dy):
+						d = maxi(absi(dx), absi(dy))
+			if d > 2:
+				continue
+			var roll := absi(hash(Vector3i(o.x + x, o.y + y, 7177))) % 100
+			if (d == 1 and roll < 55) or (d == 2 and roll < 18):
+				g.cells[i] = DIFFICULT
+	return blended
 
 ## Caves: smoothed random rock (open at the chunk's edges), with a winding tunnel from the middle of the chunk
-## to the middle of each edge so neighbouring chunks meet.
-static func _cave_chunk(g) -> void:
+## to the middle of each edge so neighbouring chunks meet. `ports` (world generation 4, Adventure.cave_ports):
+## the openings on each edge instead, which the chunk across the edge shares; a tunnel runs to each.
+static func _cave_chunk(g, ports := {}) -> void:
 	var w: int = g.w
 	var h: int = g.h
 	var fill := lerpf(0.4, 0.55, float(g.s.obstacles))
@@ -1505,7 +2233,24 @@ static func _cave_chunk(g) -> void:
 				nxt[y * w + x] = WALL if n >= 5 else (FLOOR if n <= 3 else g.cells[y * w + x])
 		g.cells = nxt
 	var mid := Vector2i(w / 2, h / 2)
-	for target in [Vector2i(w / 2, 0), Vector2i(w / 2, h - 1), Vector2i(0, h / 2), Vector2i(w - 1, h / 2)]:
+	var targets: Array = [Vector2i(w / 2, 0), Vector2i(w / 2, h - 1), Vector2i(0, h / 2), Vector2i(w - 1, h / 2)]
+	var mouths: Array = []
+	if not ports.is_empty():
+		targets = []
+		for side in ["n", "s", "w", "e"]:
+			for pt in ports.get(side, []):
+				var cells: Array = []
+				for k in int(pt[1]):
+					var a := int(pt[0]) + k
+					match side:
+						"n": cells.append_array([Vector2i(a, 0), Vector2i(a, 1)])
+						"s": cells.append_array([Vector2i(a, h - 1), Vector2i(a, h - 2)])
+						"w": cells.append_array([Vector2i(0, a), Vector2i(1, a)])
+						"e": cells.append_array([Vector2i(w - 1, a), Vector2i(w - 2, a)])
+				mouths.append_array(cells)
+				var c := int(pt[0]) + int(pt[1]) / 2
+				targets.append({"n": Vector2i(c, 0), "s": Vector2i(c, h - 1), "w": Vector2i(0, c), "e": Vector2i(w - 1, c)}[side])
+	for target in targets:
 		var p: Vector2i = mid
 		var guard := 0
 		while p != target and guard < 200:
@@ -1523,12 +2268,15 @@ static func _cave_chunk(g) -> void:
 			p = Vector2i(clampi(p.x, 0, w - 1), clampi(p.y, 0, h - 1))
 		g._put(target, FLOOR)
 	g._overlays([FLOOR])
+	# The openings stay open (the chunk across the edge has the same ones).
+	for q in mouths:
+		g._put(q, FLOOR)
 
 ## Town streets: a crossroads through the middle of every chunk (so streets run on from chunk to chunk), with a
 ## building or an open yard in each of the four blocks between them.
 ## `fixed` (Adventure towns): what stands in each block (NW, NE, SW, SE; see Adventure.TOWN_KINDS), and the shops
 ## and inn among them are returned as sites of town `town` ({"i", "kind", "shop", "name", "town", "rect"}).
-static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
+static func _town_chunk(g, fixed: Array = [], town := "", people := "", walls: Array = []) -> Array:
 	var sites: Array = []
 	var style := str(g.s.get("style", "human"))
 	if not StructureBuilder.STYLE_MATS.has(style):
@@ -1550,6 +2298,18 @@ static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
 	var q := r0   # block size along each axis
 	var blocks: Array = [[Rect2i(0, 0, q, q), ["south", "east"]], [Rect2i(r0 + 2, 0, w - r0 - 2, q), ["south", "west"]],
 		[Rect2i(0, r0 + 2, q, h - r0 - 2), ["north", "east"]], [Rect2i(r0 + 2, r0 + 2, w - r0 - 2, h - r0 - 2), ["north", "west"]]]
+	# A city wall along the town's outer edges (world generation 5): the blocks step back from it.
+	for bl in blocks:
+		var br: Rect2i = bl[0]
+		if "west" in walls and br.position.x == 0:
+			br = br.grow_individual(-1, 0, 0, 0)
+		if "north" in walls and br.position.y == 0:
+			br = br.grow_individual(0, -1, 0, 0)
+		if "east" in walls and br.end.x == w:
+			br = br.grow_individual(0, 0, -1, 0)
+		if "south" in walls and br.end.y == h:
+			br = br.grow_individual(0, 0, 0, -1)
+		bl[0] = br
 	var built := float(g.s.get("obstacles", 0.6))
 	for bi in blocks.size():
 		var bl: Array = blocks[bi]
@@ -1563,43 +2323,35 @@ static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
 		if r.size.x >= 9 and r.size.y >= 9 and g.rng.randf() < 0.15:
 			kinds = ["chapel"]
 		var kind: String = kinds[g.rng.randi() % kinds.size()]
-		if want != "":
-			# An inn is a house with beds to let; a curio shop is built like any shop.
-			kind = {"inn": "house", "magic": "shop", "bazaar": "shop"}.get(want, want)
-		var sz: Array = StructureBuilder.SIZES.get(kind, [5, 7, 5, 6])
-		if want == "bazaar":
-			sz = [8, 12, 7, 10]   # a grand bazaar fills its block (along, depth: clipped to the block below)
-		var along := mini(g.rng.randi_range(int(sz[0]), int(sz[1])), (r.size.x if side in ["north", "south"] else r.size.y) - 1)
-		var depth := mini(g.rng.randi_range(int(sz[2]), int(sz[3])), (r.size.y if side in ["north", "south"] else r.size.x) - 1)
-		if along < 5 or depth < 5:
+		# Shops, an inn, a market-quarter shop "<kind>@<people>" (TownLayouts.site_building names them).
+		var made: Dictionary = TownLayouts.site_building(g, want if want != "" else kind, r, side, people, town, want != "")
+		if made.is_empty():
 			_yard(g, r)
 			continue
-		var bw := along if side in ["north", "south"] else depth
-		var bh := depth if side in ["north", "south"] else along
-		# Flush against the street it faces, a step back from the other one.
-		var bx := r.position.x + (r.size.x - bw) / 2
-		var by := r.position.y + (r.size.y - bh) / 2
-		match side:
-			"south": by = r.end.y - bh
-			"north": by = r.position.y
-			"east": bx = r.end.x - bw
-			"west": bx = r.position.x
-		var nl: int = g.labels.size()
-		var made: Dictionary = StructureBuilder.building(g, Rect2i(bx, by, bw, bh), side, kind, style, mats)
-		if want == "inn" or Adventure.SHOP_OF.has(want):
-			var nm := str(made.get("name", ""))
-			if want == "inn":
-				nm = str(TavernGenerator.make_info(g.rng, style).name)
-			elif want == "magic":
-				nm = "%s's Curios" % NameGen.first_name(g.rng, NameGen.race_for(g.rng, style))
-			elif want == "bazaar":
-				nm = "Grand Bazaar of %s" % town if town != "" else "Grand Bazaar"
-			if g.labels.size() > nl:
-				g.labels[nl].text = nm
-			else:
-				var rr := Rect2i(bx, by, bw, bh)
-				g.label(nm, rr.position.x + rr.size.x / 2.0, float(rr.end.y) - 0.5 if side == "north" else float(rr.position.y) + 0.5, "shop", "")
-			sites.append({"i": bi, "kind": want, "shop": str(Adventure.SHOP_OF.get(want, "")), "name": nm, "town": town, "rect": Rect2i(bx, by, bw, bh)})
+		if made.has("site"):
+			var site: Dictionary = made.site
+			site.i = bi
+			sites.append(site)
+	# The city wall, with gateposts where the streets go through.
+	if not walls.is_empty():
+		var wall_cells: Array = []
+		for i in w:
+			if "north" in walls:
+				wall_cells.append(Vector2i(i, 0))
+			if "south" in walls:
+				wall_cells.append(Vector2i(i, h - 1))
+			if "west" in walls:
+				wall_cells.append(Vector2i(0, i))
+			if "east" in walls:
+				wall_cells.append(Vector2i(w - 1, i))
+		for c in wall_cells:
+			var along_i: int = c.x if c.y == 0 or c.y == h - 1 else c.y
+			if along_i == r0 or along_i == r0 + 1:
+				continue
+			g._put(c, WALL)
+			g.gset(c, MapGenerator.G_COBBLE)
+			if along_i == r0 - 1 or along_i == r0 + 2:
+				g.prop("gatepost", c.x, c.y)
 	# Trees and a few rough patches between the buildings.
 	for i in g._density(float(g.s.get("cover", 0.3)), 0.03):
 		var c: Vector2i = g._random_cell_of([FLOOR])
@@ -1618,6 +2370,65 @@ static func _town_chunk(g, fixed: Array = [], town := "") -> Array:
 			g._put(k, FLOOR)
 	return sites
 
+## Docks (world generation 5): where chunk `ck` lies beside a town whose people builds them (TownPeoples rule
+## "docks": human) and open water starts within 11 squares of the town's edge, a plank pier 2 squares wide runs
+## out from the town's edge (beside its street, not on it) to 5 squares past the shore, railed over the water,
+## with crates at its head. Returns whether one was built.
+static func _docks(g, st: Dictionary, ck: Vector2i) -> bool:
+	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+		var t := Adventure.town_of(st, ck + d)
+		if t == Adventure.NO_TOWN or not TownPeoples.has_rule(Adventure.town_people(st, t), "docks"):
+			continue
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([Adventure._seed(st), ck.x, ck.y, "docks"])
+		# u runs along the shared edge, k out from it into this chunk.
+		var at := func(u: int, k: int) -> Vector2i:
+			match d:
+				Vector2i(1, 0): return Vector2i(CHUNK - 1 - k, u)
+				Vector2i(-1, 0): return Vector2i(k, u)
+				Vector2i(0, 1): return Vector2i(u, CHUNK - 1 - k)
+			return Vector2i(u, k)
+		for o in ([4, 14] if rng.randf() < 0.5 else [14, 4]):
+			var start := -1
+			for k in 12:
+				if g._at(at.call(o, k)) == EngineBase.WATER and g._at(at.call(o + 1, k)) == EngineBase.WATER:
+					start = k
+					break
+			if start < 0:
+				continue
+			var end := mini(start + 5, CHUNK - 2)
+			# Open water all the way out (a pier, not a bridge over a stream).
+			var open := end - start >= 5
+			for k in range(start, end + 1):
+				if g._at(at.call(o, k)) != EngineBase.WATER or g._at(at.call(o + 1, k)) != EngineBase.WATER:
+					open = false
+			# Never cut through a ridge's cliff on the way down to the water.
+			for k in start:
+				for u in [o, o + 1]:
+					if Adventure.cliff_at(st, ck * CHUNK + at.call(u, k)):
+						open = false
+			if not open:
+				continue
+			var deck := {}
+			for k in end + 1:
+				for u in [o, o + 1]:
+					var c: Vector2i = at.call(u, k)
+					g._put(c, FLOOR)
+					g.gset(c, MapGenerator.G_PLANK)
+					g.keep_clear[c] = true
+					deck[c] = true
+			g.props = g.props.filter(func(pr): return not deck.has(Vector2i(int(pr.x), int(pr.y))))
+			for k in range(start, end + 1):
+				for u in [o - 1, o + 2]:
+					var c: Vector2i = at.call(u, k)
+					if g._in(c) and g._at(c) == EngineBase.WATER:
+						g.prop("rail", c.x, c.y)
+			var head: Vector2i = at.call(o, end)
+			g.prop("crate", head.x, head.y)
+			g.label("Docks", float(at.call(o, start).x) + 1.0, float(at.call(o, start).y) + 0.5, "place", "")
+			return true
+	return false
+
 ## An open yard: a well, a cart or a few crates, the rest grass.
 static func _yard(g, r: Rect2i) -> void:
 	var c := r.get_center()
@@ -1634,6 +2445,204 @@ static func _yard(g, r: Rect2i) -> void:
 				g.prop("crate" if g.rng.randf() < 0.6 else "barrel", c.x + d.x, c.y + d.y)
 		_:
 			pass
+
+# ================================================================ seasons on the ground (world generation 8)
+
+## The calendar's season shows on the land (st.season: 0 Spring .. 3 Winter, set by the Session from the calendar):
+##   Winter - snow lies on open ground in the mild lands (not the arctic, which is snowy all year), and lakes freeze
+##            for up to ICE_EDGE squares out from their shores. Ice is difficult terrain anyone can walk on. Lakes
+##            differ (a low noise across the world): some freeze solid, some all thin, most a mix; thin ice is a
+##            MapObjects "thin_ice" that breaks like an object, and in rare patches "brittle_ice" breaks in a chain.
+##   Autumn - fallen leaves over most of the ground in woods and marshes.
+##   Spring - flowers here and there and wet, muddy patches in the mild lands but the badlands (look only).
+##   Summer - the land as it is.
+## Only ground codes change, and lake squares that turn to ice (WATER -> DIFFICULT); biomes, danger and everything
+## else stay. New ground is made for the current season; ground already on the map is repainted when the season
+## turns (reseason).
+const ICE_EDGE := 2
+const SNOW_BIOMES := ["tundra", "taiga", "frozen_marsh"]
+const LEAF_BIOMES := ["forest", "taiga", "swamp"]
+
+static var _season_noise := {}
+
+static func season_on(st: Dictionary) -> bool:
+	return bool(st.get("adv", false)) and Adventure.gen(st) >= 8 and not Adventure._below(st) and not Adventure._fey(st)   # no seasons underground (nor in the Feywild, where the courts keep them)
+
+static func season_of(st: Dictionary) -> int:
+	return clampi(int(st.get("season", 0)), 0, 3)
+
+## Two slow world fields for seasons: [lake ice kind, spring mud].
+static func _snoise(sd: int) -> Array:
+	if _season_noise.has(sd):
+		return _season_noise[sd]
+	var out: Array = []
+	for i in 2:
+		var n := FastNoiseLite.new()
+		n.seed = hash([sd, "season", i])
+		n.frequency = 0.012 if i == 0 else 0.06
+		out.append(n)
+	if _season_noise.size() > 8:
+		_season_noise.clear()
+	_season_noise[sd] = out
+	return out
+
+## What lake ice at world cell (wx, wy) is: "solid", "thin" or "brittle".
+static func ice_kind(st: Dictionary, wx: int, wy: int) -> String:
+	var n: Array = _snoise(Adventure._seed(st))
+	var v: float = n[0].get_noise_2d(wx, wy)
+	var thin := v > 0.22 or (v > -0.22 and absi(hash([Adventure._seed(st), wx, wy, "ice"])) % 100 < 50)
+	if not thin:
+		return "solid"
+	return "brittle" if n[0].get_noise_2d(wy * 1.7 + 913.0, wx * 1.7 - 211.0) > 0.42 else "thin"
+
+## Paint the season over chunk ck (built in g, biome `biome`); `lakes` are its lake squares (_waters). Returns the
+## chunk's ice objects (map-file form).
+static func _season(g, st: Dictionary, ck: Vector2i, biome: String, lakes: Array, objs: Array) -> Array:
+	var out: Array = []
+	var sea := season_of(st)
+	if sea == 1:
+		return out
+	var land := Adventure.land_terrain(st, ck)
+	var mild := land != "arctic" and not biome in SNOW_BIOMES and land != "cave"
+	var base := ck * CHUNK
+	var sd := Adventure._seed(st)
+	var bare := func(i: int) -> bool: return g.ground[i] in [MapGenerator.G_NONE, MapGenerator.G_GRASS] and g.cells[i] in [FLOOR, DIFFICULT]
+	match sea:
+		3:
+			if not mild:
+				return out
+			for i in g.cells.size():
+				if g.ground[i] <= MapGenerator.G_GRASS and (g.ground[i] == MapGenerator.G_NONE or g.ground[i] == MapGenerator.G_GRASS) and (g.cells[i] == FLOOR or g.cells[i] == DIFFICULT):
+					g.ground[i] = MapGenerator.G_SNOW
+			if lakes.is_empty():
+				return out
+			var taken := {}
+			for o in objs:
+				taken[Vector2i(int(o.x), int(o.y))] = true
+			var dry: Array = []   # (dry_rects, made the first time a shore check crosses the chunk edge)
+			# (Shores are found on the water as it was: squares frozen first don't count as shore.)
+			var freeze: Array = []
+			var outside := {}   # world cell -> whether it is dry land (squares just over the chunk edge, asked once)
+			for p in lakes:
+				if g._at(p) != EngineBase.WATER or taken.has(p):
+					continue
+				var shore := false
+				var cells: PackedByteArray = g.cells
+				for qy in range(p.y - ICE_EDGE, p.y + ICE_EDGE + 1):
+					for qx in range(p.x - ICE_EDGE, p.x + ICE_EDGE + 1):
+						if qx >= 0 and qy >= 0 and qx < CHUNK and qy < CHUNK:
+							shore = cells[qy * CHUNK + qx] != EngineBase.WATER
+						else:
+							shore = _shore_out(st, ck, base + Vector2i(qx, qy), dry, outside)
+						if shore:
+							break
+					if shore:
+						break
+				if shore:
+					freeze.append(p)
+			for p in freeze:
+				g._put(p, DIFFICULT)
+				g.gset(p, MapGenerator.G_ICE)
+				var kind := ice_kind(st, base.x + p.x, base.y + p.y)
+				if kind != "solid":
+					out.append({"k": "thin_ice" if kind == "thin" else "brittle_ice", "x": p.x, "y": p.y, "under": EngineBase.WATER})
+		2:
+			if not (biome in LEAF_BIOMES or land in ["forest", "swamp"]):
+				return out
+			for i in g.cells.size():
+				if bare.call(i) and absi(hash([sd, base.x + i % CHUNK, base.y + i / CHUNK, "leaf"])) % 100 < 62:
+					g.ground[i] = MapGenerator.G_AUTUMN
+		0:
+			if not mild or land == "badlands" or biome == "badlands":   # (no flowers in the dry badlands)
+				return out
+			var n: Array = _snoise(sd)
+			for i in g.cells.size():
+				if not bare.call(i):
+					continue
+				var wx: int = base.x + i % CHUNK
+				var wy: int = base.y + i / CHUNK
+				if n[1].get_noise_2d(wx, wy) > 0.5:
+					g.ground[i] = MapGenerator.G_MUD
+				elif absi(hash([sd, wx, wy, "bloom"])) % 100 < 7:
+					g.ground[i] = MapGenerator.G_BLOOM
+	return out
+
+## Whether world cell w (just outside chunk ck, being built) is land or sand, remembered in `memo` (with chunk ck's
+## dry_rects, filled into `dry` the first time).
+static func _shore_out(st: Dictionary, ck: Vector2i, w: Vector2i, dry: Array, memo: Dictionary) -> bool:
+	if not memo.has(w):
+		if not memo.has("dry"):
+			memo.dry = true
+			dry.append_array(Adventure.dry_rects(st, ck))
+		memo[w] = Adventure.water_kind(st, w.x, w.y, dry) in [Adventure.W_LAND, Adventure.W_SAND]
+	return memo[w]
+
+## Server: the season has turned to `sea`: repaint the ground on the map (what the old season painted takes the new
+## season's look; lake ice forms or thaws, its objects with it). Squares someone changed since are left alone, as
+## is water a swimmer is in. Returns how many squares changed.
+static func reseason(eng: EngineBase, sea: int) -> int:
+	var s: Dictionary = eng.s
+	var st: Dictionary = s.stream
+	var old := season_of(st)
+	st.season = clampi(sea, 0, 3)
+	if old == int(st.season) or not season_on(st):
+		return 0
+	var w: int = s.w
+	var h: int = s.h
+	var ox: int = int(st.ox)
+	var oy: int = int(st.oy)
+	var gr: PackedByteArray = s.get("ground", PackedByteArray())
+	if gr.size() != w * h:
+		return 0
+	var c0 := Vector2i(floori(float(ox) / CHUNK), floori(float(oy) / CHUNK))
+	var c1 := Vector2i(floori(float(ox + w - 1) / CHUNK), floori(float(oy + h - 1) / CHUNK))
+	var n := 0
+	for cy in range(c0.y, c1.y + 1):
+		for cx in range(c0.x, c1.x + 1):
+			if Adventure.chunk_terrain(st, Vector2i(cx, cy)) == "town":
+				continue
+			st.season = old
+			var before := chunk(st, cx, cy)
+			st.season = clampi(sea, 0, 3)
+			var after := chunk(st, cx, cy)
+			var ice_was := {}
+			for o in before.objects:
+				if str(o.k) in ["thin_ice", "brittle_ice"]:
+					ice_was[Vector2i(int(o.x), int(o.y))] = true
+			var ice_now := {}
+			for o in after.objects:
+				if str(o.k) in ["thin_ice", "brittle_ice"]:
+					ice_now[Vector2i(int(o.x), int(o.y))] = str(o.k)
+			for ly in CHUNK:
+				for lx in CHUNK:
+					var p := Vector2i(cx * CHUNK + lx - ox, cy * CHUNK + ly - oy)
+					if p.x < 0 or p.y < 0 or p.x >= w or p.y >= h:
+						continue
+					var li := ly * CHUNK + lx
+					var mi := p.y * w + p.x
+					if gr[mi] != before.ground[li] or int(s.cells[mi]) != int(before.cells[li]):
+						continue
+					if before.ground[li] == after.ground[li] and before.cells[li] == after.cells[li]:
+						continue
+					var lq := Vector2i(lx, ly)
+					if int(after.cells[li]) == EngineBase.WATER and int(before.cells[li]) != EngineBase.WATER:
+						# Thaw: the ice (and any ice object) goes.
+						for o in MapObjects.at(s, p):
+							if str(o.k) in ["thin_ice", "brittle_ice"]:
+								MapObjects.list(s).erase(o)
+					elif int(after.cells[li]) != EngineBase.WATER and int(before.cells[li]) == EngineBase.WATER:
+						# Freeze: not under a creature in the water.
+						if not eng.creature_at(p).is_empty():
+							continue
+						if ice_now.has(lq) and MapObjects.at(s, p).is_empty():
+							var io := MapObjects.make(str(ice_now[lq]), p, EngineBase.WATER)
+							io.id = eng.new_id("o")
+							MapObjects.list(s).append(io)
+					s.cells[mi] = after.cells[li]
+					gr[mi] = after.ground[li]
+					n += 1
+	s.ground = gr
+	return n
 
 # ================================================================ the atlas (world map)
 
@@ -1770,6 +2779,37 @@ static func atlas_towns(st: Dictionary) -> Array:
 		if _atlas_knows(atlas, rr):
 			var c := rr.get_center()
 			out.append({"name": t, "x": c.x, "y": c.y})
+	return out
+
+## Named lands the party has seen on an Adventure map (world generation 2): [{"name", "id", "x", "y", "word"}],
+## each at the seen chunk nearest the middle of what the atlas knows of it, for the world map. The names come from the world
+## seed (Adventure.name_at), so nothing more is saved.
+static func atlas_regions(st: Dictionary) -> Array:
+	if not bool(st.get("adv", false)) or Adventure.gen(st) < 2:
+		return []
+	var atlas: Dictionary = st.get("atlas", {}) if st.get("atlas", null) is Dictionary else {}
+	var sums := {}
+	for k in atlas:
+		var p := str(k).split(",")
+		var mid := Vector2(int(p[0]) * CHUNK + CHUNK / 2, int(p[1]) * CHUNK + CHUNK / 2)
+		var id := Adventure.name_id(st, mid)
+		if id == "":
+			continue
+		if not sums.has(id):
+			sums[id] = [Vector2.ZERO, 0, mid, []]
+		sums[id][0] += mid
+		sums[id][1] += 1
+		sums[id][3].append(mid)
+	var out: Array = []
+	for id in sums:
+		# At the seen chunk nearest the middle (an L-shaped land would put its middle where nobody has been).
+		var avg: Vector2 = sums[id][0] / float(sums[id][1])
+		var c: Vector2 = sums[id][2]
+		for q in sums[id][3]:
+			if q.distance_squared_to(avg) < c.distance_squared_to(avg):
+				c = q
+		out.append({"name": Adventure.name_at(st, sums[id][2]), "id": id, "x": int(c.x), "y": int(c.y), "n": int(sums[id][1]),
+			"word": Adventure.land_word(st, sums[id][2])})
 	return out
 
 ## Whether the atlas has any seen cell in world rect r.

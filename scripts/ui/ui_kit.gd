@@ -16,6 +16,35 @@ const PARTY := Color("#4aa3ff")
 const ENEMY := Color("#ff5a4a")
 
 static var _theme: Theme
+static var _body_font: Font
+static var _heading_font: Font
+## Bundled fonts (polish chat 5; SIL Open Font License, listed in Options → Credits): Source Sans 3 for text,
+## Cinzel for titles and headings.
+const BODY_FONT := "res://assets/fonts/SourceSans3.ttf"
+const HEADING_FONT := "res://assets/fonts/Cinzel.ttf"
+## Labels this size and up use the heading font.
+const HEADING_SIZE := 22
+
+static func _font(path: String, weight: int) -> Font:
+	var base = load(path) as FontFile
+	if base == null:
+		return ThemeDB.fallback_font
+	var fv := FontVariation.new()
+	fv.base_font = base
+	fv.variation_opentype = {TextServerManager.get_primary_interface().name_to_tag("wght"): weight}
+	return fv
+
+## Body text: Source Sans 3, a touch heavier than regular so it stays crisp on the dark panels.
+static func body_font() -> Font:
+	if _body_font == null:
+		_body_font = _font(BODY_FONT, 500)
+	return _body_font
+
+## Titles and headings: Cinzel.
+static func heading_font() -> Font:
+	if _heading_font == null:
+		_heading_font = _font(HEADING_FONT, 600)
+	return _heading_font
 
 static func sb(bg: Color, border := Color(0, 0, 0, 0), bw := 0, radius := 6, pad := 8) -> StyleBoxFlat:
 	var s = StyleBoxFlat.new()
@@ -33,7 +62,10 @@ static func theme() -> Theme:
 	if _theme:
 		return _theme
 	var t = Theme.new()
+	t.default_font = body_font()
 	t.default_font_size = 15
+	# Text drawn straight onto the map (names, labels, numbers) uses the same face.
+	ThemeDB.fallback_font = body_font()
 	t.set_color("font_color", "Label", INK)
 	t.set_color("font_color", "Button", INK)
 	t.set_color("font_hover_color", "Button", Color.WHITE)
@@ -91,10 +123,13 @@ static func lbl(text: String, size := 15, color := INK) -> Label:
 	l.text = text
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
+	if size >= HEADING_SIZE:
+		l.add_theme_font_override("font", heading_font())
 	return l
 
 static func header(text: String, size := 22) -> Label:
 	var l = lbl(text, size, GOLD)
+	l.add_theme_font_override("font", heading_font())
 	return l
 
 static func rich(text := "", fit := true) -> RichTextLabel:
@@ -418,3 +453,50 @@ static func stepper(s: SpinBox) -> HBoxContainer:
 	h.add_child(plus)
 	h.size_flags_horizontal = s.size_flags_horizontal
 	return h
+
+## The interface size the player picked in Options ([ui] ui_scale): 0 = automatic (UIKit.auto_scale: bigger on
+## phones), otherwise a fixed factor. The battle screen and the main menu use it (polish chat 6); test runs always
+## draw at 100% unless a test sets `scale_override`.
+const UI_SCALES := [[0.0, "Automatic"], [1.0, "100%"], [1.25, "125%"], [1.5, "150%"], [1.75, "175%"], [2.0, "200%"]]
+static var scale_override := 0.0
+
+static func _tests() -> bool:
+	return Array(OS.get_cmdline_args()).any(func(a): return str(a).begins_with("res://tests/"))
+
+static func ui_scale_setting() -> float:
+	var cfg := ConfigFile.new()
+	if cfg.load(SECTIONS_CFG) != OK:
+		return 0.0
+	return float(cfg.get_value("ui", "ui_scale", 0.0))
+
+static func set_ui_scale_setting(v: float) -> void:
+	var cfg := ConfigFile.new()
+	cfg.load(SECTIONS_CFG)
+	cfg.set_value("ui", "ui_scale", v)
+	cfg.save(SECTIONS_CFG)
+
+## The factor to draw at now (Window.content_scale_factor).
+static func ui_scale() -> float:
+	if scale_override > 0.0:
+		return scale_override
+	if _tests():
+		return 1.0
+	var v := ui_scale_setting()
+	return auto_scale() if v <= 0.0 else v
+
+## Sets the window's extra size to ui_scale(). Returns the factor used.
+static func apply_ui_scale(win: Window) -> float:
+	var f := ui_scale()
+	if win != null and absf(win.content_scale_factor - f) > 0.001:
+		win.content_scale_factor = f
+	return f
+
+## Phone-shaped screen, in design pixels after scaling: narrow (portrait) or short (landscape phone).
+const COMPACT_W := 1000.0
+const COMPACT_H := 620.0
+static func is_compact(size: Vector2) -> bool:
+	return size.x < COMPACT_W or size.y < COMPACT_H
+
+## Touch-sized controls: a phone or tablet, or a size picked above 115%.
+static func wants_touch() -> bool:
+	return OS.has_feature("mobile") or ui_scale() > 1.15

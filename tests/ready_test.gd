@@ -79,6 +79,7 @@ func _ready() -> void:
 	_sees_trigger()
 	_who_trigger()
 	_held_spell()
+	_magic_stone()
 	_lapses()
 	print("READY DONE passed=%d failed=%d" % [passes, fails])
 	get_tree().quit(1 if fails > 0 else 0)
@@ -281,3 +282,39 @@ func _lapses() -> void:
 	check(_readied(pc).is_empty(), "gone at the start of the next turn")
 	Session.request({"type": "dm_end_combat"})
 	check(_readied(pc).is_empty(), "and nothing is left after the fight")
+
+## Magic Stone: a stone in hand can be readied as a throw (no slot, no concentration); a stone is used when it goes off.
+func _magic_stone() -> void:
+	print("== readying a magic stone")
+	var r := _room(_wizard_sheet())
+	var pc: Dictionary = r.pc
+	MapObjects.set_door(eng(), r.door, true)
+	var gob := _goblin(Vector2i(12, 2))
+	Session.request({"type": "dm_start_combat"})
+	pc = eng().C(pc.id)
+	pc.toggles.auto_fix = {"readied": true}
+	eng().add_effect(pc, {"name": "Magic Stones", "tag": "magic_stone", "src": pc.id, "spell": "magic_stone", "attack": 6, "dice": "1d6+3", "uses": 3, "rounds": 10, "tick_cid": pc.id, "tick_on": "start"})
+	_turn_of(pc)
+	pc = eng().C(pc.id)
+	var ra: Dictionary = eng().find_action(pc, "ready")
+	check(ra.choices.any(func(x): return str(x[0]) == "magic_stone_throw"), "a held magic stone can be readied")
+	_act(pc, "ready", {"targets": [pc.id], "opts": {"ready_with": "magic_stone_throw", "ready_when": "sees"}})
+	pc = eng().C(pc.id)
+	var rd := _readied(pc)
+	check(not rd.is_empty() and int(rd.range) == 60, "the stone is readied with its 60 ft range")
+	check(pc.conc.is_empty(), "no concentration for a readied stone")
+	var stones: Callable = func() -> int:
+		var n := 0
+		for e in eng().C(pc.id).effects:
+			if e.get("tag", "") == "magic_stone":
+				n += int(e.uses)
+		return n
+	check(stones.call() == 3, "readying doesn't use a stone yet")
+	gob = eng().C(gob.id)
+	_turn_of(gob)
+	Session.state.log = []
+	Session.request({"type": "move", "cid": gob.id, "to": Vector2i(9, 5)})
+	pc = eng().C(pc.id)
+	check(_log_has("readied action") and _log_has("bludgeoning"), "the goblin comes into range and the stone is thrown")
+	check(stones.call() == 2, "the throw used one stone")
+	check(not eng().can_react(pc) and _readied(pc).is_empty(), "it took the reaction and the readied action is spent")

@@ -4548,6 +4548,10 @@ func _execute(c: Dictionary, aid: String, params: Dictionary) -> bool:
 			# A thrown object leaves the hand and lands by the target (MapObjects).
 			MapObjects.after_attack(self, c, a.atk, wres.get("target", targets[0]))
 		"object":
+			# Opened from the map (polish chat 1): what's inside goes to the loot window instead of the pack.
+			if params.get("window", false):
+				a = a.duplicate(true)
+				a.window = true
 			if a.has("fast_hands"):
 				var base: Dictionary = a.duplicate(true)
 				base.id = str(a.fast_hands)
@@ -7070,7 +7074,8 @@ func _generic_spell(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Arr
 ## maximized by Supreme Healing (Life 17th), Circle of Mortality on a creature at 0 HP (Grave), or Beacon of Hope
 ## on the target; plus Disciple of Life's 2 + spell level for a spell of 1st level or higher.
 func spell_heal_amount(c: Dictionary, t: Dictionary, dice: String, slot: int) -> int:
-	var maxed: bool = c.get("features", {}).has("supreme_healing") or (c.get("features", {}).has("circle_of_mortality") and int(t.hp) <= 0) or mod_any(t, "max_heal") or ever_living_gift(t)
+	var maxed: bool = c.get("features", {}).has("supreme_healing") or (c.get("features", {}).has("circle_of_mortality") and int(t.hp) <= 0) or mod_any(t, "max_heal") or ever_living_gift(t) \
+		or Feywild.max_heal(self, c, t)   # a unicorn's domain: good healing good, maximised
 	var hr: Dictionary = Dice.roll(dice, {"max": maxed})
 	var amt: int = hr.total
 	if not maxed:
@@ -11472,6 +11477,9 @@ func _finish_long_rest(who: Array) -> void:
 		# A long rest (with food and drink) removes one level of exhaustion.
 		if remove_exhaustion_level(c):
 			log_line("%s shakes off a level of exhaustion (%d left)." % [nm(c), exhaustion(c)])
+			# A northfolk mead hall (Adventure towns): a rest there takes off one more.
+			if Adventure.at_mead_hall(s, c) and remove_exhaustion_level(c):
+				log_line("The mead hall's fire and fare do %s good: another level of exhaustion gone (%d left)." % [nm(c), exhaustion(c)])
 		# Full hit points, counting an Aid cast during the rest.
 		c.hp = eff_max_hp(c)
 		# An Arcane Ward made while resting stays up, and can be made again.
@@ -13982,6 +13990,11 @@ func _ready_action(c: Dictionary, out: Array) -> Dictionary:
 			var lbl: String = "Attack: %s (%s %d ft)" % [str(w.name), "reach" if melee else "range", rng]
 			info[str(w.id)] = {"label": "attack with %s" % str(w.name), "range": rng, "slot": 0, "spell": ""}
 			picks.append([str(w.id), lbl])
+		elif str(w.id) == "magic_stone_throw" and not info.has("magic_stone_throw"):
+			# A held magic stone: the spell was cast earlier, so readying a throw needs no slot or concentration.
+			var mrng: int = int(w.atk.get("range", 60))
+			info["magic_stone_throw"] = {"label": "throw a magic stone", "range": mrng, "slot": 0, "spell": ""}
+			picks.append(["magic_stone_throw", "Throw: Magic Stone (range %d ft, a stone is used only when it goes off)" % mrng])
 		elif w.kind == "spell" and _readiable_spell(c, w):
 			var lv: int = int(w.slots[0])
 			var rng2: int = int(w.range)
@@ -14195,6 +14208,17 @@ func _fire_readied(r: Dictionary, e: Dictionary, t: Dictionary, how: String) -> 
 		sa.slots = [int(e.get("slot", 0))]
 		sa.readied = true
 		_cast(r, sa, [] if str(sa.target) == "point" else [t], t.pos, {"slot": int(e.get("slot", 0))})
+		return
+	if str(a.id) == "magic_stone_throw":
+		var se: Dictionary = _held_stone(r, str(a.get("eid", "")))
+		if se.is_empty():
+			log_line("[color=#888]  ...but %s has no magic stone left to throw.[/color]" % nm(r))
+			return
+		se.uses = int(se.uses) - 1
+		if int(se.uses) <= 0:
+			remove_effect(r, se.eid)
+		var mres: Dictionary = _attack_with(r, t, a.atk, {"opportunity": true})
+		MapObjects.after_attack(self, r, a.atk, mres.get("target", t))
 		return
 	if a.kind != "weapon":
 		return

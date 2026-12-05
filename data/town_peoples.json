@@ -1,0 +1,1308 @@
+{
+	"_about": "Who builds Adventure towns (world generation 5, TownPeoples / Adventure 'the peoples'). biomes: pick weight by Adventure biome ('*' = any other land). kin: race ids whose characters count as kin (10% off, one more rumour). races: who lives there (NameGen race mix). blocks: what replaces a building kind in this people's towns ('village:' keys apply to villages only; a [kind, chance] pair keeps the kind only that often, else the second kind). quarter: the shop this people runs in another people's city market quarter. shops: per Inventory shop kind, stock and price changes (always, favour, others, favour_types, extra [[id, chance]], rarity_up, price {id: percent}). buy: share of list price paid for an item category. scroll_bias: weights by class and school for its scroll lists. rules: rule ids the code knows. since: the first world generation a people builds in (older saves never see it). service_role: the townsperson who sells its services (default healer). max_rarity: the rarest magic its town sells outside a bazaar. Shop mods also: favour [ids or category:x] (90% likely), favour_rarities (1.6 times as often), more [[id, min, max]] (extra stock in hand), markup (percent).",
+	"kin_discount": 10,
+	"outsider_markup": 10,
+	"off_biome": 0.125,
+	"city_peoples": [
+		"human",
+		"northfolk",
+		"dwarf"
+	],
+	"peoples": {
+		"human": {
+			"name": "Human",
+			"adj": "human",
+			"style": "human",
+			"layout": "crossroads",
+			"biomes": {
+				"forest": 1.5,
+				"badlands": 1.2,
+				"swamp": 0.8,
+				"graveyard": 1,
+				"mountain": 0.6,
+				"tarns": 0.8,
+				"cave": 0.4,
+				"tundra": 0.3,
+				"taiga": 0.5,
+				"frozen_marsh": 0.3,
+				"*": 1
+			},
+			"kin": [
+				"human",
+				"variant_human",
+				"half_elf"
+			],
+			"races": {
+				"human": 55,
+				"halfling": 15,
+				"dwarf": 10,
+				"half-orc": 8,
+				"gnome": 7,
+				"elf": 5
+			},
+			"titles": {
+				"leader": [
+					"Mayor",
+					"Reeve",
+					"Burgomaster",
+					"Elder",
+					"Lord Warden"
+				]
+			},
+			"quarter": "magic",
+			"blocks": {},
+			"shops": {},
+			"rules": [
+				"third_bounty",
+				"walls",
+				"docks"
+			],
+			"blurb": "a human town of brick and timber"
+		},
+		"northfolk": {
+			"name": "Northfolk",
+			"adj": "northfolk",
+			"style": "northfolk",
+			"layout": "longhouses",
+			"biomes": {
+				"tundra": 3,
+				"taiga": 3,
+				"frozen_marsh": 3,
+				"mountain": 0.4
+			},
+			"kin": [
+				"human",
+				"variant_human",
+				"half_elf"
+			],
+			"races": {
+				"human": 85,
+				"dwarf": 6,
+				"half-orc": 6,
+				"halfling": 3
+			},
+			"titles": {
+				"leader": [
+					"Jarl",
+					"Chieftain",
+					"Hersir"
+				],
+				"innkeeper": [
+					"Mead-hall keeper"
+				],
+				"farmer": [
+					"Herder",
+					"Hunter",
+					"Trapper"
+				],
+				"merchant": [
+					"Trader",
+					"Fur trader"
+				]
+			},
+			"quarter": "shop",
+			"blocks": {
+				"magic": [
+					"magic",
+					0.34,
+					"house"
+				],
+				"village:magic": [
+					"magic",
+					0.17,
+					"house"
+				]
+			},
+			"shops": {
+				"general": {
+					"always": [
+						"blanket",
+						"climbers_kit",
+						"tent",
+						"rations",
+						"rope_hempen",
+						"hunting_trap",
+						"clothes_travelers"
+					]
+				},
+				"smith": {
+					"always": [
+						"handaxe",
+						"battleaxe",
+						"greataxe",
+						"spear",
+						"javelin"
+					],
+					"others": 0.45
+				}
+			},
+			"rules": [
+				"mead_hall"
+			],
+			"blurb": "a northfolk steading of longhouses behind a log palisade"
+		},
+		"dwarf": {
+			"name": "Dwarf",
+			"adj": "dwarven",
+			"style": "dwarf",
+			"layout": "hold",
+			"biomes": {
+				"mountain": 5,
+				"tarns": 3,
+				"cave": 5,
+				"badlands": 0.5,
+				"taiga": 0.3
+			},
+			"kin": [
+				"dwarf"
+			],
+			"races": {
+				"dwarf": 75,
+				"gnome": 10,
+				"human": 10,
+				"halfling": 5
+			},
+			"titles": {
+				"leader": [
+					"Thane",
+					"Hold-lord",
+					"Forge-thane"
+				],
+				"innkeeper": [
+					"Alehall keeper"
+				],
+				"farmer": [
+					"Mushroom farmer",
+					"Goatherd"
+				],
+				"merchant": [
+					"Gem trader",
+					"Ore merchant"
+				]
+			},
+			"quarter": "runesmith",
+			"blocks": {
+				"magic": "runesmith",
+				"stable": "house",
+				"village:apothecary": "smithy"
+			},
+			"shops": {
+				"smith": {
+					"always": [
+						"ring_mail",
+						"chain_mail",
+						"splint",
+						"plate"
+					],
+					"price": {
+						"plate": 90,
+						"splint": 90
+					},
+					"rarity_up": 0.25
+				},
+				"runesmith": {
+					"rarity_up": 0.25
+				}
+			},
+			"buy": {
+				"material": 75
+			},
+			"rules": [
+				"raw_materials",
+				"heavy_armour"
+			],
+			"blurb": "a dwarven hold cut into the rock"
+		},
+		"elf": {
+			"name": "Elf",
+			"adj": "elven",
+			"style": "elf",
+			"layout": "grove",
+			"biomes": {
+				"forest": 3.5,
+				"taiga": 0.5,
+				"swamp": 0.3
+			},
+			"kin": [
+				"elf",
+				"half_elf"
+			],
+			"races": {
+				"elf": 70,
+				"human": 10,
+				"halfling": 10,
+				"gnome": 10
+			},
+			"titles": {
+				"leader": [
+					"Warden",
+					"Speaker",
+					"Elder"
+				],
+				"innkeeper": [
+					"Host of the hall"
+				],
+				"farmer": [
+					"Forester",
+					"Beastwarden"
+				],
+				"merchant": [
+					"Trader",
+					"Wayfarer"
+				],
+				"healer": [
+					"Healer",
+					"Grove-keeper"
+				]
+			},
+			"quarter": "bowyer",
+			"blocks": {
+				"smithy": "bowyer",
+				"chapel": "grove"
+			},
+			"shops": {
+				"magic": {
+					"favour_types": [
+						"wondrous",
+						"wand"
+					]
+				},
+				"bowyer": {
+					"always": [
+						"shortbow",
+						"longbow",
+						"arrows"
+					],
+					"extra": [
+						[
+							"mithral_armor",
+							0.15
+						]
+					]
+				}
+			},
+			"scroll_bias": {
+				"classes": {
+					"druid": 2.5,
+					"ranger": 2.5
+				},
+				"schools": {
+					"enchantment": 2.5,
+					"divination": 2.5
+				}
+			},
+			"services": [
+				{
+					"id": "lesser_restoration",
+					"name": "Lesser Restoration",
+					"gp": 40,
+					"text": "Cures a disease, or ends blinded, deafened, paralyzed or poisoned."
+				},
+				{
+					"id": "remove_curse",
+					"name": "Remove Curse",
+					"gp": 90,
+					"text": "Lifts curses, and breaks a cursed item's hold."
+				}
+			],
+			"rules": [
+				"healers_grove"
+			],
+			"blurb": "an elven grove of living-wood halls"
+		},
+		"halfling": {
+			"name": "Halfling",
+			"adj": "halfling",
+			"style": "halfling",
+			"layout": "burrows",
+			"since": 6,
+			"biomes": {
+				"forest": 1.4,
+				"tarns": 1.2,
+				"swamp": 0.3,
+				"taiga": 0.2
+			},
+			"kin": [
+				"halfling"
+			],
+			"races": {
+				"halfling": 80,
+				"human": 10,
+				"gnome": 5,
+				"dwarf": 5
+			},
+			"titles": {
+				"leader": [
+					"Mayor",
+					"Thain",
+					"Shirriff"
+				],
+				"innkeeper": [
+					"Innkeeper",
+					"Brewer"
+				],
+				"farmer": [
+					"Farmer",
+					"Miller",
+					"Gardener"
+				],
+				"merchant": [
+					"Pedlar",
+					"Carter"
+				]
+			},
+			"quarter": "shop",
+			"blocks": {
+				"stable": "mill"
+			},
+			"shops": {
+				"general": {
+					"price": {
+						"cat:adventuring": 80,
+						"cat:food": 80
+					}
+				},
+				"alchemist": {
+					"more": [
+						[
+							"potion_greater_healing",
+							2,
+							4
+						]
+					]
+				}
+			},
+			"max_rarity": "uncommon",
+			"rules": [
+				"busy_farms"
+			],
+			"blurb": "a halfling village of hill burrows and gardens"
+		},
+		"gnome": {
+			"name": "Gnome",
+			"adj": "gnomish",
+			"style": "gnome",
+			"layout": "warren",
+			"since": 6,
+			"biomes": {
+				"forest": 0.8,
+				"cave": 1.2,
+				"mountain": 0.5,
+				"tarns": 1
+			},
+			"kin": [
+				"gnome"
+			],
+			"races": {
+				"gnome": 75,
+				"halfling": 10,
+				"dwarf": 10,
+				"human": 5
+			},
+			"titles": {
+				"leader": [
+					"Chief Tinker",
+					"Elder",
+					"Guildmaster"
+				],
+				"innkeeper": [
+					"Taproom keeper"
+				],
+				"farmer": [
+					"Mushroom farmer",
+					"Beekeeper"
+				],
+				"merchant": [
+					"Gem trader",
+					"Pedlar"
+				],
+				"trainer": [
+					"Master tinker",
+					"Artificer"
+				]
+			},
+			"quarter": "tinker",
+			"blocks": {
+				"stable": "tinker"
+			},
+			"shops": {
+				"magic": {
+					"favour_rarities": [
+						"common",
+						"uncommon"
+					]
+				}
+			},
+			"scroll_bias": {
+				"schools": {
+					"illusion": 2.5,
+					"abjuration": 2.5
+				}
+			},
+			"rules": [
+				"tool_training"
+			],
+			"blurb": "a gnome warren of domed workshops"
+		},
+		"orc": {
+			"name": "Orc",
+			"adj": "orcish",
+			"style": "orc",
+			"layout": "stronghold",
+			"since": 6,
+			"biomes": {
+				"badlands": 3,
+				"mountain": 0.5,
+				"tundra": 0.3,
+				"graveyard": 0.3
+			},
+			"kin": [
+				"orc",
+				"half_orc"
+			],
+			"races": {
+				"orc": 65,
+				"half-orc": 25,
+				"human": 5,
+				"goblin": 5
+			},
+			"titles": {
+				"leader": [
+					"Warchief",
+					"Chieftain",
+					"Battle-lord"
+				],
+				"innkeeper": [
+					"Brewmaster"
+				],
+				"farmer": [
+					"Herder",
+					"Hunter"
+				],
+				"merchant": [
+					"Trophy trader",
+					"Raider"
+				],
+				"pitmaster": [
+					"Pit boss",
+					"Pitmaster"
+				]
+			},
+			"quarter": "trophy",
+			"blocks": {
+				"magic": "trophy",
+				"chapel": "pit",
+				"village:chapel": "pit"
+			},
+			"shops": {
+				"smith": {
+					"always": [
+						"greataxe",
+						"shield",
+						"javelin",
+						"spear"
+					],
+					"favour": [
+						"category:martial"
+					],
+					"others": 0.45,
+					"rarity_up": 0.15
+				},
+				"trophy": {
+					"buy": {
+						"harvested_venom": 125
+					}
+				}
+			},
+			"rules": [
+				"outsiders",
+				"fighting_pit"
+			],
+			"blurb": "an orc stronghold behind a spiked palisade"
+		},
+		"dragonborn": {
+			"name": "Dragonborn",
+			"adj": "dragonborn",
+			"style": "dragonborn",
+			"layout": "citadel",
+			"since": 6,
+			"biomes": {
+				"mountain": 1.2,
+				"tarns": 1,
+				"badlands": 0.8
+			},
+			"kin": [
+				"dragonborn"
+			],
+			"races": {
+				"dragonborn": 80,
+				"human": 10,
+				"kobold": 5,
+				"dwarf": 5
+			},
+			"titles": {
+				"leader": [
+					"Clan-lord",
+					"Clan Elder",
+					"Wyrmspeaker"
+				],
+				"innkeeper": [
+					"Hall steward"
+				],
+				"farmer": [
+					"Herder",
+					"Drover"
+				],
+				"merchant": [
+					"Trader",
+					"Envoy"
+				],
+				"healer": [
+					"Keeper of the Ancestors",
+					"Ancestor-priest"
+				]
+			},
+			"quarter": "smithy",
+			"blocks": {
+				"chapel": "ancestors"
+			},
+			"shops": {
+				"magic": {
+					"always": [
+						"potion_resistance"
+					],
+					"favour": [
+						"potion_fire_breath",
+						"necklace_of_fireballs",
+						"potion_invulnerability"
+					]
+				}
+			},
+			"scroll_bias": {
+				"schools": {
+					"evocation": 4
+				}
+			},
+			"services": [
+				{
+					"id": "protection_from_energy",
+					"name": "Protection from Energy",
+					"gp": 90,
+					"text": "An hour of resistance to the clan's element.",
+					"clan": true
+				}
+			],
+			"rules": [
+				"clan_colour"
+			],
+			"blurb": "a dragonborn clan citadel of stone towers"
+		},
+		"tiefling": {
+			"name": "Tiefling",
+			"adj": "tiefling",
+			"style": "tiefling",
+			"layout": "enclave",
+			"since": 6,
+			"biomes": {
+				"graveyard": 3,
+				"badlands": 1.2,
+				"swamp": 0.6
+			},
+			"kin": [
+				"tiefling"
+			],
+			"races": {
+				"tiefling": 70,
+				"human": 20,
+				"half-orc": 5,
+				"halfling": 5
+			},
+			"titles": {
+				"leader": [
+					"Magister",
+					"Speaker",
+					"Patron"
+				],
+				"innkeeper": [
+					"Host"
+				],
+				"farmer": [
+					"Scavenger",
+					"Gardener"
+				],
+				"merchant": [
+					"Fence",
+					"Broker"
+				]
+			},
+			"quarter": "night_market",
+			"blocks": {
+				"stable": "night_market"
+			},
+			"shops": {
+				"night": {
+					"markup": 125,
+					"always": [
+						"serpent_venom",
+						"wyvern_poison",
+						"crawler_mucus"
+					]
+				}
+			},
+			"scroll_bias": {
+				"classes": {
+					"warlock": 3,
+					"wizard": 1.8
+				}
+			},
+			"rules": [
+				"outsiders",
+				"night_market"
+			],
+			"blurb": "a tiefling enclave in a ruined city"
+		},
+		"lizardfolk": {
+			"name": "Lizardfolk",
+			"adj": "lizardfolk",
+			"style": "lizardfolk",
+			"layout": "stilts",
+			"since": 6,
+			"service_role": "innkeeper",
+			"biomes": {
+				"swamp": 6,
+				"frozen_marsh": 0.5,
+				"tarns": 0.8
+			},
+			"kin": [
+				"lizardfolk"
+			],
+			"races": {
+				"lizardfolk": 85,
+				"human": 10,
+				"halfling": 5
+			},
+			"titles": {
+				"leader": [
+					"Chieftain",
+					"Elder Scale"
+				],
+				"innkeeper": [
+					"Shaman"
+				],
+				"farmer": [
+					"Hunter",
+					"Egg-warden"
+				],
+				"merchant": [
+					"Trader",
+					"Hide trader"
+				]
+			},
+			"quarter": "trader",
+			"blocks": {
+				"inn": "shaman",
+				"shop": "trader",
+				"smithy": "house",
+				"magic": "house",
+				"stable": "house"
+			},
+			"shops": {
+				"trader": {
+					"buy": {
+						"mat_hide": 75,
+						"mat_herbs": 75
+					}
+				}
+			},
+			"services": [
+				{
+					"id": "lesser_restoration",
+					"name": "Lesser Restoration",
+					"gp": 40,
+					"text": "Cures a disease, or ends blinded, deafened, paralyzed or poisoned."
+				},
+				{
+					"id": "protection_from_poison",
+					"name": "Protection from Poison",
+					"gp": 40,
+					"text": "Neutralises a poison; an hour of advantage on saves against poison and resistance to poison damage."
+				}
+			],
+			"rules": [
+				"outsiders",
+				"shaman_hut"
+			],
+			"blurb": "a lizardfolk village of stilt huts over the water"
+		},
+		"drow": {
+			"name": "Drow",
+			"adj": "drow",
+			"style": "drow",
+			"layout": "spires",
+			"since": 9,
+			"realm": "underdark",
+			"biomes": {
+				"fungus": 2.5,
+				"dark_lake": 2,
+				"tunnels": 1,
+				"crystal": 0.8,
+				"lava": 0.4
+			},
+			"kin": [
+				"drow"
+			],
+			"races": {
+				"drow": 80,
+				"human": 10,
+				"goblin": 10
+			},
+			"titles": {
+				"leader": [
+					"Matron Mother",
+					"First Daughter",
+					"House Weaponmaster"
+				],
+				"innkeeper": [
+					"Hostel mistress"
+				],
+				"farmer": [
+					"Rothé herder",
+					"Mushroom tender"
+				],
+				"merchant": [
+					"House factor",
+					"Spider-silk trader"
+				]
+			},
+			"quarter": "apothecary",
+			"blocks": {
+				"stable": "apothecary",
+				"magic": [
+					"magic",
+					0.6,
+					"apothecary"
+				]
+			},
+			"shops": {
+				"alchemist": {
+					"always": [
+						"poison_basic",
+						"serpent_venom",
+						"antitoxin"
+					],
+					"more": [
+						[
+							"poison_basic",
+							2,
+							4
+						]
+					]
+				},
+				"smith": {
+					"always": [
+						"hand_crossbow",
+						"rapier",
+						"shortsword",
+						"crossbow_bolts"
+					],
+					"others": 0.5
+				}
+			},
+			"buy": {
+				"harvested_venom": 150
+			},
+			"scroll_bias": {
+				"classes": {
+					"cleric": 2,
+					"wizard": 1.5
+				},
+				"schools": {
+					"enchantment": 2,
+					"necromancy": 1.6
+				}
+			},
+			"rules": [
+				"outsiders",
+				"poison_trade"
+			],
+			"blurb": "a drow house-city of black spires lit by violet faerie fire"
+		},
+		"duergar": {
+			"name": "Duergar",
+			"adj": "duergar",
+			"style": "duergar",
+			"layout": "forgehold",
+			"since": 9,
+			"realm": "underdark",
+			"biomes": {
+				"lava": 3,
+				"tunnels": 2,
+				"crystal": 1,
+				"fungus": 0.5,
+				"dark_lake": 0.5
+			},
+			"kin": [
+				"duergar"
+			],
+			"races": {
+				"duergar": 80,
+				"goblin": 10,
+				"human": 10
+			},
+			"titles": {
+				"leader": [
+					"Forge-lord",
+					"Overseer",
+					"Deepking"
+				],
+				"innkeeper": [
+					"Barrack keeper"
+				],
+				"farmer": [
+					"Mushroom slave-driver",
+					"Rothé herder"
+				],
+				"merchant": [
+					"Ore merchant",
+					"Slave trader"
+				]
+			},
+			"quarter": "smithy",
+			"blocks": {
+				"magic": "smithy",
+				"stable": "house",
+				"village:apothecary": "smithy"
+			},
+			"shops": {
+				"smith": {
+					"always": [
+						"chain_mail",
+						"splint",
+						"plate",
+						"warhammer",
+						"war_pick",
+						"maul"
+					],
+					"price": {
+						"plate": 85,
+						"splint": 85,
+						"chain_mail": 90
+					},
+					"rarity_up": 0.2
+				}
+			},
+			"buy": {
+				"material": 75
+			},
+			"rules": [
+				"outsiders",
+				"raw_materials",
+				"heavy_armour",
+				"forge_tithe"
+			],
+			"blurb": "a duergar forgehold of iron-grey halls round roaring forges"
+		},
+		"deep_gnome": {
+			"name": "Deep gnome",
+			"adj": "deep gnome",
+			"style": "deep_gnome",
+			"layout": "geode",
+			"since": 9,
+			"realm": "underdark",
+			"biomes": {
+				"crystal": 3,
+				"tunnels": 1.5,
+				"fungus": 1,
+				"dark_lake": 1,
+				"lava": 0.3
+			},
+			"kin": [
+				"gnome",
+				"deep_gnome"
+			],
+			"races": {
+				"deep_gnome": 80,
+				"gnome": 10,
+				"dwarf": 10
+			},
+			"titles": {
+				"leader": [
+					"King",
+					"Burrow-warden",
+					"Gem-speaker"
+				],
+				"innkeeper": [
+					"Hearth keeper"
+				],
+				"farmer": [
+					"Mushroom farmer",
+					"Lichen gatherer"
+				],
+				"merchant": [
+					"Gem trader",
+					"Gem cutter"
+				],
+				"trainer": [
+					"Master gem cutter",
+					"Burrow artisan"
+				]
+			},
+			"quarter": "tinker",
+			"blocks": {
+				"stable": "tinker"
+			},
+			"shops": {
+				"general": {
+					"always": [
+						"pick_miners",
+						"lantern_hooded",
+						"oil",
+						"rope_silk"
+					]
+				}
+			},
+			"buy": {
+				"treasure": 110
+			},
+			"scroll_bias": {
+				"schools": {
+					"illusion": 2.5,
+					"abjuration": 2,
+					"divination": 1.5
+				}
+			},
+			"rules": [
+				"tool_training",
+				"gem_trade"
+			],
+			"blurb": "a hidden deep gnome burrow of geode halls"
+		},
+		"eladrin": {
+			"name": "Eladrin",
+			"adj": "eladrin",
+			"style": "eladrin",
+			"layout": "court",
+			"since": 10,
+			"realm": "feywild",
+			"builds_cities": true,
+			"biomes": {
+				"forest": 2,
+				"tarns": 1,
+				"*": 0.6
+			},
+			"kin": [
+				"elf",
+				"half_elf",
+				"eladrin"
+			],
+			"races": {
+				"eladrin": 75,
+				"gnome": 10,
+				"halfling": 10,
+				"human": 5
+			},
+			"titles": {
+				"leader": [
+					"Court Herald",
+					"Seneschal",
+					"Lord of the Court"
+				],
+				"innkeeper": [
+					"Host of the revels"
+				],
+				"farmer": [
+					"Orchard-keeper",
+					"Beastwarden"
+				],
+				"merchant": [
+					"Court factor",
+					"Moon-silver trader"
+				],
+				"healer": [
+					"Grove-keeper",
+					"Court healer"
+				]
+			},
+			"quarter": "bowyer",
+			"blocks": {
+				"smithy": "bowyer",
+				"chapel": "grove"
+			},
+			"shops": {
+				"magic": {
+					"favour_types": [
+						"wondrous",
+						"wand",
+						"ring"
+					],
+					"favour_rarities": [
+						"uncommon",
+						"rare"
+					]
+				},
+				"bowyer": {
+					"always": [
+						"shortbow",
+						"longbow",
+						"arrows"
+					],
+					"extra": [
+						[
+							"mithral_armor",
+							0.2
+						]
+					]
+				}
+			},
+			"scroll_bias": {
+				"classes": {
+					"druid": 2,
+					"wizard": 1.6,
+					"bard": 1.6
+				},
+				"schools": {
+					"enchantment": 2.5,
+					"illusion": 2,
+					"conjuration": 1.6
+				}
+			},
+			"services": [
+				{
+					"id": "lesser_restoration",
+					"name": "Lesser Restoration",
+					"gp": 40,
+					"text": "Cures a disease, or ends blinded, deafened, paralyzed or poisoned."
+				},
+				{
+					"id": "remove_curse",
+					"name": "Remove Curse",
+					"gp": 90,
+					"text": "Lifts curses, and breaks a cursed item's hold."
+				}
+			],
+			"rules": [
+				"healers_grove",
+				"fey_court"
+			],
+			"blurb": "an eladrin court of white stone and moon-silver round a moon-pool"
+		},
+		"satyr": {
+			"name": "Satyr",
+			"adj": "satyr",
+			"style": "satyr",
+			"layout": "revel",
+			"since": 10,
+			"realm": "feywild",
+			"biomes": {
+				"forest": 1.5,
+				"mountain": 1.5,
+				"badlands": 1.2,
+				"tarns": 1,
+				"*": 1
+			},
+			"kin": [
+				"satyr"
+			],
+			"races": {
+				"satyr": 70,
+				"eladrin": 10,
+				"halfling": 10,
+				"human": 10
+			},
+			"titles": {
+				"leader": [
+					"Revel-master",
+					"Old Goat",
+					"Piper"
+				],
+				"innkeeper": [
+					"Wine-keeper"
+				],
+				"farmer": [
+					"Vintner",
+					"Goatherd"
+				],
+				"merchant": [
+					"Pedlar",
+					"Wine trader"
+				]
+			},
+			"quarter": "shop",
+			"blocks": {
+				"stable": "inn"
+			},
+			"shops": {
+				"general": {
+					"always": [
+						"lute",
+						"flute",
+						"pan_flute",
+						"perfume"
+					],
+					"price": {
+						"cat:food": 80
+					}
+				}
+			},
+			"scroll_bias": {
+				"classes": {
+					"bard": 3,
+					"druid": 1.5
+				},
+				"schools": {
+					"enchantment": 2,
+					"illusion": 1.5
+				}
+			},
+			"rules": [
+				"revels"
+			],
+			"max_rarity": "uncommon",
+			"blurb": "a satyr revel-camp of vine-hung huts round a bonfire ring"
+		},
+		"forest_gnome": {
+			"name": "Forest gnome",
+			"adj": "forest gnome",
+			"style": "forest_gnome",
+			"layout": "hollow",
+			"since": 10,
+			"realm": "feywild",
+			"biomes": {
+				"forest": 3,
+				"swamp": 1.2,
+				"tarns": 1.2,
+				"*": 0.6
+			},
+			"kin": [
+				"gnome",
+				"forest_gnome"
+			],
+			"races": {
+				"forest_gnome": 80,
+				"halfling": 10,
+				"eladrin": 10
+			},
+			"titles": {
+				"leader": [
+					"Elder",
+					"Burrow-mother",
+					"Speaker for the Trees"
+				],
+				"innkeeper": [
+					"Taproom keeper"
+				],
+				"farmer": [
+					"Mushroom farmer",
+					"Beekeeper"
+				],
+				"merchant": [
+					"Pedlar",
+					"Herb trader"
+				]
+			},
+			"quarter": "apothecary",
+			"blocks": {
+				"stable": "apothecary"
+			},
+			"shops": {
+				"general": {
+					"always": [
+						"herbalism_kit",
+						"antitoxin"
+					]
+				},
+				"alchemist": {
+					"more": [
+						[
+							"potion_healing",
+							2,
+							4
+						]
+					]
+				}
+			},
+			"scroll_bias": {
+				"classes": {
+					"druid": 2,
+					"wizard": 1.4
+				},
+				"schools": {
+					"illusion": 3,
+					"abjuration": 1.5
+				}
+			},
+			"rules": [
+				"hidden_town"
+			],
+			"max_rarity": "rare",
+			"blurb": "a forest gnome hollow of root-houses under giant mushrooms"
+		},
+		"fairy": {
+			"name": "Fairy",
+			"adj": "fairy",
+			"style": "fairy",
+			"layout": "bower",
+			"since": 10,
+			"realm": "feywild",
+			"biomes": {
+				"forest": 1.4,
+				"swamp": 1.5,
+				"tarns": 2,
+				"*": 1
+			},
+			"kin": [
+				"fairy"
+			],
+			"races": {
+				"fairy": 60,
+				"forest_gnome": 15,
+				"eladrin": 15,
+				"halfling": 10
+			},
+			"titles": {
+				"leader": [
+					"Queen of the Bower",
+					"Blossom Warden",
+					"Dewkeeper"
+				],
+				"innkeeper": [
+					"Nectar-keeper"
+				],
+				"farmer": [
+					"Petal gatherer",
+					"Beekeeper"
+				],
+				"merchant": [
+					"Trinket trader",
+					"Dew seller"
+				]
+			},
+			"quarter": "magic",
+			"blocks": {
+				"smithy": "apothecary"
+			},
+			"shops": {
+				"magic": {
+					"favour_rarities": [
+						"common",
+						"uncommon"
+					]
+				}
+			},
+			"scroll_bias": {
+				"classes": {
+					"druid": 2,
+					"bard": 2,
+					"sorcerer": 1.6
+				},
+				"schools": {
+					"enchantment": 2.5,
+					"illusion": 2.5
+				}
+			},
+			"rules": [],
+			"max_rarity": "uncommon",
+			"blurb": "a fairy bower of flower-domed houses round a dewpond"
+		}
+	}
+}

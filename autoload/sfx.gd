@@ -236,10 +236,12 @@ func _arpeggio(freqs: Array, step: float, note_len: float, wave := "sine", decay
 
 # ---------------------------------------------------------------- weapons
 
+## Timed to Vfx.melee's crescent and the lunge, which do most of their sweep in the first ~80 ms: a quick
+## whoosh, then the blade's "shing" as the arc crosses the target.
 func _s_sword() -> PackedFloat32Array:
-	var b = _noise(0.22, 900.0, 4500.0, 0.06, 0.05, 500.0)  # whoosh
-	b = _mix(b, _ring(0.4, 1250.0, 0.12), 0.07, 0.35)          # blade "shing"
-	b = _mix(b, _noise(0.05, 5000.0, 2000.0, 0.001, 0.015, 1500.0), 0.07, 0.6)
+	var b = _noise(0.12, 1200.0, 5000.0, 0.012, 0.03, 500.0)  # whoosh
+	b = _mix(b, _ring(0.26, 1250.0, 0.07), 0.035, 0.35)         # blade "shing"
+	b = _mix(b, _noise(0.04, 5000.0, 2000.0, 0.001, 0.012, 1500.0), 0.035, 0.6)
 	return b
 
 # ---------------------------------------------------------------- objects (MapObjects)
@@ -311,21 +313,21 @@ func _s_ping() -> PackedFloat32Array:
 	return _arpeggio([1320.0, 1760.0], 0.07, 0.35)
 
 func _s_blunt() -> PackedFloat32Array:
-	var b = _noise(0.15, 500.0, 1500.0, 0.05, 0.04, 200.0)
-	b = _mix(b, _tone(0.25, 140.0, 55.0, 0.002, 0.07), 0.08, 1.2)
-	b = _mix(b, _noise(0.12, 1200.0, 300.0, 0.001, 0.03), 0.08, 0.9)
+	var b = _noise(0.07, 500.0, 1500.0, 0.012, 0.025, 200.0)
+	b = _mix(b, _tone(0.25, 140.0, 55.0, 0.002, 0.07), 0.025, 1.2)
+	b = _mix(b, _noise(0.12, 1200.0, 300.0, 0.001, 0.03), 0.025, 0.9)
 	return b
 
 func _s_punch() -> PackedFloat32Array:
-	var b = _noise(0.08, 600.0, 1800.0, 0.03, 0.03, 300.0)
-	b = _mix(b, _tone(0.16, 180.0, 70.0, 0.001, 0.04), 0.04, 1.0)
-	b = _mix(b, _noise(0.06, 2000.0, 500.0, 0.001, 0.015), 0.04, 0.7)
+	var b = _noise(0.05, 600.0, 1800.0, 0.01, 0.02, 300.0)
+	b = _mix(b, _tone(0.16, 180.0, 70.0, 0.001, 0.04), 0.018, 1.0)
+	b = _mix(b, _noise(0.06, 2000.0, 500.0, 0.001, 0.015), 0.018, 0.7)
 	return b
 
 func _s_claw() -> PackedFloat32Array:
-	var b = _buf(0.3)
+	var b = _buf(0.2)
 	for i in 3:
-		b = _mix(b, _noise(0.07, 6000.0, 1800.0, 0.004, 0.02, 1200.0), i * 0.055, 1.0 - i * 0.15)
+		b = _mix(b, _noise(0.06, 6000.0, 1800.0, 0.002, 0.016, 1200.0), i * 0.03, 1.0 - i * 0.15)
 	return b
 
 func _s_bite() -> PackedFloat32Array:

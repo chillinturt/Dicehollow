@@ -38,6 +38,7 @@ func _server() -> void:
 	var b := PackedByteArray()
 	b.resize(MapStream.CHUNK * MapStream.CHUNK)
 	b[0] = MapStream.atlas_code(EngineBase.WATER, 0)
+	b[1] = MapStream.atlas_code(EngineBase.FLOOR, MapGenerator.G_ROAD)
 	Session.state.stream.atlas = {MapStream.atlas_key(-40, 0): b}
 	Session.state.stream.sites = [{"key": "t", "kind": "inn", "shop": "", "name": "The Drowned Cup", "town": "Mere", "rect": [-800, 0, 4, 4]}]
 	Session.request({"type": "set_ai", "cid": Session.engine.all_combatants().filter(func(c): return c.kind == "pc")[0].id, "on": false})
@@ -67,6 +68,9 @@ func _client() -> void:
 	var ch = v.get("chunks", {}).get(MapStream.atlas_key(-40, 0), null)
 	say.call(ch is PackedByteArray and ch.size() == MapStream.CHUNK * MapStream.CHUNK and ch[0] == MapStream.atlas_code(EngineBase.WATER, 0),
 		"with the dropped ground far to the west")
+	say.call(ch is PackedByteArray and ch.size() > 1 and ch[1] == MapStream.atlas_code(EngineBase.FLOOR, MapGenerator.G_ROAD)
+		and WorldMapPanel.code_color(ch[1], "stone") != WorldMapPanel.code_color(MapStream.atlas_code(EngineBase.FLOOR, 0), "stone"),
+		"and a stretch of road there, drawn in road colour")
 	say.call(v.get("chunks", {}).size() > 1, "and the map in play (%d chunks)" % v.get("chunks", {}).size())
 	say.call(v.get("towns", []).size() == 1 and str(v.towns[0].name) == "Mere", "and the town the party saw there")
 	print("[client] NET WORLD MAP DONE fails=%d" % fails[0])

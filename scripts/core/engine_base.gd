@@ -119,6 +119,10 @@ func allies_of(c: Dictionary, include_self := true) -> Array:
 	return all_combatants().filter(func(o): return alive(o) and o.team == c.team and (include_self or o.id != c.id))
 
 func enemies_of(c: Dictionary) -> Array:
+	# A pit fighter (an orc pit bout, TownRules) fights the one character who stepped into the pit, nobody else.
+	if str(c.get("bout_vs", "")) != "":
+		var v: Dictionary = C(str(c.bout_vs))
+		return [v] if not v.is_empty() and alive(v) else []
 	var all_foes: bool = _sees_all_as_enemies(c)
 	return all_combatants().filter(func(o): return alive(o) and (o.team != c.team or (all_foes and o.id != c.id)) and (not o.get("hidden", false) or blindsense_finds(c, o)) and same_space(c, o))
 
@@ -4272,6 +4276,10 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 			t.hp = 1
 			log_line("  %s staggers but rises again (Undead Fortitude)!" % nm(t))
 			return
+	# An orc pit bout (TownRules): nobody dies in the pit. Whoever drops is knocked out, whatever hit them.
+	if was_up and not t.get("vanishes", false) and str(s.get("bout", {}).get("pc", "")) != "" and str(t.id) in [str(s.bout.pc), str(s.bout.get("foe", ""))]:
+		_knock_out(t, src if not src.is_empty() else t)
+		return
 	# Knocking a creature out (PHB p.198): an attacker set to "Knock out" who drops it with a melee attack leaves it
 	# unconscious and stable at 0 hit points instead of dying. Nothing to knock out in a familiar or a steed.
 	if was_up and can_cling and opts.get("attack", false) and opts.get("melee", false) and not src.is_empty() \
