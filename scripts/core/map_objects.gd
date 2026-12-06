@@ -1558,8 +1558,9 @@ static func _attack_object(eng: CombatEngine, c: Dictionary, o: Dictionary, atk:
 	var adv := 0
 	if eng.has_cond(c, "poisoned") or eng.has_cond(c, "blinded") or eng.has_cond(c, "restrained") or eng.has_cond(c, "frightened"):
 		adv = -1
-	if not melee and int(atk.get("range", 0)) > 0 and eng.dist_to_cell(c, o.pos) > int(atk.range):
-		adv = -1   # past normal range
+	if not melee and int(atk.get("range", 0)) > 0 and eng.dist_to_cell(c, o.pos) > int(atk.range) \
+			and not c.get("feats", []).has("sharpshooter"):
+		adv = -1   # past normal range (Sharpshooter ignores this)
 	if not melee and eng.has_cond(c, "prone"):
 		adv = -1
 	var rr: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))

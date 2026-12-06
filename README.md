@@ -139,7 +139,7 @@ Chests can hold magic items and supplies, more often and rarer at higher party l
 
 **Economy and controls.** Action, bonus action, reaction and remaining movement are shown bottom-right; spent ones are struck through. **End Turn** (or E) passes the turn, and pulses gold once nothing is left to spend an action or bonus action on. **⚙ Auto Turn** lets the AI play your turn. The turn order along the top marks who is acting **NOW** and who goes **NEXT**, with each initiative in the corner.
 
-**Tips for new players.** With nothing selected, the right-hand panel shows a short "How to play a turn" guide with every shortcut, the hit chance tooltip adds a plain-words reading ("Good odds", "Long shot"), and the hotbar shows a legend of its symbols. **Hide tips** turns all of these off (saved on your computer); **💡 Show tips** brings them back.
+**Tips for new players.** With nothing selected, the right-hand panel shows a short "How to play a turn" guide with every shortcut, the hit chance tooltip adds a plain-words reading ("Good odds", "Unlikely"), and the hotbar shows a legend of its symbols. **Hide tips** turns all of these off (saved on your computer); **💡 Show tips** brings them back.
 
 **Sound.** Attacks, spells (by damage type), hits, misses, healing, deaths, footsteps and your turn all have sound effects, synthesized in code by the `Sfx` autoload. So do combat starting, victory, defeat, a level becoming ready, picking or cancelling an action, an invalid click, and one of your characters dropping to a quarter of its HP or less (a heartbeat). Interface sounds sit quieter than combat sounds, and a limiter keeps a big area spell from clipping. Use the 🔊 button in the top bar to mute and the slider to set the volume. Both are saved between sessions.
 

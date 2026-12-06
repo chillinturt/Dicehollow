@@ -4884,7 +4884,7 @@ func _odds_color(p: float) -> String:
 func _odds_word(p: float) -> String:
 	if not _tips_on():
 		return ""
-	return "\n[color=%s]%s[/color]" % [_odds_color(p), "Good odds" if p >= 0.65 else ("About even" if p >= 0.4 else "Long shot")]
+	return "\n[color=%s]%s[/color]" % [_odds_color(p), "Good odds" if p >= 0.65 else ("About even" if p >= 0.4 else "Unlikely")]
 
 ## What went into a hit chance beyond advantage: the final bonus against the final AC, then any Sharpshooter,
 ## Bless, cover, Halfling Lucky... that changed it.

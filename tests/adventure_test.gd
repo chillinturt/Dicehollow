@@ -263,6 +263,21 @@ func _fights() -> void:
 	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
 	check(st.in_combat and hero.id in st.order and friend.id in st.order, "an ally near the fight's start is in it from the start")
 	Session.request({"type": "dm_end_combat"})
+	# Slain in one shot before any fight starts: the experience still comes, once, shared by the party.
+	_clear_monsters()
+	var sniped := _goblin(hero.pos + Vector2i(5, 0), "F")
+	Session.engine.add_effect(sniped, {"name": "Blinded", "cond": "blinded", "rounds": 100})
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(not st.in_combat, "the blinded goblin hasn't spotted anyone")
+	var hx0 := int(Session.sheets[hero.id].get("xp", 0))
+	var fx0 := int(Session.sheets[friend.id].get("xp", 0))
+	Session.engine.apply_damage(sniped, [{"amount": 999, "type": "piercing"}], hero, {"attack": true, "ranged": true})
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	var hx1 := int(Session.sheets[hero.id].get("xp", 0))
+	check(not st.in_combat and hx1 == hx0 + 25 and int(Session.sheets[friend.id].get("xp", 0)) == fx0 + 25,
+		"a goblin killed in one shot out of combat gives its 50 XP, split (%d → %d)" % [hx0, hx1])
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(int(Session.sheets[hero.id].get("xp", 0)) == hx1, "and only once")
 
 # ================================================================ rests and shops
 

@@ -3684,6 +3684,11 @@ func _check_victory() -> void:
 		return
 	var side = engine.side_defeated()
 	var adv := Adventure.on(state)
+	# Adventure mode: a foe slain before any fight starts (a sneak attack that kills in one shot) never brings a
+	# Victory, so its experience comes here instead, as soon as it falls.
+	if side == "" and adv and not state.in_combat and advancement() == "xp" and encounter_xp() > 0:
+		_award_encounter_xp()
+		return
 	if side == "enemy":
 		engine.log_line("[color=#7fdc7f][b]Victory! All enemies are defeated.[/b][/color]")
 		engine.sfx("victory")
