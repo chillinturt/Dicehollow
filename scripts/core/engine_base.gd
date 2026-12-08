@@ -1587,6 +1587,52 @@ func can_see(o: Dictionary, t: Dictionary) -> bool:
 		return false
 	return true
 
+# ---------------------------------------------------------------- hiding (PHB p.177, 192)
+# "You can't hide from a creature that can see you clearly." To hide from `o`, `t` must be out of its clear
+# sight: no line of sight (total cover), three-quarters cover or better, heavily obscured (Fog Cloud,
+# darkness), invisible, or `o` blinded. Lightly obscured (dim light, rain) is not enough, except for:
+# Skulker (any light obscurement), a Wood Elf's Mask of the Wild (natural light obscurement: rain, snow,
+# mist; dim light alone is not a natural phenomenon), and a Lightfoot's Naturally Stealthy (a creature at
+# least one size larger in the way).
+
+## Why `o` can see `t` clearly, so `t` can't hide from it ("" when it can't, and hiding is possible).
+func sees_clearly(o: Dictionary, t: Dictionary) -> String:
+	if o.is_empty() or t.is_empty() or o.get("id", "") == t.get("id", "") or not o.has("pos") or not t.has("pos"):
+		return ""
+	if has_cond(o, "blinded") and not _has_sense(o, "blindsight"):
+		return ""
+	if not los(o, t):
+		return ""   # total cover
+	if has_cond(t, "invisible") and not _sees_invisible(o, t):
+		return ""
+	if obscured_between(o, t) or Lighting.hidden_by_dark(self, o, t):
+		return ""   # heavily obscured
+	if maxi(manual_cover(t), wall_cover(o, t)) >= 5:
+		return ""   # three-quarters cover
+	var dim: bool = Lighting.creature_level(self, o, t) == Lighting.DIM
+	var weather: bool = in_zone_flag(t, "light_obscure")
+	if (dim or weather) and "skulker" in t.get("feats", []):
+		return ""
+	if weather and t.get("tags", {}).has("mask_of_the_wild"):
+		return ""
+	if t.get("tags", {}).has("naturally_stealthy") and not _larger_between(o, t).is_empty():
+		return ""
+	if dim or weather:
+		return "only lightly obscured"
+	return "in plain view"
+
+## A creature at least one size larger than `t` standing on the line from `o` to `t` (Naturally Stealthy).
+func _larger_between(o: Dictionary, t: Dictionary) -> Dictionary:
+	var pa: Vector2 = center_of(o)
+	var pb: Vector2 = center_of(t)
+	var steps: int = int(ceil(pa.distance_to(pb) * 3.0))
+	for i in range(1, steps):
+		var p: Vector2 = pa.lerp(pb, float(i) / steps)
+		var x: Dictionary = creature_at(Vector2i(floori(p.x), floori(p.y)))
+		if not x.is_empty() and x.id != o.id and x.id != t.id and size_rank(x) > size_rank(t):
+			return x
+	return {}
+
 ## Outside a fight nobody counts rounds: every reaction is back by the next thing that happens (a second fall,
 ## a trap a minute later). The Session calls this before each request while no fight is on; in a fight a
 ## reaction returns at the start of the creature's turn.
@@ -1823,6 +1869,12 @@ var fix_wait: Dictionary = {}
 ## From that answer on the ability counts as switched off, so the replay asks the same questions up to it and
 ## none about that ability after it. The Session then saves the setting.
 var fix_mutes: Dictionary = {}
+## Guidance on initiative, asked after the roll instead of in the middle of it (the Session sets this). A fight
+## can start outside a request that can be rolled back and run again (Adventure fights that start themselves,
+## raids), where a question raised during the roll would be lost. With this on, start_combat rolls initiative
+## without the player's Guidance, notes who could add it in s.init_offers and holds the first turn (s.init_hold)
+## until the Session has asked each of them (Session._init_offer_next, CombatEngine.raise_initiative).
+var init_defer := false
 
 ## A character's setting for one ask-first ability: "ask" (the default), "auto" (the game decides, as it does
 ## for monsters) or "never" (switched off: no question and no use). Kept in c.toggles.auto_fix[id] as

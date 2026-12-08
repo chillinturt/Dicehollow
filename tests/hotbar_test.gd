@@ -34,6 +34,7 @@ func table(cls: String, level: int, fight := true, goblin_at := Vector2i(6, 5)) 
 	var pid := Session.add_character(sheet(cls, level), 1, Vector2i(5, 5))
 	Session.add_monster("goblin", goblin_at)
 	var c: Dictionary = eng().C(pid)
+	c.cover = 5   # crouched behind three-quarters cover, so Hide is on offer (PHB p.177: not in plain view)
 	if fight:
 		eng().start_combat()
 		give_turn(c)

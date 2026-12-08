@@ -129,7 +129,10 @@ func start_combat(surprised: Array = [], only: Array = []) -> void:
 			adv = 1
 		var r = Dice.roll_d20(adv, c.tags.has("halfling_lucky"))
 		var bonus: int = int(c.init_bonus) + int(mod_sum(c, "initiative"))
-		bonus += guidance_bonus(c, "%s rolled %d for initiative." % [c.name, int(r.roll) + bonus])
+		if init_defer and guidance_offer(c):
+			s.init_offers = s.get("init_offers", []) + [str(c.id)]   # asked once the order is set (see init_defer)
+		else:
+			bonus += guidance_bonus(c, "%s rolled %d for initiative." % [c.name, int(r.roll) + bonus])
 		for e in c.effects:
 			if e.get("tag", "") == "gift_of_alacrity":
 				bonus += Dice.d(8)
@@ -180,7 +183,11 @@ func start_combat(surprised: Array = [], only: Array = []) -> void:
 		if c.features.has("portent") and not c.has("portent"):
 			roll_portent(c)
 	if not s.order.is_empty():
-		begin_turn(current())
+		# A player still to say whether Guidance goes on their initiative: the first turn waits for the answers.
+		if s.get("init_offers", []).is_empty():
+			begin_turn(current())
+		else:
+			s.init_hold = true
 
 func _has_summon(c: Dictionary, name: String) -> bool:
 	for o in all_combatants():
@@ -200,6 +207,8 @@ func _free_cell_near(p: Vector2i) -> Vector2i:
 func end_combat() -> void:
 	settle_pending_hit()
 	s.in_combat = false
+	s.erase("init_offers")
+	s.erase("init_hold")
 	s.erase("fight_only")
 	CS.fight_over(self)   # armory chat 14: Kas wants blood; sentient items' grudges reset
 	# A fight during a long rest counts toward each fighter's hour of strenuous activity (PHB p.186).
@@ -225,6 +234,7 @@ func end_combat() -> void:
 		remove_effects_where(c, func(e): return int(e.get("rounds", 0)) <= 10 or e.get("cond", "") == "prone" or e.has("escape_dc"))
 		_frenzy_check(c)
 		c.hidden = false
+		c.erase("hide_noticed")
 		# Creatures kept in being by a concentration spell of a minute or less (Animate Objects) go when the
 		# fight ends. An hour-long one (Summon Beast) stays for as long as the caster concentrates.
 		if c.get("conc_summon", "") != "" and not c.dead \
@@ -1982,6 +1992,7 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 		c.facing = [signi(walked[-1].x - walked[-2].x), signi(walked[-1].y - walked[-2].y)]   # an array, not a cell: map shifts leave it alone
 		events.append({"t": "move", "cid": c.id, "path": walked})
 		release_broken_grapples()
+		check_hiders(c)
 	return walked.size() > 1
 
 ## Effects with "trail": {dice, type, upcast} burn every creature the bearer moves within 5 ft of,
@@ -2443,6 +2454,7 @@ func teleport(c: Dictionary, dest: Vector2i) -> bool:
 	fx("burst", from, dest, "#b38cff")
 	release_broken_grapples()
 	_zone_enter(c, from, dest)
+	check_hiders(c)
 	return true
 
 # ================================================================ action lists
@@ -2730,7 +2742,7 @@ func get_actions(c: Dictionary) -> Array:
 	# Help with a task (PHB p.175, 192): out of a fight it costs nothing and lasts until the check is made.
 	out.append(_act("help_check", "Help (check)", "basic", "action", "ally_other", 5,
 		"Help an ally within 5 ft with a task: its next ability check has advantage%s." % (" (made before your next turn)" if s.in_combat else ""), {"cat": "basic"}))
-	out.append(_act("hide", "Hide", "basic", lim, "self", 0, "Make a Stealth check against enemies' passive Perception to become hidden.", {"cat": "basic"}))
+	out.append(_act("hide", "Hide", "basic", lim, "self", 0, "Out of every enemy's clear sight (heavily obscured, three-quarters cover or more, or out of view), make a Stealth check against their passive Perception to become hidden. The roll stands until you're found.", {"cat": "basic"}))
 	# Ready (PHB p.193): an attack or a spell held back until a trigger, answered with the reaction.
 	out.append(_ready_action(c, out))
 	# Guidance added by hand to the check just made (with the question switched off, roll until a good one).
@@ -2812,6 +2824,15 @@ func get_actions(c: Dictionary) -> Array:
 	out.append_array(_toggle_actions(c))
 	# A Beast Master's companion waits for its ranger's word before it attacks, Dashes, Disengages or Helps.
 	_gate_beast_companion(c, out)
+	# Hiding needs somewhere to hide, and one roll stands (PHB p.177).
+	var hb: String = ""
+	for a in out:
+		if a.enabled and str(a.get("base", a.id)) == "hide":
+			if hb == "":
+				hb = hide_block(c) + " "
+			if hb != " ":
+				a.enabled = false
+				a.reason = hb.strip_edges()
 	# Economy & incapacitation. An incapacitated creature can't take actions, bonus actions or
 	# reactions, free features included; it can still stand up if it has the movement.
 	for a in out:
@@ -4955,28 +4976,105 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array, cell_v = null) -> void
 		"use_guidance":
 			use_guidance_on_last(c)
 
-## Hiding with a Stealth total of `roll`: only enemies that can see `c` by the light matter (darkness hides it
-## from the rest outright, and dim light, lightly obscured, is -5 to their passive Perception).
+## Why `c` can't take the Hide action now ("" when it can). PHB p.177: you can't hide from a creature that can
+## see you clearly (EngineBase.sees_clearly). While you stay hidden your Stealth total stands ("until you are
+## discovered or you stop hiding"), so there is nothing to roll again. And a creature that noticed a failed try
+## knows where you are: you can't hide from it again until it loses sight of you (around a corner, into
+## darkness or fog, invisible), so the check can't be rerolled on the spot until it comes up 20.
+func hide_block(c: Dictionary) -> String:
+	if c.get("hidden", false) and c.has("hide_total"):
+		return "Already hidden: your Stealth %d stands until you're found or stop hiding" % int(c.hide_total)
+	for o in enemies_of(c):
+		if not conscious(o):
+			continue
+		var why: String = sees_clearly(o, c)
+		if why != "":
+			return "%s can see you clearly (%s): hiding needs heavy obscurement, three-quarters cover or more, or being out of sight" % [nm(o), why]
+	for oid in c.get("hide_noticed", {}).keys():
+		var o: Dictionary = C(str(oid))
+		if not o.is_empty() and conscious(o) and hostile(o, c) and keeps_track(o, c):
+			return "%s noticed you and is watching where you are: get out of its sight first" % nm(o)
+	return ""
+
+## Whether `o` still perceives where `t` is (a line of sight, not blinded, not darkness, fog or invisibility in
+## the way): cover alone doesn't make a creature that spotted you lose track of you.
+func keeps_track(o: Dictionary, t: Dictionary) -> bool:
+	if not o.has("pos") or not t.has("pos"):
+		return false
+	if has_cond(o, "blinded") and not _has_sense(o, "blindsight"):
+		return false
+	if has_cond(t, "invisible") and not _sees_invisible(o, t):
+		return false
+	return los(o, t) and not obscured_between(o, t) and not Lighting.hidden_by_dark(self, o, t)
+
+## Hiding with a Stealth total of `roll` (PHB p.177): every conscious enemy's passive Perception (-5 in dim
+## light) is the DC, except those darkness hides `c` from outright. Hide's gate (hide_block) has already
+## checked nobody sees `c` clearly. Enemies whose passive Perception beats the roll notice `c` and keep track
+## of it (c.hide_noticed). On a success the total is kept (c.hide_total): it is what later onlookers'
+## passive Perception has to beat.
 func _resolve_hide(c: Dictionary, roll: int, note: String) -> void:
 	var best = 0
 	var blind_to: int = 0
+	var noticed: Dictionary = {}
 	for o in enemies_of(c):
 		# Blindsense: a rogue within 10 ft hears exactly where the hider is.
 		if conscious(o) and blindsense_finds(o, c):
 			log_line("%s fails to hide: %s hears exactly where they are (Blindsense)." % [nm(c), nm(o)])
+			c.hide_noticed = {o.id: true}
 			return
 		if conscious(o):
 			if Lighting.hidden_by_dark(self, o, c):
 				blind_to += 1
 				continue
-			best = maxi(best, Lighting.passive_vs(self, o, c))
+			var pp: int = Lighting.passive_vs(self, o, c)
+			best = maxi(best, pp)
+			if pp > roll:
+				noticed[o.id] = true
 	if blind_to > 0:
 		note += ", unseen in the dark by %d" % blind_to
 	if roll >= best:
 		c.hidden = true
+		c.hide_total = roll
+		c.erase("hide_noticed")
 		log_line("%s hides (Stealth %d%s vs passive Perception %d)." % [nm(c), roll, note, best])
 	else:
-		log_line("%s fails to hide (Stealth %d%s vs %d)." % [nm(c), roll, note, best])
+		c.hide_noticed = noticed
+		log_line("%s fails to hide (Stealth %d%s vs %d): %d %s where they are." % [nm(c), roll, note, best, noticed.size(),
+			"enemy notices" if noticed.size() == 1 else "enemies notice"])
+
+## After anything moves: a creature that hid is found by an enemy that now sees it clearly (it stepped into the
+## open, or the enemy came round the corner), or whose passive Perception beats the Stealth total it hid with
+## (PHB p.177). Creatures marked hidden by other means (inside a Bag of Devouring, the Donjon) have no
+## hide_total and are left alone. Noticed-by marks are dropped for enemies that lost track.
+func check_hiders(mover: Dictionary = {}) -> void:
+	for h in all_combatants():
+		if h.has("hide_noticed"):
+			for oid in h.hide_noticed.keys():
+				var w: Dictionary = C(str(oid))
+				if w.is_empty() or not conscious(w) or not keeps_track(w, h):
+					h.hide_noticed.erase(oid)
+			if h.hide_noticed.is_empty():
+				h.erase("hide_noticed")
+		if not h.get("hidden", false) or not h.has("hide_total") or not h.has("pos"):
+			continue
+		if not mover.is_empty() and mover.id != h.id and not hostile(mover, h):
+			# An ally moving matters only if it was the larger creature a Lightfoot hid behind.
+			if not h.get("tags", {}).has("naturally_stealthy"):
+				continue
+		for o in enemies_of(h):
+			if not conscious(o):
+				continue
+			var why: String = sees_clearly(o, h)
+			var found: bool = why != ""
+			if not found and not Lighting.hidden_by_dark(self, o, h) and keeps_track(o, h) and Lighting.passive_vs(self, o, h) > int(h.hide_total):
+				found = true
+				why = "passive Perception %d beats Stealth %d" % [Lighting.passive_vs(self, o, h), int(h.hide_total)]
+			if found:
+				h.hidden = false
+				h.erase("hide_total")
+				h.hide_noticed = {o.id: true}
+				log_line("%s is no longer hidden: %s spots them (%s)." % [nm(h), nm(o), why])
+				break
 
 ## Can `c` add Guidance by hand to the last check it made (the Use Guidance action)?
 func can_guide_last(c: Dictionary) -> bool:
@@ -4998,6 +5096,8 @@ func use_guidance_on_last(c: Dictionary) -> void:
 		("  [color=%s]%s[/color]" % ["#7fdc7f" if int(lc.total) >= dc else "#ff7f7f", "SUCCESS" if int(lc.total) >= dc else "FAIL"]) if dc > 0 else "."])
 	if lc.get("hide", false) and not c.get("hidden", false):
 		_resolve_hide(c, int(lc.total), " (Guidance +%d)" % g)
+	elif lc.get("hide", false) and c.has("hide_total"):
+		c.hide_total = int(lc.total)
 
 # ================================================================ weapon attacks
 
@@ -8228,6 +8328,42 @@ func guidance_bonus(c: Dictionary, ctx := "") -> int:
 	if not fix_use(c, "guidance", true, (ctx if ctx != "" else "%s is making an ability check." % c.name) + " Add Guidance (+1d4)? The cantrip ends."):
 		return 0
 	return _spend_guidance(c)
+
+## Would `c`'s player be asked about adding Guidance to a roll just made? (A player's character set to ask,
+## with Guidance on it; see init_defer.)
+func guidance_offer(c: Dictionary) -> bool:
+	return has_tag(c, "guidance") and c.get("kind", "") == "pc" and not c.get("ai", false) and conscious(c) \
+		and fix_mode(c, "guidance") == "ask"
+
+## Raise `c`'s initiative by `add` after the order is set (Guidance said yes to after the roll) and move it, with
+## the summons that act right after it, to its new place. While the first turn is held (s.init_hold) the top of
+## the order is whoever comes first now; in a fight under way the creature whose turn it is keeps it.
+func raise_initiative(c: Dictionary, add: int) -> void:
+	var hold: bool = s.get("init_hold", false)
+	var cur_id: String = "" if hold else str(current().get("id", ""))
+	var follows := func(o: Dictionary) -> bool:
+		return o.get("kind", "") == "summon" and not o.get("own_init", false)
+	c.init = int(c.get("init", 0)) + add
+	var block: Array = [str(c.id)]
+	for id in s.order:
+		var o: Dictionary = C(str(id))
+		if follows.call(o) and str(o.get("summoner", "")) == str(c.id):
+			o.init = c.init
+			block.append(str(id))
+	var order: Array = (s.order as Array).filter(func(id): return not str(id) in block)
+	var at: int = order.size()
+	var key := [int(c.init), int(c.get("init_tiebreak", 0))]
+	for i in order.size():
+		var o: Dictionary = C(str(order[i]))
+		if follows.call(o):
+			continue
+		if [int(o.get("init", 0)), int(o.get("init_tiebreak", 0))] < key:
+			at = i
+			break
+	for j in block.size():
+		order.insert(at + j, block[j])
+	s.order = order
+	s.turn = 0 if hold else maxi(0, order.find(cur_id))
 
 ## Ends Guidance on `c` and returns its 1d4 (0 without it).
 func _spend_guidance(c: Dictionary) -> int:

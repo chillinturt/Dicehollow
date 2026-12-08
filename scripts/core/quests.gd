@@ -264,12 +264,72 @@ static func compass(d: Vector2) -> String:
 ## The map cell of a quest's goal (Adventure world cell, or none): Vector2i(-1, -1) when it isn't on this map.
 static func target_cell(s: Dictionary, q: Dictionary) -> Vector2i:
 	var wp = q.get("target", {}).get("wpos", null)
-	if not wp is Array or wp.size() < 2 or not Adventure.on(s):
+	if not wp is Array or wp.size() < 2 or not Adventure.on(s) or not in_realm(s, q):
 		return Vector2i(-1, -1)
 	var p := Vector2i(int(wp[0]) - int(s.stream.ox), int(wp[1]) - int(s.stream.oy))
 	if p.x < 0 or p.y < 0 or p.x >= int(s.w) or p.y >= int(s.h):
 		return Vector2i(-1, -1)
 	return p
+
+## Whether quest `q`'s place lies in the realm the party is in now (Realms: the surface, the Underdark, the
+## Feywild share world coordinates, so a goal's world cell alone doesn't say which). Quests from before the realm
+## was written down count as here.
+static func in_realm(s: Dictionary, q: Dictionary) -> bool:
+	var t = q.get("target", {})
+	if not t is Dictionary or not t.has("realm") or not s.get("stream", null) is Dictionary:
+		return true
+	return str(t.realm) == Realms.realm_of(s.stream)
+
+## Server: write the realm the party is in on every open quest with a place in the world that doesn't have one
+## yet. Quests come from people the party talks to, so a new one belongs where the party stands (called after
+## every request, from update).
+static func stamp_realms(s: Dictionary) -> void:
+	if not Adventure.on(s):
+		return
+	var realm := Realms.realm_of(s.stream)
+	for q in list(s):
+		var t = q.get("target", null)
+		if t is Dictionary and t.get("wpos", null) is Array and not t.has("realm") and status_of(q) in OPEN:
+			t.realm = realm
+
+## Where the quests under way are, for the world map (WorldMapPanel): one mark per place, in world cells.
+## [{"at": Vector2i, "qid", "title", "what": "goal" (the place to go) / "hand_in" (the goal is met: back to
+## whoever pays)}]. Goals: the Adventure goal's world cell, or for the DM's "defeat these creatures" quests the
+## first of them still standing on the map. Hand-ins: the person on this map, else the middle of their town.
+## Only the realm the party is in, only quests under way (not ones on offer, done or failed).
+static func map_marks(s: Dictionary) -> Array:
+	var out: Array = []
+	var strm = s.get("stream", null)
+	var o := Vector2i(int(strm.get("ox", 0)), int(strm.get("oy", 0))) if strm is Dictionary else Vector2i.ZERO
+	for q in list(s):
+		if not q is Dictionary or not status_of(q) in ["active", "ready"] or not in_realm(s, q):
+			continue
+		var t: Dictionary = q.get("target", {}) if q.get("target", null) is Dictionary else {}
+		var at = null
+		var what := "goal"
+		if status_of(q) == "ready" and goal_kind(q) != "deliver":
+			what = "hand_in"
+			for nid in turn_in_at(q):
+				var npc := npc_by_nid(s, str(nid))
+				if not npc.is_empty() and npc.get("pos", null) is Vector2i and not bool(npc.get("hidden", false)):
+					at = npc.pos + o
+					break
+				var town := _town_of_npc({"nid": str(nid)})
+				if town != Adventure.NO_TOWN and strm is Dictionary and bool(strm.get("adv", false)):
+					at = Vector2i(_town_center(town))
+					break
+		elif t.get("wpos", null) is Array and t.wpos.size() >= 2 and strm is Dictionary and bool(strm.get("adv", false)):
+			at = Vector2i(int(t.wpos[0]), int(t.wpos[1]))
+		elif goal_kind(q) == "kill" and t.get("cids", null) is Array:
+			var cmb = s.get("combatants", {})
+			for cid in t.cids:
+				var c = cmb.get(str(cid), null) if cmb is Dictionary else null
+				if c is Dictionary and not bool(c.get("dead", false)) and c.get("pos", null) is Vector2i and not bool(c.get("hidden", false)):
+					at = c.pos + o
+					break
+		if at != null:
+			out.append({"at": at, "qid": str(q.get("id", "")), "title": str(q.get("title", "Quest")), "what": what})
+	return out
 
 ## The goal in a line, with where it stands now (for the quest log).
 static func progress_text(eng: EngineBase, q: Dictionary) -> String:
@@ -314,6 +374,7 @@ static func progress_text(eng: EngineBase, q: Dictionary) -> String:
 static func update(eng: EngineBase) -> Array:
 	var s: Dictionary = eng.s
 	var out: Array = []
+	stamp_realms(s)
 	for q in list(s):
 		var st := status_of(q)
 		if not st in ["active", "ready"]:
@@ -463,7 +524,7 @@ static func clean_target(t) -> Dictionary:
 		out.mids = mids.slice(0, 6)
 	if t.get("cids", null) is Array:
 		out.cids = t.cids.filter(func(x): return x is String or x is StringName).map(func(x): return str(x)).slice(0, 40)
-	for k in ["boss", "boss_mid", "item", "to", "to_name", "to_town", "habitat", "lair", "lair_name", "site", "site_name", "dgrp"]:
+	for k in ["boss", "boss_mid", "item", "to", "to_name", "to_town", "habitat", "lair", "lair_name", "site", "site_name", "dgrp", "realm"]:
 		if t.has(k):
 			out[k] = _txt(t[k], 120)
 	for k in ["spawned", "chest"]:

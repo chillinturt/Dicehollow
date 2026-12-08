@@ -216,6 +216,7 @@ func _blindsense() -> void:
 	check(foes.any(func(o): return o.id == b[1].id), "Blindsense: a hidden creature within 10 ft is located")
 	check(not foes.any(func(o): return o.id == b[2].id), "Blindsense: not beyond 10 ft")
 	b[1].hidden = false
+	b[1].cover = 5   # out of the rogue's clear sight, so only Blindsense gives it away
 	give_turn(b[1])
 	clear_log()
 	eng.execute(b[1].id, "hide", {})

@@ -169,6 +169,21 @@ func _adventure_quests() -> void:
 	var goal := _open_near(st, hero.pos + Vector2i(12, 0))
 	q.target.wpos = [goal.x + int(st.stream.ox), goal.y + int(st.stream.oy)]
 	check(Quests.target_cell(st, q) == goal, "the goal's cell on the map")
+	# The world map marks it (Quests.map_marks / WorldMapPanel).
+	check(str(q.target.get("realm", "?")) == Realms.realm_of(st.stream), "the quest knows its realm (%s)" % str(q.target.get("realm", "none")))
+	var mk := Quests.map_marks(st).filter(func(m): return m.qid == str(q.id))
+	check(mk.size() == 1 and mk[0].what == "goal" and mk[0].at == Vector2i(int(q.target.wpos[0]), int(q.target.wpos[1])), "the world map marks the goal (%s)" % str(mk))
+	q.target.realm = "underdark"
+	check(Quests.map_marks(st).filter(func(m): return m.qid == str(q.id)).is_empty() and Quests.target_cell(st, q).x < 0, "a goal in another realm isn't marked here")
+	q.target.realm = Realms.realm_of(st.stream)
+	var wmp := WorldMapPanel.new(func(): return {}, func(): return str(hero.id))
+	wmp.size = Vector2(800, 600)
+	add_child(wmp)
+	var groups := wmp.quest_marks()
+	check(groups.any(func(g2): return g2.what == "goal" and str(q.title) in g2.titles), "the 🌍 Map window draws it")
+	var note := wmp._quest_note(Vector2i(int(q.target.wpos[0]), int(q.target.wpos[1])))
+	check(note.contains(str(q.title)), "hovering it names the quest:%s" % note)
+	wmp.queue_free()
 	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
 	var qm: Array = Session.engine.all_combatants().filter(func(c): return str(c.get("quest", "")) == str(q.id))
 	var want := 0
@@ -186,6 +201,8 @@ func _adventure_quests() -> void:
 	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
 	check(Quests.status_of(q) == "ready", "all dead: ready to hand in")
 	check(Quests.npc_mark(st, farmer) == "?", "a ? over the farmer")
+	var hk := Quests.map_marks(st).filter(func(m): return m.qid == str(q.id))
+	check(hk.size() == 1 and hk[0].what == "hand_in" and hk[0].at == farmer.pos - _o(st), "the world map marks where to hand it in (%s)" % str(hk))
 	var g0 := _gold(hero)
 	var g1 := _gold(mate)
 	var xp0 := int(Session.sheets[hero.id].get("xp", 0))

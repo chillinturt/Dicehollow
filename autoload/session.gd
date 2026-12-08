@@ -187,6 +187,7 @@ func _set_state(st: Dictionary) -> void:
 	Inventory.identify_on = bool(st.get("unknown_items", true))
 	Inventory.maps_on = bool(st.get("shop_maps", true))
 	engine = CombatEngine.new(state)
+	engine.init_defer = true   # Guidance on initiative is asked once the order is set (see _init_offer_next)
 	ai = CombatAI.new(engine)
 	# A new game or map: the undo steps belonged to the old one.
 	if is_server():
@@ -1310,6 +1311,12 @@ func _broadcast(events: Array) -> void:
 	_calendar_tick(events)
 	# Quests: goals met or lost, Adventure quest monsters put down (see "NPCs and quests").
 	_quest_tick(events)
+	# Initiative just rolled: a player with Guidance on is asked whether to add it; the first turn waits for that.
+	var before_init: int = engine.events.size()
+	if _init_offer_next():
+		_maybe_run_ai.call_deferred()
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before_init))
 	# Fog of war: whatever the party sees now (or saw along the way) is remembered.
 	Fog.update_seen(engine, events)
 	_publish_scenes()
@@ -2092,6 +2099,9 @@ func _join_initiative(c: Dictionary) -> void:
 	if idx <= state.turn:
 		state.turn += 1
 	engine.log_line("%s joins the fight (initiative %d)." % [engine.nm(c), c.init])
+	# Guidance on that initiative roll: asked once the request is through (_init_offer_next).
+	if engine.guidance_offer(c):
+		state.init_offers = state.get("init_offers", []) + [str(c.id)]
 
 func _spawn_cell() -> Vector2i:
 	for p in state.get("spawns", []):
@@ -2212,9 +2222,14 @@ func _fix_ask_player() -> void:
 ## {"never": true} the answer is no and the ability is switched off for that character from here on.
 func _answer_fix(peer: int, req: Dictionary) -> void:
 	var p: Dictionary = state.get("pending_fix", {})
-	if p.is_empty() or str(req.get("id", "")) != str(p.id) or not _fix_redo.is_valid():
+	if p.is_empty() or str(req.get("id", "")) != str(p.id):
 		return
 	if not can_control(peer, engine.C(str(p.cid))):
+		return
+	if p.get("init", false):
+		_answer_init_guidance(p, req)
+		return
+	if not _fix_redo.is_valid():
 		return
 	var never: bool = bool(req.get("never", false))
 	var ans: Variant = bool(req.get("use", false)) and not never
@@ -2243,6 +2258,50 @@ func _fix_keep_mutes() -> void:
 		changed = true
 	if changed:
 		_broadcast_sheets()
+
+## Guidance on initiative (EngineBase.init_defer): ask the next player who could add Guidance to the
+## initiative they just rolled (as RAW allows, after seeing the d20). Once nobody is left to ask, the first turn
+## of a fight that was waiting for the answers begins. True when that first turn just began.
+func _init_offer_next() -> bool:
+	if not state.get("pending_fix", {}).is_empty():
+		return false
+	if not state.in_combat:
+		state.erase("init_offers")
+		state.erase("init_hold")
+		return false
+	var offers: Array = state.get("init_offers", [])
+	while not offers.is_empty():
+		var c: Dictionary = engine.C(str(offers.pop_front()))
+		if c.is_empty() or not engine.guidance_offer(c) or not str(c.id) in state.order:
+			continue
+		state.init_offers = offers
+		state.pending_fix = {"id": engine.new_id("fix"), "cid": str(c.id), "key": "guidance", "init": true,
+			"title": "%s: use %s?" % [c.name, EngineBase.FIX_NAMES["guidance"]],
+			"detail": "%s rolled %d for initiative. Add Guidance (+1d4)? The cantrip ends." % [c.name, int(c.get("init", 0))]}
+		return false
+	state.erase("init_offers")
+	if state.get("init_hold", false):
+		state.erase("init_hold")
+		if not state.order.is_empty():
+			engine.begin_turn(engine.current())
+			return true
+	return false
+
+## The answer to an initiative Guidance question (see _init_offer_next).
+func _answer_init_guidance(p: Dictionary, req: Dictionary) -> void:
+	state.erase("pending_fix")
+	engine.events = []
+	var c: Dictionary = engine.C(str(p.cid))
+	if not c.is_empty():
+		if bool(req.get("never", false)):
+			_set_fix_mode(c, "guidance", "never")
+			engine.log_line("[color=#a59cb5]%s won't be asked about Guidance again (🎲 menu to turn it back on).[/color]" % c.name)
+			_broadcast_sheets()
+		elif bool(req.get("use", false)) and engine.has_tag(c, "guidance") and str(c.id) in state.order:
+			var g: int = engine._spend_guidance(c)
+			engine.raise_initiative(c, g)
+			engine.log_line("%s adds Guidance to initiative: now [b]%d[/b]." % [engine.nm(c), int(c.init)])
+	_broadcast(engine.events)
 
 func _set_fix_mode(c: Dictionary, fid: String, mode: String) -> void:
 	var af: Dictionary = c.toggles.get("auto_fix", {})

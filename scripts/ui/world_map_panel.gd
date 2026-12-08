@@ -4,7 +4,7 @@ extends VBoxContainer
 ## only keeps the ground near the party (MapStream drops the far side past its size limit); the host's atlas
 ## (MapStream "the atlas") remembers the rest, and this window draws it with the map in play now on top (from
 ## this screen's own fog of war). Marked: the world origin (0, 0), where an adventure set out, towns seen, the
-## party, and the part of the world loaded as the battle map now.
+## party, the quests under way (Quests.map_marks), and the part of the world loaded as the battle map now.
 ## Hover a square for its coordinates (X east, Y south, one per 5 ft square); click to drop a pin there,
 ## right-click to lift it. Drag to pan, mouse wheel or − / + to zoom.
 
@@ -106,7 +106,7 @@ func _init(get_fog: Callable, get_cid: Callable, is_dm := Callable()) -> void:
 	hover_lbl = UIKit.lbl("", 14, UIKit.MUTED)
 	hover_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(hover_lbl)
-	var legend := UIKit.lbl("X counts squares east of the origin and Y squares south (one square = 5 ft). Hover for a square's coordinates; click to pin one, right-click to lift the pin. Drag to move the map.", 12, UIKit.MUTED)
+	var legend := UIKit.lbl("X counts squares east of the origin and Y squares south (one square = 5 ft). Gold ! marks show where your quests lead, blue ? where a finished one is handed in. Hover for a square's coordinates; click to pin one, right-click to lift the pin. Drag to move the map.", 12, UIKit.MUTED)
 	legend.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	add_child(legend)
 	Session.world_map_arrived.connect(set_data)
@@ -375,7 +375,7 @@ func _update_hover() -> void:
 
 ## " Danger 3." on an Adventure map (and the named land, where explored), " Not explored." where nothing is known.
 func _square_note(p: Vector2i) -> String:
-	var note := ""
+	var note := _quest_note(p)
 	if not _known(p):
 		note += "  Not explored."
 	var strm = Session.vstate.get("stream", null)
@@ -593,6 +593,7 @@ func _draw_map() -> void:
 		map.draw_circle(lp + Vector2(0, -r2 * 0.2), r2 * 0.22, {"volcano": Color("#ff7a1a"), "waterfall": Color("#9fd0ff"), "giant_tree": Color("#7fc06a"),
 			"broken_tower": Color("#c9b8ff"), "colossus": Color("#d8d0c0")}.get(str(lm.get("kind", "")), lcol))
 		_label(font, lp + Vector2(r2 + 4, 5), str(lm.name), lcol.lightened(0.2), 13)
+	_draw_quests(font)
 	var home = data.get("home", null)
 	if home is Array and home.size() >= 2 and Vector2i(int(home[0]), int(home[1])) != Vector2i.ZERO:
 		var hp := to_screen(Vector2(int(home[0]), int(home[1])) + Vector2(0.5, 0.5))
@@ -655,6 +656,46 @@ func _draw_grid(font: Font, w0: Vector2, w1: Vector2, sz: Vector2) -> void:
 		map.draw_line(Vector2(0, sy), Vector2(sz.x, sy), Color(1, 1, 1, 0.22 if y == 0 else 0.07), 1.0)
 		_label(font, Vector2(3, sy - 3), str(y), Color(1, 1, 1, 0.55), 11)
 		y += step
+
+## The quests under way (Quests.map_marks), read from the game state this screen already has: a gold disc with a
+## ! where a goal lies, a blue one with a ? where a finished quest is handed in (the same marks NPCs wear on the
+## battle map). Several quests on one spot share a mark, their titles one under another.
+func _draw_quests(font: Font) -> void:
+	for g in quest_marks():
+		var p := to_screen(Vector2(g.at) + Vector2(0.5, 0.5))
+		var hand: bool = g.what == "hand_in"
+		var col := Color("#8fd0ff") if hand else Color("#ffd166")
+		if not hand:
+			map.draw_arc(p, 13.0, 0, TAU, 32, Color(col, 0.45), 2.0)
+		map.draw_circle(p, 9.5, Color("#2a1f10"))
+		map.draw_circle(p, 7.5, col)
+		var ch := "?" if hand else "!"
+		var cw := font.get_string_size(ch, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x
+		map.draw_string(font, p + Vector2(-cw * 0.5, 5), ch, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color("#2a1f10"))
+		var y := 5.0
+		for t in g.titles:
+			_label(font, p + Vector2(14, y), ("Hand in: " if hand else "Quest: ") + str(t), col.lightened(0.25), 13)
+			y += 15.0
+
+## The quest marks to draw, grouped by spot and kind: [{"at": Vector2i, "what", "titles": [..]}].
+func quest_marks() -> Array:
+	var groups := {}
+	for m in Quests.map_marks(Session.vstate):
+		var k := "%d,%d,%s" % [m.at.x, m.at.y, m.what]
+		if not groups.has(k):
+			groups[k] = {"at": m.at, "what": m.what, "titles": []}
+		groups[k].titles.append(m.title)
+	return groups.values()
+
+## " Quest: <title>." for every quest mark within a few screen pixels of world square `p`.
+func _quest_note(p: Vector2i) -> String:
+	var note := ""
+	var reach := maxf(1.0, 12.0 / zoom)
+	for g in quest_marks():
+		if Vector2(g.at - p).length() <= reach:
+			for t in g.titles:
+				note += "  %s %s." % ["Hand in:" if g.what == "hand_in" else "Quest:", t]
+	return note
 
 func _house(p: Vector2, col: Color) -> void:
 	var body := Rect2(p + Vector2(-5, -2), Vector2(10, 7))

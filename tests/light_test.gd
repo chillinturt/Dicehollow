@@ -119,7 +119,7 @@ func _ready() -> void:
 	torch(guard)
 	give_turn(gob)
 	eng.execute(gob.id, "hide", {})
-	check(not gob.get("hidden", false), "in torchlight it has to beat passive Perception")
+	check(not gob.get("hidden", false), "in torchlight it is in plain view: no hiding")
 	untorch(guard)
 	guard.passive = 12
 

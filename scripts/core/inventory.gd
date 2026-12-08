@@ -3367,9 +3367,10 @@ static func note_spent(c: Dictionary, piece: Dictionary, hit: bool) -> void:
 	spent.append(p)
 	c.ammo_spent = spent
 
-## End of a fight: half the ammunition each PC shot can be gathered up (rounded down, PHB p.146). Returns
-## log lines for the creatures that have some to recover.
+## End of a fight: half the ammunition each PC shot can be gathered up (rounded down, PHB p.146), and weapons
+## they threw that still lie on the map go back to their throwers (in hand if a hand is free). Logs who has what.
 static func combat_over(eng: CombatEngine) -> void:
+	MapObjects.gather_thrown(eng)   # thrown daggers and javelins are picked up again once the fight is over
 	for c in eng.all_combatants():
 		var spent: Array = c.get("ammo_spent", [])
 		c.erase("ammo_spent")
@@ -3392,6 +3393,150 @@ static func _ammo_list(arr: Array) -> String:
 	for e in arr:
 		bits.append("%d %s" % [int(e.qty), display_name(e).to_lower()])
 	return ", ".join(bits)
+
+# ================================================================ thrown weapons (PHB p.147-148, 190)
+# A weapon thrown from the sheet (a dagger, handaxe, javelin, spear, dart) leaves the hand: it lands by the target
+# as a "weapon on the ground" map object (MapObjects kind "item" with the full entry in o.entry), for anyone to pick
+# up. Drawing another is an object interaction: done for you after the throw if the hand is empty and you still
+# have this turn's free one, otherwise not. A Dwarven Thrower ("returns") and the Returning Weapon infusion come back.
+
+## Whether `atk` throws a weapon from the sheet (not an object picked up off the map, not a monster's attack).
+static func is_sheet_throw(atk: Dictionary) -> bool:
+	if atk.get("held_obj", false) or str(atk.get("weapon", "")) == "":
+		return false
+	if atk.get("thrown", false):
+		return true
+	return not atk.get("melee", true) and "thrown" in atk.get("props", [])   # a dart
+
+## Whether thrown weapon `e` flies straight back to the hand.
+static func returns_when_thrown(e: Dictionary) -> bool:
+	return str(e.get("infused", "")) == "returning_weapon" or bool(effects(e).get("returns", false))
+
+## The weapon in hand that `atk` throws: the magic item behind the attack if it names one, else one of that weapon.
+static func thrown_source(c: Dictionary, atk: Dictionary) -> Dictionary:
+	var wid := str(atk.get("weapon", ""))
+	var iu := str(atk.get("item_uid", ""))
+	var best := {}
+	for o in held(c, false):
+		if iu != "" and str(o.get("uid", "")) == iu:
+			return o
+		if best.is_empty() and str(weapon_def(o).get("id", "")) == wid:
+			best = o
+	return best
+
+## Whether `c` holds a weapon of kind `wid` (a dagger...).
+static func wielding(c: Dictionary, wid: String) -> bool:
+	return held(c, false).any(func(o): return str(weapon_def(o).get("id", "")) == wid)
+
+## Weapons in hand from one entry: a stack of two or more light weapons is one in each hand.
+static func _hand_units(o: Dictionary) -> int:
+	return 2 if int(o.get("qty", 1)) >= 2 and "light" in weapon_def(o).get("props", []) else 1
+
+## Add loose entry `item` to `h`, in hand when `eq` (merging into a matching stack). Keeps its magic details.
+static func _add_loose(h: Dictionary, item: Dictionary, eq: bool) -> Dictionary:
+	var skip := ["uid", "id", "qty", "eq", "alt", "in", "att", "pend", "pend_n", "att_by"]
+	var extra := {}
+	for k in item:
+		if not str(k) in skip:
+			extra[k] = item[k]
+	if eq:
+		extra.eq = true
+	var got := add(h, str(item.get("id", "")), int(item.get("qty", 1)), extra)
+	if not got.is_empty() and not stackable(got):
+		for k in item:
+			if not str(k) in skip:
+				got[k] = item[k].duplicate(true) if (item[k] is Dictionary or item[k] is Array) else item[k]
+	return got
+
+## Put loose weapon entry `item` back into `c`'s inventory: in hand if `wield` and it fits in the free hands
+## (nothing is put away for it), else in the pack. `att`: it was attuned to `c` before it left the hand.
+static func put_back(c: Dictionary, item: Dictionary, wield: bool, att := false) -> Dictionary:
+	if wield:
+		var trial := {"inventory": list(c).duplicate(true)}
+		_add_loose(trial, item, true)
+		wield = hands_used(trial, false) <= 2
+	var got := _add_loose(c, item, wield)
+	if att and not got.is_empty() and not stackable(got):
+		got.att = true
+	return got
+
+## After `c` throws a weapon from its sheet with `atk` (PHB p.147: it leaves the hand). It lands at `land` unless it
+## returns by magic; with no weapon of that kind left in hand, another carried loose is drawn if `c` still has the
+## free object interaction of its own turn (PHB p.190). Monsters (no inventory) keep their stat-block attacks.
+static func after_throw(eng: CombatEngine, c: Dictionary, atk: Dictionary, land: Vector2i) -> void:
+	if c.get("kind", "") != "pc" or not c.get("inventory", null) is Array or not is_sheet_throw(atk):
+		return
+	var e := thrown_source(c, atk)
+	if e.is_empty():
+		return
+	if returns_when_thrown(e):
+		eng.log_line("  The %s flies back to %s's hand." % [display_name(e).to_lower(), eng.nm(c)])
+		return
+	var wid := str(weapon_def(e).get("id", ""))
+	var uid := str(e.uid)
+	var u := _hand_units(e)
+	var was_att: bool = e.get("att", false)
+	var loose := take(c, uid, 1)
+	if loose.is_empty():
+		return
+	MapObjects.drop_thrown(eng, c, loose, land, was_att)
+	# The rest of an equipped stack: what isn't in a hand any more is carried, not held. (A pair of light weapons
+	# keeps one in the other hand; a single weapon's hand is now empty.)
+	var left := find(c, uid)
+	if not left.is_empty() and left.get("eq", false):
+		var q := int(left.get("qty", 1))
+		if u >= 2 and q >= 2:
+			var rest := take(c, uid, q - 1)
+			_add_loose(c, rest, false)
+		elif u == 1:
+			left.erase("eq")
+	if not wielding(c, wid):
+		_draw_another(eng, c, wid)
+	c.gear_dirty = true
+	if not wielding(c, wid):
+		# Its attacks go until the sheet is rebuilt (Session._sync_gear after this request).
+		var gone := ["w_" + wid, "wt_" + wid, "speed_" + wid]
+		c.attacks = c.get("attacks", []).filter(func(a): return not (str(a.get("id", "")) in gone or (str(a.get("id", "")) == "offhand" and str(a.get("weapon", "")) == wid)))
+
+## Draw one more weapon of kind `wid` from the pack after a throw: the turn's free object interaction, on `c`'s
+## own turn (out of a fight it's free). A magic one of the same kind is drawn only if there is no plain one.
+static func _draw_another(eng: CombatEngine, c: Dictionary, wid: String) -> bool:
+	var spare := {}
+	for o in list(c):
+		if o.get("eq", false) or o.get("alt", false) or str(o.get("in", "")) != "" or str(weapon_def(o).get("id", "")) != wid:
+			continue
+		if o.get("att", false) or lock_problem(c, {"op": "equip", "uid": str(o.get("uid", ""))}) != "":
+			continue
+		if spare.is_empty() or (is_magic(def(spare)) and not is_magic(def(o))):
+			spare = o
+	if spare.is_empty():
+		return false
+	var nm := str(weapon_def(spare).get("name", wid)).to_lower()
+	var fighting: bool = eng.s.get("in_combat", false)
+	if fighting:
+		if not eng.is_turn_of(c) or not c.get("turn", null) is Dictionary:
+			return false
+		if c.turn.get("obj_used", false):
+			eng.log_line("[color=#a59cb5]  %s has more %ss but no free object interaction left to draw one this turn.[/color]" % [eng.nm(c), nm])
+			return false
+	var one := take(c, str(spare.uid), 1)
+	var got := put_back(c, one, true)
+	if not got.get("eq", false):
+		return false   # no free hand for it after all: it stays in the pack
+	if fighting:
+		c.turn.obj_used = true
+	eng.log_line("  %s draws another %s%s." % [eng.nm(c), nm, " (free object interaction)" if fighting else ""])
+	return true
+
+## Thrown weapon object `o` (MapObjects "item" with an entry) picked up by `c`: in hand if `wield` and a hand is
+## free, else in the pack. Its thrower gets back an attunement it had. Returns the entry it became.
+static func pick_up_thrown(c: Dictionary, o: Dictionary, wield: bool) -> Dictionary:
+	var item: Dictionary = o.get("entry", {})
+	if item.is_empty():
+		return {}
+	var mine := str(o.get("thrown_by", "")) == str(c.get("id", ""))
+	c.gear_dirty = true
+	return put_back(c, item, wield, mine and o.get("att", false))
 
 ## The hotbar actions for what `c` carries: potions, thrown flasks, a healer's kit, light sources, wands
 ## and scrolls, a pearl of power. Items in a container can't be used until taken out.

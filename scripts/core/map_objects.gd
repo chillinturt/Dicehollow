@@ -254,6 +254,8 @@ static func name_of(o: Dictionary) -> String:
 	if str(o.get("k", "")) == "wall_section":
 		return str(BRK.mat(o).name)
 	if str(o.get("k", "")) == "item":
+		if o.get("entry", null) is Dictionary and not o.entry.is_empty():
+			return Inventory.display_name(o.entry)   # a thrown weapon: its own name (a +1 dagger)
 		return str(Data.item(str(o.get("item", ""))).get("name", "Weapon"))
 	return str(o.get("name", kind(o).get("name", "Object")))
 
@@ -1264,7 +1266,17 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			eng.pay(c, "attack")
 			_attack_object(eng, c, o, a.atk)
 			Inventory.note_spent(c, piece, false)
+			Inventory.after_throw(eng, c, a.atk, o.pos)   # a dagger thrown at a crate lands by it
 		"obj_lift":
+			# A weapon a PC threw (or anyone's thrown weapon) picked up by a PC goes back on the sheet, in hand if a
+			# hand is free: picking it up is the one object interaction (PHB p.190).
+			if o.get("entry", null) is Dictionary and c.get("kind", "") == "pc" and c.get("inventory", null) is Array:
+				_pay_interaction(eng, c, a)
+				remove(eng, o)
+				var ge: Dictionary = Inventory.pick_up_thrown(c, o, true)
+				eng.log_line("%s picks up the %s%s." % [eng.nm(c), name_of(o).to_lower(), " and holds it ready" if ge.get("eq", false) else " (no free hand: it goes in the pack)"])
+				eng.sfx("pickup", c.id)
+				return true
 			var lb := weight(o)
 			if lb > carry_capacity(c):
 				eng.log_line("[color=#888]%s can't wield the %s: %d lb is more than %d lb (Strength × 15).[/color]" % [c.name, name_of(o).to_lower(), lb, carry_capacity(c)])
@@ -1280,7 +1292,10 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		"obj_stow":
 			_pay_interaction(eng, c, a)
 			remove(eng, o)
-			Inventory.add(c, str(o.get("item", "")), 1)
+			if o.get("entry", null) is Dictionary:
+				Inventory.pick_up_thrown(c, o, false)
+			else:
+				Inventory.add(c, str(o.get("item", "")), 1)
 			eng.log_line("%s picks up the %s and stows it." % [eng.nm(c), name_of(o).to_lower()])
 			eng.sfx("pickup", c.id)
 		"obj_open":
@@ -1743,7 +1758,11 @@ static func _drop_spot(eng: CombatEngine, p: Vector2i, bulky: bool) -> Vector2i:
 ## After a weapon attack with a held object: a thrown one leaves the hand and lands at the target's feet
 ## (a bottle shatters).
 static func after_attack(eng: CombatEngine, c: Dictionary, atk: Dictionary, t: Dictionary) -> void:
-	if not atk.get("held_obj", false) or not atk.get("thrown", false):
+	if not atk.get("held_obj", false):
+		# A weapon thrown from the sheet (a dagger, a javelin) leaves the hand too (Inventory.after_throw).
+		Inventory.after_throw(eng, c, atk, t.get("pos", c.pos))
+		return
+	if not atk.get("thrown", false):
 		return
 	var h := held(c)
 	if h.is_empty():
@@ -1761,6 +1780,38 @@ static func after_attack(eng: CombatEngine, c: Dictionary, atk: Dictionary, t: D
 	h.erase("under")
 	h.erase("cell")
 	place(eng, h)
+
+## A weapon thrown from `c`'s sheet (`entry`, one weapon, taken from its inventory) lands at `land` as a weapon on
+## the ground that anyone can pick up. `att`: it was attuned to `c` (given back if `c` picks it up again).
+static func drop_thrown(eng: CombatEngine, c: Dictionary, entry: Dictionary, land: Vector2i, att := false) -> void:
+	var spot := _drop_spot(eng, land, false)
+	if spot.x < 0:
+		spot = c.pos
+	var extra := {"item": str(Inventory.weapon_def(entry).get("id", "")), "entry": entry, "thrown_by": str(c.get("id", ""))}
+	if att:
+		extra.att = true
+	place(eng, make("item", spot, FLOOR, extra))
+	eng.log_line("  [color=#a59cb5]The %s lands on the ground: pick it up within 5 ft (an object interaction).[/color]" % Inventory.display_name(entry).to_lower())
+
+## When a fight ends, weapons PCs threw that still lie on this map go back to whoever threw them, if they are
+## still alive (in hand if a hand is free, else in the pack).
+static func gather_thrown(eng: CombatEngine) -> void:
+	var got := {}
+	for o in list(eng.s).duplicate():
+		if str(o.get("k", "")) != "item" or not o.get("entry", null) is Dictionary or str(o.get("thrown_by", "")) == "":
+			continue
+		var c: Dictionary = eng.C(str(o.thrown_by))
+		if c.is_empty() or c.get("dead", false) or c.get("kind", "") != "pc" or not c.get("inventory", null) is Array:
+			continue
+		remove(eng, o)
+		var e: Dictionary = Inventory.pick_up_thrown(c, o, true)
+		if e.is_empty():
+			continue
+		if not got.has(c.id):
+			got[c.id] = []
+		got[c.id].append(Inventory.display_name(o.entry).to_lower())
+	for cid in got:
+		eng.log_line("[color=#a59cb5]%s gathers up what they threw: %s.[/color]" % [eng.nm(eng.C(cid)), ", ".join(got[cid])])
 
 # ================================================================ damaging objects
 
@@ -2365,6 +2416,17 @@ static func from_map(q: Dictionary, p: Vector2i) -> Dictionary:
 			o.store = st
 	if str(q.get("item", "")) != "" and not Data.item(str(q.item)).is_empty():
 		o.item = str(q.item)
+		# A thrown weapon keeps the item it is (checked like a chest's contents).
+		if q.get("entry", null) is Dictionary:
+			var est := clean_store({"inventory": [q.entry]})
+			if not est.get("inventory", []).is_empty():
+				var en: Dictionary = est.inventory[0]
+				en.erase("uid")
+				o.entry = en
+				if str(q.get("thrown_by", "")) != "":
+					o.thrown_by = str(q.thrown_by).left(40)
+				if q.get("att", false):
+					o.att = true
 	# Armory chat 5: vehicles, vessels and their decks, the floating disk.
 	if str(q.k) in ["vehicle", "ship", "deck", "disk"]:
 		if Hauling.VEHICLES.has(str(q.get("veh", ""))):

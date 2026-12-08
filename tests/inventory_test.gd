@@ -567,6 +567,7 @@ func _stealth() -> void:
 	# The Hide action uses it.
 	var gob := foe("m1", "goblin", Vector2i(8, 2))
 	c.pos = Vector2i(2, 2)
+	c.cover = 5   # behind three-quarters cover: out of the goblin's clear sight
 	var ar := arena([c, gob])
 	ar.eng.execute(c.id, "hide", {})
 	var line: String = str(ar.eng.events.filter(func(e): return e.get("t", "") == "log").map(func(e): return str(e.get("text", ""))))
@@ -1320,7 +1321,7 @@ func _labels(n: Node, out: Array) -> Array:
 
 func _polish() -> void:
 	print("== polish")
-	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.25.0", "the version is 0.25.0 (clients must match the host)")
+	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.25.1", "the version is 0.25.1 (clients must match the host)")
 	var ch := premade("Grukka")
 	Inventory.add(ch, "cloak_of_protection", 1)
 	Inventory.add(ch, "gem_50", 2)
