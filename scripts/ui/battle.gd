@@ -234,6 +234,8 @@ var cal_panel: CalendarPanel
 var world_win: DialogPanel     # the world map (WorldMapPanel)
 var world_panel: WorldMapPanel
 var world_btn: Button
+var paint_btn: Button
+var paint_win: DialogPanel
 var clock_btn: Button
 var quests_btn: Button
 var place_npc_params := {}     # DM: an NPC from the library to put down next ("place_object" with "npc")
@@ -295,6 +297,13 @@ var places_win: DialogPanel
 var undo_btn: Button
 var undo_ask_btn: Button
 var undo_ask_panel: PanelContainer
+var bean_panel: PanelContainer   # armory chat 13: the DM picks what a magic bean grows
+var deck_panel: PanelContainer   # armory chat 14: the DM is warned before a Deck of Many Things draw
+var deck_lbl: Label
+var deck_sig := ""
+var bean_lbl: Label
+var bean_desc: Label
+var bean_sig := ""
 var undo_ask_lbl: Label
 # Start Combat: who sneaks, who is surprised (see _open_surprise).
 var surprise_win: DialogPanel
@@ -446,6 +455,10 @@ func _build_hud() -> void:
 	tbr.add_child(UIKit.expand(quests_btn))
 	world_btn = UIKit.btn("🌍 Map", func(): _open_world_map(), "The world map: where the party is, the world origin, and the coordinates of any square (M)")
 	tbr.add_child(UIKit.expand(world_btn))
+	# Armory chat 24: the World Painter on the running world (the host's, or a player's when the host shares it).
+	paint_btn = UIKit.btn("🎨 Paint world", func(): _open_painter(), "The World Painter on this world: repaint the land the party has not reached yet. It shows the whole world, so it spoils what is ahead.")
+	paint_btn.visible = false
+	tbr.add_child(UIKit.expand(paint_btn))
 	# Adventure mode: save slots (the game also saves itself as it goes).
 	saves_btn = UIKit.btn("💾 Saves", func(): _open_saves(), "Save the adventure into a slot, or load an earlier save")
 	saves_btn.visible = _can_use_slots()
@@ -1137,6 +1150,9 @@ func _build_dm() -> void:
 	var acv := UIKit.check("Walls give cover automatically", bool(Session.state.get("auto_cover", true)), func(p): Session.request({"type": "dm_auto_cover", "on": p}))
 	acv.tooltip_text = "DMG p.251: walls, closed doors and solid objects between an attacker and its target give half cover (+2 AC and DEX saves) or three-quarters cover (+5). Creatures in the way don't count. Untick to use only the cover you set by hand on a creature."
 	turns.add_child(acv)
+	var chw := UIKit.check("Changeable world", bool(Session.state.get("changeable", true)), func(p): Session.request({"type": "dm_changeable", "on": p}))
+	chw.tooltip_text = "Walls, trees and rock can be attacked and broken (DMG p.246: AC by material, HP per 5-ft section, natural rock is slow), Shatter, fire, Disintegrate and Earthquake break them, and what breaks stays broken, even after the ground streams away and back. Untick for fixed maps: walls can't be broken and nothing changes for good."
+	turns.add_child(chw)
 	if Adventure.on(Session.state):
 		var fwv := UIKit.check("Feywild time warp", bool(Session.state.get("fey_warp", true)), func(p): Session.request({"type": "dm_fey_warp", "on": p}))
 		fwv.tooltip_text = "DMG p.50: leaving the Feywild after a day or more there, each character makes a DC 10 Wisdom save; if anyone fails, a d20 on the time warp table decides whether days there became minutes, hours or years in the world. Untick for time to run the same in both."
@@ -1292,6 +1308,10 @@ func _build_dm() -> void:
 		if kd.get("npc", false):
 			stat = "someone to talk to; give them words and quests" if k == "npc" else "notices: quests for anyone who reads it"
 		obj_items.append([k, "%s  (%s%s)" % [kd.name, stat, (", %d lb" % int(kd.lb)) if int(kd.lb) > 0 else ""]])
+	# Armory chat 29: siege engines (a foe's unless "ally" is ticked in the monster tools: monsters beside it crew it).
+	for sm in MapObjects.SIEGE.ORDER:
+		var sd: Dictionary = MapObjects.SIEGE.MACHINES[sm]
+		obj_items.append(["siege:" + sm, "%s  (siege engine: AC %d, %d HP; monsters beside it crew it)" % [sd.name, int(sd.ac), int(sd.hp)]])
 	var oopt = UIKit.option(obj_items, place_obj, func(id): place_obj = id; _set_mode("place_object"))
 	oopt.fit_to_longest_item = false
 	mpv.add_child(oopt)
@@ -2285,7 +2305,30 @@ func _confirm_restore(cid: String, index: int) -> void:
 	ui.add_child(dlg)
 	dlg.popup_centered()
 
+## Characters from before the alignment picker: ask their player once, in a window they can put off ("Not now"
+## stops it for good, set_alignment with code ""). Off in test runs unless a test turns it on.
+var ask_alignment := not _test_run()
+var _align_shown := {}
+var _align_dlg: Control
+
+func _alignment_check() -> void:
+	if not ask_alignment or is_instance_valid(_align_dlg):
+		return
+	for cid in Session.sheets:
+		var c: Dictionary = Session.vengine.C(cid)
+		if c.is_empty() or c.kind != "pc" or not _can_control(c) or (_dm() and int(c.owner) != 1):
+			continue
+		var sh: Dictionary = Session.sheets[cid]
+		if bool(c.get("align_asked", false)) or _align_shown.has(cid) or not Rules.alignment_missing(sh):
+			continue
+		_align_shown[cid] = true
+		var acid: String = cid
+		_align_dlg = UIKit.alignment_dialog(ui, str(c.name), str(sh.get("alignment", "")), func(code: String):
+			Session.request({"type": "set_alignment", "cid": acid, "code": code}))
+		return
+
 func _on_sheets_changed() -> void:
+	_alignment_check.call_deferred()
 	if is_instance_valid(sheet_win) and Session.sheets.has(sheet_cid):
 		sheet_win.rebuild(Session.sheets[sheet_cid], _sheet_opts(sheet_cid))
 	# Tell a player when one of their characters can level up.
@@ -2326,6 +2369,7 @@ func _on_state(events: Array) -> void:
 	_refresh_ui()
 	_refresh_usable()
 	_hint_tick(events)
+	_alignment_check.call_deferred()
 	if arrived:
 		# A new scene: say where the party is and look at its characters.
 		_show_banner("📍 " + str(Session.vstate.get("name", "")))
@@ -2895,6 +2939,8 @@ func _refresh_ui() -> void:
 	_refresh_game_over(st)
 	if saves_btn != null:
 		saves_btn.visible = _can_use_slots()
+	if paint_btn != null:
+		paint_btn.visible = Session.can_paint(Session.my_peer())
 	_reset_hurt()
 	_refresh_initiative()
 	_refresh_card()
@@ -2907,6 +2953,8 @@ func _refresh_ui() -> void:
 	_check_pending_hit()
 	_check_pending_fix()
 	_refresh_undo()
+	_refresh_beans()
+	_refresh_deck()
 	_refresh_calls()
 	if is_instance_valid(sheet_win) and not Session.vengine.C(sheet_cid).is_empty():
 		sheet_win.update_live(Session.vengine.C(sheet_cid), Session.pending_levels(sheet_cid))
@@ -3055,6 +3103,102 @@ func _refresh_undo() -> void:
 		ui.add_child(undo_ask_panel)
 	undo_ask_lbl.text = "%s asks to undo: %s." % [str(ask.name), str(ask.label)]
 	undo_ask_panel.visible = true
+
+## Armory chat 13: a magic bean was planted in a game the DM runs. The DM sees what the Bag of Beans does (click its
+## name for the item's description) and picks what grows, or rolls for it (Session "dm_bean").
+func _refresh_beans() -> void:
+	var wait: Array = Session.state.get("bean_wait", [])
+	if not Session.is_dm() or wait.is_empty():
+		if bean_panel != null:
+			bean_panel.visible = false
+		bean_sig = ""
+		return
+	var b: Dictionary = wait[0]
+	var sig := str(b.get("id", ""))
+	if bean_panel == null:
+		bean_panel = UIKit.panel(null, Color("#24301f"), UIKit.GOLD)
+		bean_panel.name = "BeanPanel"
+		bean_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+		bean_panel.offset_top = 150
+		bean_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		var v := UIKit.vbox(6)
+		v.add_child(UIKit.lbl("🌱 A magic bean is planted", 20, UIKit.GOLD))
+		var row0 := UIKit.hbox(4)
+		bean_lbl = UIKit.lbl("", 16)
+		row0.add_child(bean_lbl)
+		var link := LinkButton.new()
+		link.text = "Bag of Beans"
+		link.underline = LinkButton.UNDERLINE_MODE_ALWAYS
+		link.tooltip_text = "Show what the item does"
+		link.pressed.connect(func(): bean_desc.visible = not bean_desc.visible)
+		row0.add_child(link)
+		v.add_child(row0)
+		bean_desc = UIKit.lbl(str(Data.item("bag_of_beans").get("desc", "")), 14, Color("#d8d0c0"))
+		bean_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		bean_desc.custom_minimum_size = Vector2(520, 0)
+		bean_desc.visible = false
+		v.add_child(bean_desc)
+		v.add_child(UIKit.lbl("The DMG lets you choose what it grows, or roll d100 on its table:", 14))
+		var grid := GridContainer.new()
+		grid.columns = 2
+		var lo := 1
+		for i in Inventory.WM.BEANS.size():
+			var row: Array = Inventory.WM.BEANS[i]
+			var span := ("%d" % lo) if lo == int(row[0]) else "%d-%d" % [lo, int(row[0])]
+			lo = int(row[0]) + 1
+			var idx := i
+			var bt := UIKit.btn("%s: %s" % [span, str(row[2])], func(): Session.request({"type": "dm_bean", "id": str(Session.state.get("bean_wait", [{}])[0].get("id", "")), "pick": idx}))
+			bt.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			grid.add_child(bt)
+		v.add_child(grid)
+		v.add_child(UIKit.btn("🎲 Roll for it", func(): Session.request({"type": "dm_bean", "id": str(Session.state.get("bean_wait", [{}])[0].get("id", "")), "pick": -1}), "Roll d100 on the Bag of Beans table."))
+		bean_panel.add_child(v)
+		ui.add_child(bean_panel)
+	if sig != bean_sig:
+		bean_sig = sig
+		var who: Dictionary = Session.engine.C(str(b.get("cid", "")))
+		bean_lbl.text = "%s planted a bean from a" % str(who.get("name", "Someone"))
+		bean_desc.visible = false
+	bean_panel.visible = true
+
+## Armory chat 14: someone declared a draw from the Deck of Many Things: the DM lets it happen or stops it.
+func _refresh_deck() -> void:
+	var wait: Array = Session.state.get("deck_wait", [])
+	if not Session.is_dm() or wait.is_empty():
+		if deck_panel != null:
+			deck_panel.visible = false
+		deck_sig = ""
+		return
+	var w: Dictionary = wait[0]
+	if deck_panel == null:
+		deck_panel = UIKit.panel(null, Color("#2a1f33"), UIKit.GOLD)
+		deck_panel.name = "DeckPanel"
+		deck_panel.set_anchors_preset(Control.PRESET_CENTER_TOP)
+		deck_panel.offset_top = 150
+		deck_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
+		var v := UIKit.vbox(6)
+		v.add_child(UIKit.lbl("🂠 The Deck of Many Things", 20, UIKit.GOLD))
+		deck_lbl = UIKit.lbl("", 16)
+		deck_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		deck_lbl.custom_minimum_size = Vector2(480, 0)
+		v.add_child(deck_lbl)
+		var note := UIKit.lbl("Some cards make a hero; Donjon, the Void and the Skull can end one for good, and Talons and Ruin take everything. Each card takes effect as it is drawn.", 14, Color("#d8d0c0"))
+		note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		note.custom_minimum_size = Vector2(480, 0)
+		v.add_child(note)
+		var row := UIKit.hbox(8)
+		row.add_child(UIKit.btn("Let them draw", func(): Session.request({"type": "dm_deck", "id": str(Session.state.get("deck_wait", [{}])[0].get("id", "")), "allow": true})))
+		row.add_child(UIKit.btn("Stop it", func(): Session.request({"type": "dm_deck", "id": str(Session.state.get("deck_wait", [{}])[0].get("id", "")), "allow": false})))
+		v.add_child(row)
+		deck_panel.add_child(v)
+		ui.add_child(deck_panel)
+	var sig := str(w.get("id", ""))
+	if sig != deck_sig:
+		deck_sig = sig
+		var who: Dictionary = Session.engine.C(str(w.get("cid", "")))
+		var n := int(w.get("n", 1))
+		deck_lbl.text = "%s means to draw %d card%s." % [str(who.get("name", "Someone")), n, "" if n == 1 else "s"]
+	deck_panel.visible = true
 
 ## Called checks (Session "called checks"). A player sees a prompt while any of their creatures still has to
 ## roll; the DM sees every open call: who has rolled, each total with ✓ / ✗ against the DC (kept on the host,
@@ -3892,7 +4036,8 @@ func _refresh_inspect() -> void:
 		inspect_box.add_child(nl)
 	else:
 		inspect_box.add_child(UIKit.lbl(str(c.name) + ("  (hidden)" if _is_hidden(c.id) else ""), 18, UIKit.GOLD))
-		var sm = UIKit.lbl(str(c.summary), 12, UIKit.MUTED)
+		var al_c := Rules.alignment_of(c)
+		var sm = UIKit.lbl(str(c.summary) + ("  ·  " + Rules.alignment_name(al_c) if al_c != "" else ""), 12, UIKit.MUTED)
 		sm.autowrap_mode = TextServer.AUTOWRAP_WORD
 		inspect_box.add_child(sm)
 		if _can_view_sheet(c):
@@ -4161,6 +4306,22 @@ func _build_object_editor() -> bool:
 		co.fit_to_longest_item = false
 		inspect_box.add_child(co)
 		inspect_box.add_child(UIKit.check("Catches monsters too", bool(o.get("any", false)), func(p): trap_req.call("edit", {"any": p})))
+		# Armory chat 3: a glyph can be keyed to an alignment; a Symbol has one of eight effects.
+		if str(o.get("trap", "")) in ["glyph", "symbol"]:
+			if str(o.trap) == "symbol":
+				var syo := UIKit.option(CombatEngine.SYMBOLS.keys().map(func(k): return [k, "Symbol of %s (%s)" % [str(CombatEngine.SYMBOLS[k].name), str(CombatEngine.SYMBOLS[k].save).to_upper()]]),
+					str(o.get("symbol", "fear")), func(id): trap_req.call("edit", {"symbol": str(id)}))
+				syo.fit_to_longest_item = false
+				syo.name = "SymbolKind"
+				inspect_box.add_child(syo)
+			var wrow := UIKit.hbox(4)
+			wrow.add_child(UIKit.lbl("Goes off for", 13, UIKit.MUTED))
+			var wo := UIKit.option(Rules.WARDS.map(func(w): return [str(w[0]), str(w[1]).replace(" (but your party)", "")]), str(o.get("ward", "")), func(id): trap_req.call("edit", {"ward": str(id)}))
+			wo.fit_to_longest_item = false
+			wo.name = "GlyphWard"
+			wo.tooltip_text = "Glyph of Warding and Symbol can be set to spare, or to wait for, creatures of an alignment"
+			wrow.add_child(UIKit.expand(wo))
+			inspect_box.add_child(wrow)
 		var brow := UIKit.hbox(4)
 		brow.add_child(UIKit.expand(UIKit.btn("Hide" if o.get("found", false) else "Reveal", func(): trap_req.call("hide" if o.get("found", false) else "reveal"),
 			"Show the trap to the players (as if spotted), or hide it again")))
@@ -4911,6 +5072,9 @@ func _creature_tip(o: Dictionary) -> String:
 		side = "you" if o.id == mine.id else ("enemy" if eng.hostile(mine, o) else "ally")
 	var side_col := "#8fd0ff" if side in ["you", "ally"] else "#ff9c8f"
 	var txt := "[b]%s[/b]  [color=%s]%s[/color]" % [_bb(str(o.name)), side_col, side]
+	var al := Rules.alignment_of(o)
+	if al != "":
+		txt += "  [color=#a59cb5]%s[/color]" % Rules.alignment_name(al)
 	var frac := float(maxi(int(o.hp), 0)) / maxf(1.0, float(o.max_hp))
 	var hp_col := "#5cc892" if frac > 0.5 else ("#e8b84a" if frac > 0.25 else "#ff7a6a")
 	if o.get("dead", false) or o.get("death", {}).get("dead", false):
@@ -5193,8 +5357,8 @@ func _set_mode(m: String) -> void:
 		"place_monster":
 			mode_lbl.text = "Click to place %s" % Data.monster(place_mid).get("name", "")
 		"place_object":
-			var what_obj: String = MapObjects.TRAPS[place_trap].name.to_lower() + " trap" if place_obj == "trap" else MapObjects.KINDS[place_obj].name.to_lower()
-			mode_lbl.text = "Click to place: %s%s (click an object to remove it)" % [what_obj, (" (locked, DC %d)" % place_dc) if place_obj_locked and (place_obj == "chest" or MapObjects.KINDS[place_obj].get("door", false)) else ""]
+			var what_obj: String = MapObjects.TRAPS[place_trap].name.to_lower() + " trap" if place_obj == "trap" else (str(MapObjects.SIEGE.info(place_obj.trim_prefix("siege:")).get("name", "siege engine")).to_lower() + (" (yours)" if place_ally else " (a foe's)") if place_obj.begins_with("siege:") else MapObjects.KINDS[place_obj].name.to_lower())
+			mode_lbl.text = "Click to place: %s%s (click an object to remove it)" % [what_obj, (" (locked, DC %d)" % place_dc) if place_obj_locked and (place_obj == "chest" or MapObjects.KINDS.get(place_obj, {}).get("door", false)) else ""]
 		"pick_object":
 			mode_lbl.text = "Click a door, secret door, trap, lamp or NPC to change it in the details panel"
 		"ruler":
@@ -5621,7 +5785,7 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 			return
 		"place_object":
 			if eng.in_bounds(cell):
-				var preq := {"type": "dm_object", "k": place_obj, "at": cell, "locked": place_obj_locked, "dc": place_dc, "spot": place_spot, "trap": place_trap}
+				var preq := {"type": "dm_object", "k": place_obj, "at": cell, "locked": place_obj_locked, "dc": place_dc, "spot": place_spot, "trap": place_trap, "ally": place_ally}
 				var had_npc := not Quests.npc_at(Session.vstate, cell).is_empty()
 				if place_obj == "npc" and not place_npc_params.is_empty():
 					preq.params = place_npc_params
@@ -6100,20 +6264,20 @@ func _stash_targets(cid: String) -> Array:
 	return MapObjects.storage_near(Session.vengine, c).map(func(o): return [str(o.id), MapObjects.name_of(o).to_lower()])
 
 func _stash_key_of() -> int:
-	var o := MapObjects.by_id(Session.vstate, stash_obj)
+	var o := MapObjects.holder(Session.vstate, stash_obj)
 	return hash([_gear_key(stash_cid), o.get("store", {}), Session.vstate.in_combat])
 
 ## A storage chest beside one of your characters: store things in it and take them back.
 func _open_stash(cid: String, oid: String) -> DialogPanel:
 	var c: Dictionary = Session.vengine.C(cid)
-	if not _can_control(c) or MapObjects.by_id(Session.vstate, oid).is_empty():
+	if not _can_control(c) or MapObjects.holder(Session.vstate, oid).is_empty():
 		return null
 	if is_instance_valid(stash_win):
 		stash_win.close()
 	stash_cid = cid
 	stash_obj = oid
-	stash_win = DialogPanel.new("📦 %s — %s" % [MapObjects.name_of(MapObjects.by_id(Session.vstate, oid)), c.name], Vector2(900, 660))
-	stash_panel = StoragePanel.new(func(): return Session.vengine.C(stash_cid), func(): return MapObjects.by_id(Session.vstate, stash_obj))
+	stash_win = DialogPanel.new("📦 %s — %s" % [MapObjects.name_of(MapObjects.holder(Session.vstate, oid)), c.name], Vector2(900, 660))
+	stash_panel = StoragePanel.new(func(): return Session.vengine.C(stash_cid), func(): return MapObjects.holder(Session.vstate, stash_obj))
 	stash_panel.request_made.connect(func(r: Dictionary):
 		var q: Dictionary = r.duplicate()
 		q.type = "stash"
@@ -6324,8 +6488,16 @@ func _travel_menu(cid: String) -> void:
 	for i in mini(opts.size(), 30):
 		var r: Dictionary = opts[i]
 		pm.add_item("%s  —  %s" % [str(r.name), Adventure.travel_text(r)], 100 + i)
+	# Armory chat 28: home to a stronghold of the party's.
+	var homes: Array = MapObjects.HOLD.travel_options(Session.vengine)
+	if not homes.is_empty():
+		pm.add_separator("Go home to…")
+		for i in mini(homes.size(), 12):
+			pm.add_item("🏰 %s  —  %s" % [str(homes[i].name), Adventure.travel_text(homes[i])], 200 + i)
 	pm.id_pressed.connect(func(id: int):
-		if id >= 100:
+		if id >= 200:
+			Session.request({"type": "road_travel", "cid": cid, "to": str(homes[id - 200].key)})
+		elif id >= 100:
 			Session.request({"type": "road_travel", "cid": cid, "to": str(opts[id - 100].key)}))
 	pm.popup_hide.connect(pm.queue_free)
 	ui.add_child(pm)
@@ -6398,9 +6570,35 @@ func _open_world_map() -> void:
 			world_win.close()
 		return
 	world_win = DialogPanel.new("🌍 World map", Vector2(900, 700))
-	world_panel = WorldMapPanel.new(func(): return fog_view, func(): return control_cid if control_cid != "" else selected_cid)
+	world_panel = WorldMapPanel.new(func(): return fog_view, func(): return control_cid if control_cid != "" else selected_cid,
+		func(): return Session.is_dm() and (not _solo_adventure() or admin_on))
 	world_win.body.add_child(world_panel)
 	ui.add_child(world_win)
+
+## Armory chat 24: the World Painter on the running world. Opens on the world as the game holds it (a player's copy has
+## no square edits); ✓ Apply sends it back as a world_edit request, and the host keeps the shape, seed and start.
+func _open_painter() -> void:
+	if is_instance_valid(paint_win):
+		paint_win.close()
+		return
+	var strm: Dictionary = Session.vstate.get("stream", {})
+	if not strm.get("spec", null) is Dictionary:
+		return
+	paint_win = DialogPanel.new("🌍 World Painter: the land ahead", Vector2(1180, 760))
+	ui.add_child(paint_win)
+	var wp := WorldPainter.new()
+	wp.pick_mode = true
+	wp.live = true
+	wp.live_host = Session.is_server()
+	wp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	wp.custom_minimum_size = Vector2(600, 420)
+	wp.pending_world = {"name": str(Session.vstate.get("name", "")), "seed": int(strm.get("set", {}).get("seed", 0)), "spec": strm.spec.duplicate(true)}
+	paint_win.body.add_child(wp)
+	wp.use_world.connect(func(w):
+		Session.request({"type": "world_edit", "spec": w.spec, "detail": Session.is_server()})
+		paint_win.close())
+	wp.closed.connect(func(): paint_win.close())
 
 ## Game over (the whole party fell on an Adventure map): a window for everyone; the host can load the last save
 ## or carry on as DM.
@@ -6550,7 +6748,7 @@ func _refresh_gear_windows() -> void:
 			shop_panel.refresh()
 	if is_instance_valid(stash_win):
 		var sc: Dictionary = Session.vengine.C(stash_cid)
-		var so := MapObjects.by_id(Session.vstate, stash_obj)
+		var so := MapObjects.holder(Session.vstate, stash_obj)
 		# Walked away (or the chest is gone): the window closes. The DM can reach any chest.
 		if sc.is_empty() or so.is_empty() or not MapObjects.is_storage(so) or (not _dm() and not MapObjects._in_reach(Session.vengine, sc, so, 5)):
 			stash_win.close()
@@ -6706,6 +6904,22 @@ func _build_loot(ltab: VBoxContainer) -> void:
 	var sbk := UIKit.check("Spellcasters carry spellbooks", bool(Session.state.get("loot_spellbooks", false)), func(on): Session.request({"type": "dm_loot_spellbooks", "on": on}))
 	sbk.tooltip_text = "Not a 5e rule, so off by default: searching a slain mage, archmage or other caster with wizard spell slots finds a spellbook with its spells, which a wizard can copy. Otherwise spellbooks turn up only where you put them (Give treasure: Spellbook)."
 	lv.add_child(sbk)
+	var fbk := UIKit.check("Firearms and gunpowder", bool(Session.state.get("firearms", false)), func(on): Session.request({"type": "dm_firearms", "on": on}))
+	fbk.tooltip_text = "DMG optional rule, off by default: pistols, muskets, bullets, bombs and gunpowder. When on, they turn up in chests and crates, and gunsmiths (some towns and cities) and gnome tinkers may sell them; no other shop does. Off, none are found, sold or crafted."
+	lv.add_child(fbk)
+	var smp := UIKit.check("Maps for sale", bool(Session.state.get("shop_maps", true)), func(on): Session.request({"type": "dm_shop_maps", "on": on}))
+	smp.tooltip_text = "On by default: general stores in Adventure towns sell maps of the land round their town (a local map, a regional map in towns and cities, a map of the land in cities). Reading one marks that land and its towns on the players' 🌍 Map. You can also show players any part of the world, or all of it, from the 🌍 Map yourself."
+	lv.add_child(smp)
+	var pshare := UIKit.check("Players can use the World Painter", bool(Session.state.get("paint_share", false)), func(on): Session.request({"type": "dm_paint_share", "on": on}))
+	pshare.name = "PaintShare"
+	pshare.tooltip_text = "Off by default: the 🎨 Paint world button is yours alone. Tick this to share it: players can repaint the land the party has not reached yet (what is on the map stays as it is). They see the whole world while they do, which spoils what is ahead, but not your square edits (hidden objects, NPCs, monster groups). Only adventures in a painter world (or a paintable endless one) have it."
+	lv.add_child(pshare)
+	var rcu := UIKit.check("Random curses", bool(Session.state.get("random_curses", false)), func(on): Session.request({"type": "dm_random_curses", "on": on}))
+	rcu.tooltip_text = "DMG optional rule, off by default: about 1 found magic item in 20 that needs attunement is secretly cursed (worse saves, checks, AC or hit points, or a vulnerability). Identify doesn't show it; the curse wakes when someone attunes, and the item won't be parted from them until Remove Curse. You can also curse any item by hand from its ⋯ menu."
+	lv.add_child(rcu)
+	var unk := UIKit.check("Found magic items are unknown", bool(Session.state.get("unknown_items", true)), func(on): Session.request({"type": "dm_unknown_items", "on": on}))
+	unk.tooltip_text = "DMG p.136, on by default: a magic item found as treasure shows as \"Unknown ring\", \"Longsword (unknown magic)\" and the like until someone learns what it is. A taste names a potion or oil; a short rest spent handling an item (one per character, the same rest attunement takes) or the identify spell names anything. Bought, crafted and quest-reward items are always known. Untick to name everything at once."
+	lv.add_child(unk)
 
 # ================================================================ scenes
 # The DM's Scenes tab (the scene book: Session "scenes") and the 🗺 Places window, where everyone looks at

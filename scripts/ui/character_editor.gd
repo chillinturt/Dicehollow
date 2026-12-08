@@ -659,6 +659,102 @@ func _on_pick(idx: int) -> void:
 	dirty = false
 	pending_folder = ""
 	_rebuild()
+	_maybe_ask_alignment()
+
+## Whether opening an old character with no alignment code asks for one (off in test runs unless a test turns it on).
+var ask_alignment := not _test_run()
+var _align_asked := {}
+
+## A saved character from before the alignment picker: ask once (per visit to the builder), guessing from its
+## old free text. The pick is written straight into its file, so nothing else unsaved goes with it.
+func _maybe_ask_alignment() -> void:
+	var id := str(ch.get("id", ""))
+	if not ask_alignment or id == "" or not Rules.alignment_missing(ch) or _align_asked.has(id):
+		return
+	_align_asked[id] = true
+	UIKit.alignment_dialog(self, str(ch.get("name", "this hero")), str(ch.get("alignment", "")), func(code: String):
+		if code == "":
+			return
+		var disk := CharacterStore.get_character(id)
+		if not disk.is_empty():
+			disk.alignment = code
+			CharacterStore.save_character(disk)
+		for c2 in chars:
+			if str(c2.get("id", "")) == id:
+				c2.alignment = code
+		if str(ch.get("id", "")) == id:
+			ch.alignment = code
+			_rebuild())
+
+## The Basics tab's alignment: the 3×3 grid, required before saving. An old sheet's free text is shown with
+## the closest match marked, until a square is picked.
+func _alignment_row(form: Control) -> void:
+	var box := UIKit.vbox(4)
+	var cur := str(ch.get("alignment", ""))
+	var code := cur if cur in Rules.ALIGNMENTS else ""
+	var note := UIKit.lbl("", 13, UIKit.MUTED)
+	note.name = "AlignmentNote"
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	var say := func(a: String) -> void:
+		if a != "":
+			note.text = "%s. %s" % [Rules.alignment_name(a), Rules.ALIGN_TIPS[a]]
+			note.add_theme_color_override("font_color", UIKit.MUTED)
+		else:
+			var g := Rules.alignment_guess(cur)
+			note.text = "Pick one (needed to save)." + ("  Old note: \"%s\"%s." % [cur, " (closest: %s)" % Rules.alignment_name(g) if g != "" else ""] if cur.strip_edges() != "" else "")
+			note.add_theme_color_override("font_color", UIKit.BAD)
+	box.add_child(UIKit.alignment_grid(code, func(a: String):
+		ch.alignment = a
+		say.call(a)
+		_refresh_deity_note()
+		_changed()))
+	say.call(code)
+	box.add_child(note)
+	_row(form, "Alignment", box)
+	_deity_row(form)
+
+# Armory chat 3: a cleric or paladin names the god they serve. Its shrines answer them more readily, and a cleric
+# far from their god's alignment gets a warning, never a block (PHB p.56).
+var _deity_note: Label = null
+
+func _deity_row(form: Control) -> void:
+	_deity_note = null
+	if not Rules.follows_deity(ch):
+		return
+	var box := UIKit.vbox(4)
+	var items: Array = [["", "No god named yet"]]
+	for d in Rules.deities():
+		items.append([str(d[0]), "%s (%s)" % [str(d[0]).substr(0, 1).to_upper() + str(d[0]).substr(1), Rules.ALIGN_SHORT.get(str(d[1]), "?")]])
+	var opt := UIKit.option(items, str(ch.get("deity", "")), func(id):
+		if str(id) == "":
+			ch.erase("deity")
+		else:
+			ch.deity = str(id)
+		_refresh_deity_note()
+		_changed())
+	opt.name = "DeityPick"
+	opt.fit_to_longest_item = false
+	box.add_child(opt)
+	_deity_note = UIKit.lbl("", 13, UIKit.MUTED)
+	_deity_note.name = "DeityNote"
+	_deity_note.autowrap_mode = TextServer.AUTOWRAP_WORD
+	box.add_child(_deity_note)
+	_refresh_deity_note()
+	_row(form, "Deity", box)
+
+func _refresh_deity_note() -> void:
+	if _deity_note == null or not is_instance_valid(_deity_note):
+		return
+	var warn := Rules.deity_warning(ch)
+	if warn != "":
+		_deity_note.text = "⚠ " + warn
+		_deity_note.add_theme_color_override("font_color", UIKit.GOLD)
+	elif str(ch.get("deity", "")) != "":
+		_deity_note.text = "Shrines of %s answer you more readily (advantage when you pray there)." % str(ch.deity)
+		_deity_note.add_theme_color_override("font_color", UIKit.MUTED)
+	else:
+		_deity_note.text = "Optional. Temples and shrines in the world each serve one of these."
+		_deity_note.add_theme_color_override("font_color", UIKit.MUTED)
 
 func _new_char() -> void:
 	pending_folder = _context_folder() if lib.group == "folder" else ""
@@ -832,6 +928,12 @@ func _save() -> void:
 		title_lbl.text = "Not saved: " + why
 		for t in tabs.get_tab_count():
 			if tabs.get_tab_title(t) == ("Basics" if why.begins_with("Background") else "Skills"):
+				tabs.current_tab = t
+		return
+	if Rules.alignment_missing(ch):
+		title_lbl.text = "Not saved: pick an alignment on the Basics tab"
+		for t in tabs.get_tab_count():
+			if tabs.get_tab_title(t) == "Basics":
 				tabs.current_tab = t
 		return
 	# Multiclass prerequisites (unless the DM approved the build) and the spellbook's size.
@@ -1009,6 +1111,14 @@ func _guard_unsaved(then: Callable) -> void:
 
 func _changed(rebuild := false) -> void:
 	_mark_unsaved()
+	# Starting equipment picked automatically follows the scores, race, class, background and style
+	# (Loadout), until the player picks or changes gear by hand.
+	if Loadout.repick_due(ch):
+		Loadout.apply(ch, true)
+		rebuild = true
+	# The automatic class icon follows a change of class or colour.
+	if PortraitTemplates.apply_default(ch):
+		rebuild = true
 	if rebuild:
 		_rebuild()
 	else:
@@ -1038,8 +1148,8 @@ func _tab_basics() -> void:
 	pv.add_child(UIKit.btn("📁 Upload your own image…", func(): file_dialog.popup_centered_ratio(0.6), "PNG, JPG, WEBP, BMP or SVG. It's cropped to a square and used as your token."))
 	pv.add_child(UIKit.lbl("…or pick an icon:", 13, UIKit.MUTED))
 	pv.add_child(_portrait_gallery())
-	if ch.get("portrait", "") != "":
-		pv.add_child(UIKit.btn("Remove portrait", func(): ch.portrait = ""; ch.portrait_template = ""; _changed(true)))
+	if ch.get("portrait", "") != "" and ch.get("portrait_auto", false) != true:
+		pv.add_child(UIKit.btn("Use class icon", func(): ch.portrait = ""; ch.portrait_template = ""; ch.erase("portrait_auto"); _changed(true), "Go back to your class icon, which follows your class and token colour."))
 	var cp = ColorPickerButton.new()
 	cp.color = Color(ch.get("color", "#7a5cff"))
 	cp.custom_minimum_size = Vector2(0, 30)
@@ -1048,7 +1158,9 @@ func _tab_basics() -> void:
 	# Redraw a template portrait (and the gallery) once the colour is chosen.
 	cp.popup_closed.connect(func():
 		var icon := str(ch.get("portrait_template", ""))
-		if icon != "":
+		if ch.get("portrait_auto", false) == true:
+			_changed(true)  # the class icon redraws itself in the new colour
+		elif icon != "":
 			_set_template(icon)
 		else:
 			_rebuild())
@@ -1111,7 +1223,7 @@ func _tab_basics() -> void:
 	if not feat_bg.is_empty():
 		var fl := _wl("Feature: %s. %s" % [feat_bg[0], feat_bg[1]], 13, UIKit.MUTED)
 		form.add_child(fl)
-	_row(form, "Alignment", UIKit.line(str(ch.get("alignment", "")), "e.g. Neutral Good", func(t): ch.alignment = t))
+	_alignment_row(form)
 	var notes = TextEdit.new()
 	notes.text = str(ch.get("notes", ""))
 	notes.custom_minimum_size = Vector2(0, 120)
@@ -1208,6 +1320,7 @@ func _on_portrait_file(path: String) -> void:
 		return
 	ch.portrait = key
 	ch.portrait_template = ""
+	ch.erase("portrait_auto")
 	_changed(true)
 
 ## Grid of template icons drawn in the token colour; the class's suggested icon is outlined.
@@ -1222,6 +1335,7 @@ func _set_template(icon: String) -> void:
 		return
 	ch.portrait = key
 	ch.portrait_template = icon
+	ch.erase("portrait_auto")
 	_changed(true)
 
 # ---------------------------------------------------------------- classes
@@ -1371,14 +1485,14 @@ func _multi_pick(parent: Control, title: String, options: Dictionary, key: Strin
 	sync.call()
 	parent.add_child(grid)
 
-## The class's starting weapons and armor. A new character (never saved) also gets its starting inventory:
-## equipment pack, class kit and background gold (Inventory.starting_inventory). force: do that anyway.
+## The class's starting equipment. A new character (never saved), or one whose gear is still exactly what was
+## picked for it, gets the best PHB starting equipment for its scores (Loadout); force: start over anyway.
 func _apply_class_defaults(class_id: String, force := false) -> void:
 	var cd = Data.cls(class_id)
 	var eq: Dictionary = cd.get("default_equipment", {})
 	ch.equipment = {"armor": eq.get("armor", ""), "shield": eq.get("shield", false), "weapons": eq.get("weapons", []).duplicate(), "weapon_bonus": 0, "armor_bonus": 0}
-	if force or str(ch.get("id", "")) == "" or not ch.get("inventory", null) is Array:
-		Inventory.starting_inventory(ch)
+	if force or str(ch.get("id", "")) == "" or not ch.get("inventory", null) is Array or Loadout.untouched(ch):
+		Loadout.apply(ch, true)
 
 # ---------------------------------------------------------------- abilities
 
@@ -1579,10 +1693,11 @@ func _tab_inventory() -> void:
 		ch.inventory = []
 		Inventory.sync_equipment(ch)
 		_inv_refresh(), "Remove every item (keeps the coins): start from nothing and buy your own gear."))
-	br.add_child(UIKit.btn("Reset to starting equipment", func():
-		_apply_class_defaults(ch.classes[0].id, true)
-		_inv_refresh(), "Your class's starting weapons and armor, its equipment pack and kit, and your background's gold. Replaces everything you have."))
+	var lo_now = ch.get("loadout", null)
+	br.add_child(UIKit.btn("✨ Pick best loadout", func(): _pick_best_loadout(),
+		str(lo_now.get("why", "")) if lo_now is Dictionary and Loadout.untouched(ch) else "The best of your class's PHB starting equipment for this character's scores, its background's kit and gold. Replaces everything you have."))
 	v.add_child(br)
+	_starting_section(v)
 	_inv_panel = InventoryPanel.new(func(): return ch, {"editable": true, "free": true})
 	_inv_panel.op_requested.connect(_inv_op)
 	v.add_child(UIKit.panel(_inv_panel))
@@ -1592,6 +1707,102 @@ func _tab_inventory() -> void:
 	v.add_child(UIKit.panel(_shop_panel))
 	v.add_child(UIKit.lbl("Tip: two light melee weapons, both wielded, enable an off-hand bonus attack.", 13, UIKit.MUTED))
 	_inv_refresh(false)
+
+## The PHB starting-equipment choices (Loadout): a pick list per choice, the "any weapon" picks, why the
+## automatic pick was made and what was sold before setting out. Shown while the gear is still as picked.
+func _starting_section(v: Control) -> void:
+	var cls := Loadout.first_class(ch)
+	var opts := Loadout.options_for(cls)
+	if opts.is_empty():
+		return
+	var box := UIKit.vbox(6)
+	box.name = "StartingEquipment"
+	v.add_child(UIKit.header("Starting equipment (%s)" % ("Tasha's" if cls == "artificer" else "PHB"), 18))
+	v.add_child(box)
+	var lo = ch.get("loadout", null)
+	if not lo is Dictionary or not Loadout.untouched(ch):
+		box.add_child(_wl("This character's gear has changed since it was picked (or was made before starting equipment could be picked). ✨ Pick best loadout starts over from the class's starting equipment and replaces everything carried.", 13, UIKit.MUTED))
+		return
+	var why := UIKit.lbl("✨ " + str(lo.get("why", "")), 14, UIKit.GOLD)
+	why.name = "LoadoutWhy"
+	why.tooltip_text = str(lo.get("why", ""))
+	why.mouse_filter = Control.MOUSE_FILTER_STOP
+	why.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	box.add_child(why)
+	box.add_child(_wl("Picked automatically for this character's scores: it picks again when they change, until you choose below." if lo.get("auto", false)
+		else "Your own picks. ✨ Pick best loadout goes back to the automatic pick.", 13, UIKit.MUTED))
+	var ctx := Loadout.context(ch)
+	var fixed: Array = opts.get("fixed", [])
+	var plain := fixed.filter(func(t): return not Loadout.is_any(str(t)))
+	if not plain.is_empty():
+		box.add_child(_wl("Always: %s." % Loadout.option_label(plain).to_lower(), 13))
+	for ti in fixed.size():
+		if Loadout.is_any(str(fixed[ti])):
+			_any_row(box, Loadout.any_label(str(fixed[ti])).capitalize(), str(fixed[ti]), Loadout.slot_key(-1, 0, ti))
+	var choices: Array = opts.get("choices", [])
+	for ci in choices.size():
+		var c := ci
+		var items: Array = []
+		for oi in choices[ci].size():
+			var ok := Loadout.option_ok(ctx, choices[ci][oi])
+			items.append([oi, "(%s) %s%s" % ["abc"[oi], Loadout.option_label(choices[ci][oi]), "" if ok else " — not proficient"]])
+		var cur := int(lo.picks.get(str(ci), 0))
+		var ob := UIKit.option(items, cur, func(oi):
+			if not Loadout.option_ok(Loadout.context(ch), choices[c][int(oi)]):
+				title_lbl.text = "Not proficient with that: pick another."
+				_rebuild()
+				return
+			ch.loadout.picks[str(c)] = int(oi)
+			ch.loadout.auto = false
+			Loadout.apply(ch, false)
+			_changed(true))
+		ob.name = "LoadoutChoice%d" % ci
+		UIKit.expand(ob)
+		_row(box, "Choice %d" % (ci + 1), ob, 110)
+		var opt: Array = choices[ci][clampi(cur, 0, choices[ci].size() - 1)]
+		for ti in opt.size():
+			if Loadout.is_any(str(opt[ti])):
+				_any_row(box, "  which one", str(opt[ti]), Loadout.slot_key(ci, cur, ti))
+	var sold := Loadout.sold_line(ch)
+	if sold != "":
+		box.add_child(_wl(sold, 13, UIKit.MUTED))
+
+## A pick list for an "any weapon" (or instrument, or focus) slot.
+func _any_row(box: Control, label: String, tok: String, key: String) -> void:
+	var items: Array = []
+	for id in Loadout.any_pool(tok):
+		items.append([id, str(Data.item(str(id)).get("name", id))])
+	var ob := UIKit.option(items, str(ch.loadout.any.get(key, "")), func(id):
+		ch.loadout.any[key] = str(id)
+		ch.loadout.auto = false
+		Loadout.apply(ch, false)
+		_changed(true))
+	ob.name = "LoadoutAny_" + key.replace(".", "_")
+	UIKit.expand(ob)
+	_row(box, label, ob, 110)
+
+## Start over from the best starting equipment (asks first when the gear has changed since it was picked).
+func _pick_best_loadout() -> void:
+	var go := func():
+		Loadout.apply(ch, true)
+		title_lbl.text = "%s: %s" % [ch.name, str(ch.loadout.get("why", ""))] if ch.get("loadout", null) is Dictionary else str(ch.name)
+		_changed(true)
+	if Loadout.untouched(ch) or Inventory.list(ch).is_empty() or DisplayServer.get_name() == "headless":
+		go.call()
+		return
+	var dlg := ConfirmationDialog.new()
+	dlg.name = "ConfirmLoadout"
+	dlg.title = "Pick best loadout?"
+	dlg.dialog_text = "This replaces everything %s carries, and the coins, with the class's starting equipment and the background's kit and gold." % str(ch.name)
+	dlg.ok_button_text = "Replace my gear"
+	dlg.dialog_autowrap = true
+	dlg.min_size = Vector2i(420, 0)
+	dlg.confirmed.connect(func():
+		dlg.queue_free()
+		go.call())
+	dlg.canceled.connect(dlg.queue_free)
+	add_child(dlg)
+	dlg.popup_centered()
 
 static func _editor_shop() -> Dictionary:
 	var s := EDITOR_SHOP.duplicate()

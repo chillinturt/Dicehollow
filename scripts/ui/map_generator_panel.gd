@@ -141,6 +141,64 @@ func _section(v: VBoxContainer, text: String) -> void:
 		v.add_child(HSeparator.new())
 	v.add_child(UIKit.lbl(text, 14, UIKit.GOLD))
 
+var world_opt: OptionButton
+var painter_win: DialogPanel
+
+## The World picker's choices: a new endless world, then every saved world (World Painter).
+func _fill_worlds() -> void:
+	if world_opt == null:
+		return
+	world_opt.clear()
+	world_opt.add_item("A new endless world", 0)
+	world_opt.set_item_metadata(0, "")
+	var cur := str(settings.get("world_name", ""))
+	var sel := 0
+	var i := 1
+	for w in WorldSpec.list_worlds():
+		world_opt.add_item("%s (%s)" % [str(w.name), WorldPainter._kind_text(w.spec)], i)
+		world_opt.set_item_metadata(i, str(w.name))
+		if str(w.name) == cur:
+			sel = i
+		i += 1
+	world_opt.select(sel)
+
+## Use saved world `nm` ("" = a new endless world): its seed and spec go into the settings.
+func _pick_world(nm: String) -> void:
+	var w := WorldSpec.load_world(nm) if nm != "" else {}
+	if w.is_empty():
+		settings.erase("world")
+		settings.erase("world_name")
+	else:
+		settings.merge(WorldSpec.world_settings(w), true)
+		settings.world_name = nm
+		settings.adventure = true
+		settings.endless = true
+		if seed_spin != null:
+			seed_spin.set_value_no_signal(int(settings.seed))
+	_changed()
+
+func _open_painter() -> void:
+	if is_instance_valid(painter_win):
+		painter_win.queue_free()
+	painter_win = DialogPanel.new("🌍 World Painter", Vector2(1180, 760))
+	get_tree().root.add_child(painter_win)
+	var wp := WorldPainter.new()
+	wp.pick_mode = true
+	wp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wp.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	wp.custom_minimum_size = Vector2(600, 420)
+	var nm := str(settings.get("world_name", ""))
+	wp.pending_world = WorldSpec.load_world(nm) if nm != "" else {}
+	painter_win.body.add_child(wp)
+	wp.use_world.connect(func(w):
+		_fill_worlds()
+		for k in world_opt.item_count:
+			if str(world_opt.get_item_metadata(k)) == str(w.name):
+				world_opt.select(k)
+		_pick_world(str(w.name))
+		painter_win.queue_free())
+	wp.closed.connect(func(): painter_win.queue_free())
+
 func _note(text: String) -> Label:
 	var l = UIKit.lbl(text, 12, UIKit.MUTED)
 	l.autowrap_mode = TextServer.AUTOWRAP_WORD
@@ -431,6 +489,19 @@ func _build_environment() -> VBoxContainer:
 	endless_box.add_child(so)
 	var rests: Array = [["safe", "Rest anywhere no enemy is near"], ["inn", "Short rests anywhere safe, long rests only at an inn"]]
 	endless_box.add_child(UIKit.option(rests, str(settings.get("adventure_rest", "safe")), func(id): settings.adventure_rest = str(id); _changed()))
+	# Armory chat 19: the world the adventure is set in (World Painter): a fresh endless one, or a saved world.
+	var wrow := UIKit.hbox(6)
+	world_opt = OptionButton.new()
+	world_opt.name = "WorldPick"
+	world_opt.tooltip_text = "The world the adventure is set in: a new endless world, or one made in the World Painter (it brings its own seed)"
+	UIKit.expand(world_opt)
+	world_opt.item_selected.connect(func(idx): _pick_world(str(world_opt.get_item_metadata(idx))))
+	wrow.add_child(world_opt)
+	var pb := UIKit.btn("🌍 World Painter…", _open_painter, "Make or change a world: a finite isle, kingdom, continent or planet, or a painted patch, with dials for its seas, mountains, climate, rivers and towns")
+	pb.name = "WorldPainterButton"
+	wrow.add_child(pb)
+	endless_box.add_child(wrow)
+	_fill_worlds()
 	endless_box.add_child(_note("Adventure mode turns on Endless and works best with XP levelling (switched on for you). Start a level-1 party and explore: loot, level up, and head back to town to shop and rest."))
 	v.add_child(endless_box)
 	endless_note = _note("Endless works for outdoor terrain, caves and town streets.")

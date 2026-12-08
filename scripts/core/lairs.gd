@@ -120,6 +120,14 @@ static func _place(st: Dictionary, r: Vector2i) -> Dictionary:
 	var R := Adventure.REGION
 	if r == Adventure._region_of(Adventure._chunk_of(Adventure._home(st))):
 		return {}
+	if WorldSpec.quiet_region(st, r):
+		return {}   # armory chat 18: by a finite world's edge or a wrapped world's date line
+	# Armory chat 21: a lair the DM placed (World Painter), and none of the generator's where another painted thing stands.
+	var pl := PlacePaint.in_region(st, "lair", r)
+	if not pl.is_empty():
+		return _painted(st, r, pl)
+	if PlacePaint.blocks(st, r, "lair"):
+		return {}
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([Adventure._seed(st), r.x, r.y, "lair"])
 	if rng.randf() >= CHANCE:
@@ -183,6 +191,62 @@ static func _place(st: Dictionary, r: Vector2i) -> Dictionary:
 		_fey_theme(out, rng)
 	return out
 
+## The lair the DM placed in region r (PlacePaint record pl): its kind (or one the land and its danger pick), its level
+## (or the land's danger, never below the kind's lowest), centred on the click and kept inside the region. Poll: it may
+## be deadlier than the land round it (PlacePaint.flags warns). "painted": the record's id; "region_danger": the land's.
+static func _painted(st: Dictionary, r: Vector2i, pl: Dictionary) -> Dictionary:
+	var R := Adventure.REGION
+	if Adventure.region_town(st, r) != Adventure.NO_TOWN or r == Adventure._region_of(Adventure.first_town(st)):
+		return {}   # (a town keeps its region: the warnings say so)
+	var w: Vector2 = pl.w
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Adventure._seed(st), r.x, r.y, "lair", str(pl.id)])
+	var terrain := Adventure.region_terrain(st, r)
+	var land := Adventure.ring_danger(st, w)
+	var kind := str(pl.get("kind", ""))
+	if kind == "":
+		var d := maxi(land, int(pl.get("lvl", 0)))
+		if Adventure.sea_value(st, w) < Adventure.SEA_LEVEL:
+			kind = "wreck"
+		else:
+			var cands: Array = []
+			var tot := 0.0
+			for k in KINDS:
+				var wt := float(KINDS[k].w.get(terrain, 0.0))
+				if wt > 0.0 and d >= int(KINDS[k].min):
+					cands.append([k, wt])
+					tot += wt
+			if cands.is_empty():
+				kind = "dungeon"
+			else:
+				var roll := rng.randf() * tot
+				kind = str(cands[-1][0])
+				for e in cands:
+					roll -= float(e[1])
+					if roll <= 0.0:
+						kind = str(e[0])
+						break
+	var n := int(KINDS[kind].n)
+	var ck := Adventure._chunk_of(w) - Vector2i(n / 2, n / 2)
+	ck.x = clampi(ck.x, r.x * R, r.x * R + R - n)
+	ck.y = clampi(ck.y, r.y * R, r.y * R + R - n)
+	for dy in n:
+		for dx in n:
+			if Adventure._over_first(st, ck + Vector2i(dx, dy)):
+				return {}
+	var rect := Rect2i(ck * CHUNK, Vector2i(n, n) * CHUNK)
+	var region_danger := Adventure.ring_danger(st, Vector2(rect.get_center()))
+	var lvl := int(pl.get("lvl", 0))
+	var danger := maxi(lvl if lvl > 0 else region_danger, int(KINDS[kind].min))
+	var to_home := Adventure._home(st) - Vector2(rect.get_center())
+	var side := ("east" if to_home.x > 0 else "west") if absf(to_home.x) >= absf(to_home.y) else ("south" if to_home.y > 0 else "north")
+	var out := {"key": "%d,%d" % [r.x, r.y], "kind": kind, "theme": "", "ck": ck, "n": n, "rect": rect, "danger": danger, "side": side,
+		"terrain": terrain, "painted": str(pl.id), "region_danger": region_danger}
+	_name(out, rng)
+	if str(pl.get("name", "")) != "":
+		out.name = str(pl.name)
+	return out
+
 ## In the Feywild a dungeon is a hag coven's halls, a fortress a wild fey court, and there are no Underdark hollows.
 static func _fey_theme(l: Dictionary, rng: RandomNumberGenerator) -> void:
 	match str(l.kind):
@@ -235,6 +299,8 @@ static func _name(l: Dictionary, rng: RandomNumberGenerator) -> void:
 			l.boss = "the Brood Mother"
 		"hollow":
 			var ok: Array = HOLLOWS.filter(func(h): return dg >= int(h[1]))
+			if ok.is_empty():
+				ok = [HOLLOWS[0]]   # (armory chat 21: never an empty pick)
 			var h: Array = ok[rng.randi() % ok.size()]
 			l.theme = str(h[0])
 			l.name = str(h[2])
@@ -396,32 +462,43 @@ static func _item(rng: RandomNumberGenerator, ti: int) -> Array:
 
 ## A lair's hoard at danger `lvl`. `grade` (0..1): how much of an open lair's garrison can reach the party (1
 ## for enclosed lairs); `grand`: a fortress or catacomb, a tier richer.
+## Armory chat 17: a full DMG treasure hoard for the lair's challenge (Inventory.roll_hoard), a band richer for a
+## grand one; a lair kept by guards the party can reach always holds at least one magic item. An open lair whose
+## guards can be shot down from afar keeps less: half the coins and one magic item at most, or (most exposed)
+## a quarter of the coins and only potions.
 static func hoard(rng: RandomNumberGenerator, lvl: int, grade: float, grand: bool) -> Dictionary:
-	var loot := MapObjects.roll_loot(rng, lvl, true)
-	var gp := int(loot.get("gp", 0))
+	var cr := float(lvl) if not grand else float(lvl) + 6.0
+	var loot := Inventory.roll_hoard(rng, cr)
 	var t := tier_of(lvl)
 	var gear: Array = loot.get("gear", [])
 	var potion: String = ["potion_healing", "potion_greater_healing", "potion_superior_healing", "potion_supreme_healing"][t]
-	if grand:
-		loot.gp = gp * 6 + 50 * lvl + 100
-		gear.append_array(_item(rng, t + 1))
-		gear.append_array(_item(rng, t))
-		gear.append_array(_item(rng, t))
-		gear.append({"id": potion, "qty": 2})
-	elif grade >= 0.75:
-		loot.gp = gp * 4 + 25 * lvl + 40
-		gear.append_array(_item(rng, t))
-		gear.append_array(_item(rng, t - 1))
-		if rng.randf() < 0.4:
-			gear.append_array(_item(rng, t))
+	var magic := func(e): return e is Dictionary and Inventory.is_magic(Data.items.get(str(e.get("id", "")), {}))
+	if grand or grade >= 0.75:
+		if not gear.any(magic):
+			gear.append(Inventory.roll_table(rng, Inventory.hoard_letter(rng, Inventory.hoard_band(cr))))
+		if grand:
+			gear.append({"id": potion, "qty": 2, "unid": true})
 	elif grade >= 0.4:
-		loot.gp = gp * 2 + 10 * lvl + 20
-		gear.append_array(_item(rng, t - 1))
+		for k in loot.keys():
+			if k in Inventory.COINS:
+				loot[k] = int(loot[k]) / 2
+		var kept := false
+		var g2: Array = []
+		for e in gear:
+			if magic.call(e):
+				if kept:
+					continue
+				kept = true
+			g2.append(e)
+		gear = g2
 	else:
 		# Guards anyone can shoot down from afar keep nothing magic worth the name: coin, and a potion.
-		loot.gp = gp + 10
+		for k in loot.keys():
+			if k in Inventory.COINS:
+				loot[k] = int(loot[k]) / 4
 		gear = gear.filter(func(e): return e is Dictionary and (str(e.get("id", "")).begins_with("potion_") or not Inventory.is_magic(Data.items.get(str(e.get("id", "")), {}))))
-		gear.append({"id": "potion_healing", "qty": 1})
+		gear.append({"id": "potion_healing", "qty": 1, "unid": true})
+	loot.gp = int(loot.get("gp", 0)) + 10
 	loot.gear = gear.filter(func(e): return e is Dictionary and Data.items.has(str(e.get("id", ""))))
 	return loot
 
@@ -503,6 +580,11 @@ static func _gate(side: String, N: int) -> Array:
 ## `comp` for the party at the lair's danger, strongest first.
 static func _enc(st: Dictionary, l: Dictionary, rng: RandomNumberGenerator, pool: Array, diff: int, comp: String, max_n: int) -> Array:
 	var cfg := Adventure.foe_config(st, Vector2i(l.ck) + Vector2i(int(l.n) / 2, int(l.n) / 2), rng)
+	if l.has("painted"):
+		# Armory chat 21: a placed lair is built for its own level, whatever the land round it.
+		cfg.level = int(l.danger)
+		for p in cfg.party:
+			p.level = int(l.danger)
 	cfg.difficulty = diff
 	cfg.max_monsters = max_n
 	cfg.match_habitat = false
@@ -1188,7 +1270,15 @@ static func _fortress(g, p: Dictionary, st: Dictionary, l: Dictionary, rng: Rand
 			break
 		used_posts[wall_posts[wi]] = true
 		_put_foes(g, p, [wm], wall_posts[wi], "%s:walls" % str(l.key), {"ducks": true}, [wall_posts[wi]])
-	_put_foes(g, p, _enc(st, l, rng, melee, 1, "balanced", 4), gate_out + inward * 4, "%s:gate" % str(l.key), {}, [], "", 4)
+	# Armory chat 29 (poll: monsters crew siege engines): from danger 4, half the time, a ballista stands in the yard behind
+	# the gate, and the gate guards beside it crew it.
+	var bal_q: Vector2i = gate_out + inward * 4
+	var brng := RandomNumberGenerator.new()
+	brng.seed = hash([str(l.key), "siege_ballista"])
+	if int(l.danger) >= 4 and brng.randf() < 0.5 and g._at(bal_q) == FLOOR:
+		p.objects.append(MapObjects.SIEGE.lair_ballista(bal_q))
+		bal_q += inward
+	_put_foes(g, p, _enc(st, l, rng, melee, 1, "balanced", 4), bal_q, "%s:gate" % str(l.key), {}, [], "", 4)
 	for r in yard_rects:
 		_put_foes(g, p, _enc(st, l, rng, pool, 0, "auto", 3), r.get_center(), "%s:yard" % str(l.key), {}, _room_cells(g, r.grow(-1)), "", 5)
 	var hall_c: Vector2i = keep_face + inward * 3

@@ -647,6 +647,9 @@ static func tick(eng: EngineBase) -> Dictionary:
 		if now >= warn_at and not ev.get("warned", false):
 			var rng := _rng(cal, [kind, due])
 			ev = pick_boss(eng, rng) if kind == "boss" else pick_raid(eng, rng)
+			# Armory chat 28 (poll): a raid may go for one of the party's strongholds instead, as for a town.
+			if kind == "raid":
+				MapObjects.HOLD.raid_aim(eng, ev, rng)
 			ev.warned = true
 			cal[kind] = ev
 			var when := "" if now >= due else " (in about %s)" % span_text(due - now)
@@ -654,10 +657,18 @@ static func tick(eng: EngineBase) -> Dictionary:
 			out.alerts.append(str(ev.warn))
 		if now >= due and out.spawn.is_empty() and not s.get("in_combat", false) and not party_of(eng).is_empty():
 			var rng2 := _rng(cal, [kind, due, "build"])
+			var hold: Dictionary = MapObjects.HOLD.by_id(s, str(ev.get("hold", ""))) if kind == "raid" and str(ev.get("hold", "")) != "" else {}
+			if not hold.is_empty() and not MapObjects.HOLD.party_near(eng, hold):
+				# The party is away: the garrison holds or falls on its own.
+				out.lines.append_array(MapObjects.HOLD.raid_away(eng, hold, build_raid(eng, ev, rng2), rng2))
+				_record(cal, kind, "%s (at %s)" % [str(ev.get("name", "")), str(hold.name)], "held" if bool(hold.get("last_raid", {}).get("held", false)) else "broke in", now)
+				cal.erase(kind)
+				cal.next_raid = raid_due(cal, maxi(now, due))
+				continue
 			var picks: Array = build_boss(eng, ev) if kind == "boss" else build_raid(eng, ev, rng2)
 			cal.seq = int(cal.get("seq", 0)) + 1
 			out.spawn = {"kind": kind, "name": str(ev.get("name", "")), "picks": picks, "boss_mid": str(ev.get("mid", "")), "boss": str(ev.get("boss", "")),
-				"arrive": str(ev.get("arrive", "They attack!")), "level": party_level(eng), "seq": int(cal.seq)}
+				"arrive": str(ev.get("arrive", "They attack!")), "level": party_level(eng), "seq": int(cal.seq), "hold": str(hold.get("id", ""))}
 			cal.erase(kind)
 			if kind == "boss":
 				cal.next_boss = boss_due(cal, maxi(now, due) + DAY)

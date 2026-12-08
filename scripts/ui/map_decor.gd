@@ -225,13 +225,13 @@ static func draw_props(ci: CanvasItem, props: Array, off: Vector2, cs: float, sh
 
 ## Props that stand up off the ground, with how tall they look (a cell is 1): a soft shadow falls south-east of them.
 const SHADOW_HEIGHT := {"tree": 1.0, "palm": 0.9, "giant_mushroom": 0.8, "statue": 0.7, "pillar": 0.7, "stalagmite": 0.6,
-	"tent": 0.6, "well": 0.4, "fountain": 0.35, "stall": 0.5, "cart": 0.4, "barrel": 0.35, "bigbarrel": 0.45, "crate": 0.35,
+	"tent": 0.6, "well": 0.4, "fountain": 0.35, "stall": 0.5, "cart": 0.4, "veh_cart": 0.4, "veh_wagon": 0.5, "veh_carriage": 0.55, "veh_chariot": 0.35, "veh_sled": 0.25, "force_disk": 0.3, "annihilation": 0.3, "barrel": 0.35, "bigbarrel": 0.45, "crate": 0.35,
 	"keg": 0.3, "table_round": 0.3, "table_long": 0.3, "worktable": 0.3, "bench": 0.2, "chair": 0.25, "armchair": 0.3,
 	"bar": 0.35, "counter": 0.35, "shelf": 0.45, "bed": 0.25, "anvil": 0.25, "altar": 0.35, "pew": 0.25, "bush": 0.4,
 	"crystal": 0.5, "sarcophagus": 0.3, "urn": 0.3, "hay": 0.35, "trough": 0.2, "cauldron": 0.3, "signpost": 0.6,
 	"waymark": 0.5, "dummy": 0.5, "chest": 0.25, "chest_open": 0.25, "timber_pile": 0.3, "ore_vein": 0.3, "board": 0.5,
 	"brazier": 0.35, "lamp": 0.6, "lamp_out": 0.6, "camp_forge": 0.3, "forge": 0.4, "gatepost": 0.6, "moon_gate": 0.8,
-	"unicorn": 0.5, "rubble": 0.15, "stone": 0.2, "hoard": 0.2, "glowcap": 0.3, "mushroom": 0.2, "plant": 0.3}
+	"unicorn": 0.5, "rubble": 0.15, "stump": 0.15, "stone": 0.2, "hoard": 0.2, "glowcap": 0.3, "mushroom": 0.2, "plant": 0.3}
 
 static func draw_shadow(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) -> void:
 	var ht: float = SHADOW_HEIGHT.get(str(p.get("k", "")), 0.0)
@@ -292,6 +292,9 @@ static func _draw_door(ci: CanvasItem, p: Dictionary, r: Rect2, s: float, lw: fl
 		ci.draw_rect(Rect2(slab.position + Vector2(s * 0.03, s * 0.03), slab.size), Color(0, 0, 0, 0.35))
 		ci.draw_rect(slab, wood)
 		ci.draw_rect(slab, dark, false, lw * 1.5)
+		if p.get("window", false):
+			# Armory chat 27: shutters with a pane of light between them.
+			ci.draw_rect(slab.grow(-s * 0.06), Color(0.62, 0.78, 0.92, 0.85))
 		# Planks (or rivets on an iron door).
 		for i in range(1, 4):
 			var f := i / 4.0
@@ -709,6 +712,110 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 			ci.draw_circle(c, s * 0.32, Color("#1a1a1e"))
 			ci.draw_circle(c, s * 0.24, Color("#4aa050"))
 			ci.draw_circle(c + Vector2(s * 0.06, -s * 0.04), s * 0.05, Color("#9ae09a"))
+		# Armory chat 5 (Hauling): drawn vehicles, a vessel's deck and hold, Tenser's Floating Disk.
+		"veh_cart", "veh_wagon", "veh_carriage", "veh_chariot", "veh_sled":
+			var vk := str(p.k).trim_prefix("veh_")
+			var body := Color("#8a5a32") if vk != "carriage" else Color("#5a2a3a")
+			var bx := Rect2(r.position + Vector2(s * 0.12, s * 0.16), Vector2(s * 0.76, s * 0.56))
+			if vk == "chariot":
+				bx = Rect2(r.position + Vector2(s * 0.24, s * 0.22), Vector2(s * 0.52, s * 0.44))
+			ci.draw_rect(bx, body)
+			ci.draw_rect(bx, WOOD_DARK, false, lw * 1.5)
+			if vk == "wagon" or vk == "carriage":
+				# A canvas or a roof over the bed.
+				ci.draw_rect(bx.grow(-s * 0.08), Color("#e8dcc0") if vk == "wagon" else Color("#7a3a4a"))
+				if detail:
+					for i in 3:
+						var xx := bx.position.x + bx.size.x * (0.25 + 0.25 * i)
+						ci.draw_line(Vector2(xx, bx.position.y + s * 0.08), Vector2(xx, bx.end.y - s * 0.08), Color("#b8a888"), lw)
+			if vk == "sled":
+				ci.draw_line(Vector2(bx.position.x - s * 0.04, bx.end.y + s * 0.06), Vector2(bx.end.x + s * 0.06, bx.end.y + s * 0.06), Color("#c8c8d0"), lw * 2)
+			else:
+				ci.draw_circle(Vector2(bx.position.x + s * 0.12, bx.end.y + s * 0.04), s * 0.11, WOOD_DARK)
+				ci.draw_circle(Vector2(bx.end.x - s * 0.12, bx.end.y + s * 0.04), s * 0.11, WOOD_DARK)
+				if detail:
+					ci.draw_circle(Vector2(bx.position.x + s * 0.12, bx.end.y + s * 0.04), s * 0.04, Color("#c8a870"))
+					ci.draw_circle(Vector2(bx.end.x - s * 0.12, bx.end.y + s * 0.04), s * 0.04, Color("#c8a870"))
+			# The shafts the animals are hitched to.
+			ci.draw_line(Vector2(bx.end.x, c.y - s * 0.08), Vector2(r.end.x, c.y - s * 0.12), WOOD_DARK, lw * 1.5)
+			ci.draw_line(Vector2(bx.end.x, c.y + s * 0.08), Vector2(r.end.x, c.y + s * 0.12), WOOD_DARK, lw * 1.5)
+		# Armory chat 29 (Siege): siege engines and a heap of engine parts. A foe's engine has a red pennant.
+		"siege_ballista", "siege_cannon", "siege_mangonel", "siege_trebuchet", "siege_ram", "siege_cauldron", "siege_tower", "siege_parts":
+			var sk := str(p.k).trim_prefix("siege_")
+			var wood := Color("#8a5a32")
+			match sk:
+				"ballista":
+					ci.draw_rect(Rect2(c - Vector2(s * 0.08, s * 0.36), Vector2(s * 0.16, s * 0.72)), wood)
+					ci.draw_arc(c + Vector2(0, s * 0.12), s * 0.36, PI * 1.15, PI * 1.85, 14, WOOD_DARK, lw * 2.2)
+					ci.draw_line(c + Vector2(-s * 0.34, -s * 0.06), c + Vector2(s * 0.34, -s * 0.06), Color("#d8d0b8"), lw)
+					if p.get("loaded", false):
+						ci.draw_line(c + Vector2(0, s * 0.3), c + Vector2(0, -s * 0.42), Color("#c8c8d0"), lw * 1.6)
+				"cannon":
+					ci.draw_rect(Rect2(c - Vector2(s * 0.3, s * 0.18), Vector2(s * 0.6, s * 0.36)), wood)
+					ci.draw_line(c + Vector2(-s * 0.2, 0), c + Vector2(s * 0.42, -s * 0.02), Color("#2a2a30"), s * 0.2)
+					ci.draw_circle(c + Vector2(-s * 0.24, s * 0.22), s * 0.1, WOOD_DARK)
+					ci.draw_circle(c + Vector2(s * 0.12, s * 0.22), s * 0.1, WOOD_DARK)
+					if p.get("loaded", false):
+						ci.draw_circle(c + Vector2(s * 0.42, -s * 0.02), s * 0.05, Color("#e8a040"))
+				"mangonel", "trebuchet":
+					var base := Rect2(r.position + Vector2(s * 0.12, s * 0.5), Vector2(s * 0.76, s * 0.3))
+					ci.draw_rect(base, wood)
+					ci.draw_rect(base, WOOD_DARK, false, lw)
+					var tip := c + Vector2(s * 0.32, -s * 0.36)
+					ci.draw_line(c + Vector2(-s * 0.3, s * 0.42), tip, WOOD_DARK, lw * 2.2)
+					if sk == "trebuchet":
+						ci.draw_line(c + Vector2(-s * 0.1, s * 0.5), c + Vector2(-s * 0.1, -s * 0.1), WOOD_DARK, lw * 1.6)
+						ci.draw_rect(Rect2(c + Vector2(-s * 0.36, s * 0.12), Vector2(s * 0.18, s * 0.18)), STONE_DARK)
+					ci.draw_circle(tip, s * 0.08, Color("#8a8a90") if p.get("loaded", false) else WOOD_DARK)
+				"ram":
+					var gal := Rect2(r.position + Vector2(s * 0.1, s * 0.2), Vector2(s * 0.8, s * 0.6))
+					ci.draw_rect(gal, Color("#6a4628"))
+					ci.draw_rect(gal, WOOD_DARK, false, lw * 1.5)
+					ci.draw_line(Vector2(gal.position.x, c.y), Vector2(r.end.x, c.y), Color("#4a3018"), s * 0.14)
+					ci.draw_circle(Vector2(r.end.x - s * 0.04, c.y), s * 0.08, Color("#5a5a60"))
+				"cauldron":
+					ci.draw_line(c + Vector2(-s * 0.38, s * 0.4), c + Vector2(0, -s * 0.36), WOOD_DARK, lw * 1.5)
+					ci.draw_line(c + Vector2(s * 0.38, s * 0.4), c + Vector2(0, -s * 0.36), WOOD_DARK, lw * 1.5)
+					ci.draw_circle(c + Vector2(0, s * 0.06), s * 0.24, Color("#1a1a1e"))
+					ci.draw_circle(c + Vector2(0, s * 0.06), s * 0.17, Color("#e8a040") if p.get("loaded", false) else Color("#3a3a40"))
+				"tower":
+					ci.draw_rect(r.grow(-s * 0.06), Color("#7a5030"))
+					if detail:
+						for i in 4:
+							var yy := r.position.y + s * (0.18 + 0.2 * i)
+							ci.draw_line(Vector2(r.position.x + s * 0.08, yy), Vector2(r.end.x - s * 0.08, yy), Color("#5a3820"), lw)
+					ci.draw_rect(r.grow(-s * 0.06), WOOD_DARK, false, lw * 2)
+					ci.draw_rect(r.grow(-s * 0.3), Color("#3a2414"))
+				"parts":
+					for i in 3:
+						var yy2 := r.position.y + s * (0.3 + 0.18 * i)
+						ci.draw_line(Vector2(r.position.x + s * 0.14, yy2), Vector2(r.end.x - s * 0.14, yy2 - s * 0.08), wood, s * 0.1)
+					ci.draw_circle(c + Vector2(s * 0.22, s * 0.24), s * 0.12, WOOD_DARK)
+			if p.get("foe", false):
+				ci.draw_line(r.position + Vector2(s * 0.12, s * 0.08), r.position + Vector2(s * 0.12, s * 0.42), WOOD_DARK, lw)
+				ci.draw_colored_polygon(PackedVector2Array([r.position + Vector2(s * 0.12, s * 0.08), r.position + Vector2(s * 0.34, s * 0.15), r.position + Vector2(s * 0.12, s * 0.22)]), Color("#c03030"))
+		"deck", "ship_hold":
+			ci.draw_rect(r, Color("#8a6038"))
+			if detail:
+				for i in 4:
+					var yy := r.position.y + s * (0.125 + 0.25 * i)
+					ci.draw_line(Vector2(r.position.x, yy), Vector2(r.end.x, yy), Color("#6a4628"), lw)
+			ci.draw_rect(r, Color("#4a2e18"), false, lw)
+			if str(p.k) == "ship_hold":
+				# The hatch to the hold and the mast beside it.
+				ci.draw_rect(r.grow(-s * 0.2), Color("#4a2e18"))
+				ci.draw_rect(r.grow(-s * 0.26), Color("#6a4628"))
+				ci.draw_circle(r.position + Vector2(s * 0.78, s * 0.22), s * 0.12, Color("#3a2414"))
+		"annihilation":
+			ci.draw_circle(c, s * 0.42, Color(0.35, 0.1, 0.45, 0.35))
+			ci.draw_circle(c, s * 0.3, Color(0.02, 0.0, 0.03, 1.0))
+			if detail:
+				ci.draw_arc(c, s * 0.36, 0.0, TAU, 28, Color(0.6, 0.3, 0.8, 0.6), lw)
+		"force_disk":
+			ci.draw_circle(c, s * 0.4, Color(0.62, 0.78, 1.0, 0.35))
+			ci.draw_arc(c, s * 0.4, 0.0, TAU, 28, Color(0.75, 0.88, 1.0, 0.9), lw * 1.5)
+			if detail:
+				ci.draw_arc(c, s * 0.26, 0.0, TAU, 20, Color(0.75, 0.88, 1.0, 0.5), lw)
 		"cart":
 			ci.draw_rect(Rect2(r.position + Vector2(s * 0.14, s * 0.2), Vector2(s * 0.72, s * 0.5)), WOOD)
 			ci.draw_rect(Rect2(r.position + Vector2(s * 0.14, s * 0.2), Vector2(s * 0.72, s * 0.5)), WOOD_DARK, false, lw)
@@ -736,6 +843,76 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 		"rubble":
 			for i in 4:
 				ci.draw_circle(r.position + Vector2(0.25 + (i % 2) * 0.45, 0.3 + (i / 2) * 0.4) * s, s * (0.1 + 0.03 * (i % 3)), STONE_DARK.lightened(0.1 * (i % 2)))
+		"stump":
+			# A felled tree or hacked-down hedge (armory chat 25): a cut stump, its rings, and splinters round it.
+			ci.draw_circle(c, s * 0.24, WOOD_DARK)
+			ci.draw_circle(c, s * 0.19, WOOD.lightened(0.15))
+			ci.draw_arc(c, s * 0.12, 0.0, TAU, 14, WOOD_DARK, lw)
+			ci.draw_arc(c, s * 0.05, 0.0, TAU, 10, WOOD_DARK, lw)
+			for i in 3:
+				var a := 0.6 + i * 2.1
+				ci.draw_line(c + Vector2(cos(a), sin(a)) * s * 0.3, c + Vector2(cos(a), sin(a)) * s * 0.42, WOOD, lw * 2)
+		# Armory chat 27 (Building): a barricade, a bridge span, a lean-to, a roof, a building site's pegs, a ladder.
+		"barricade":
+			for i in 3:
+				var y0 := r.position.y + s * (0.28 + 0.2 * i)
+				ci.draw_line(Vector2(r.position.x + s * 0.1, y0 + s * 0.06 * (i % 2)), Vector2(r.end.x - s * 0.1, y0 - s * 0.06 * (i % 2)), WOOD_DARK, lw * 4)
+				ci.draw_line(Vector2(r.position.x + s * 0.1, y0 + s * 0.06 * (i % 2)), Vector2(r.end.x - s * 0.1, y0 - s * 0.06 * (i % 2)), WOOD, lw * 2.5)
+		"bridge_planks":
+			ci.draw_rect(r.grow(-s * 0.02), WOOD.darkened(0.1))
+			for i in range(1, 5):
+				ci.draw_line(Vector2(r.position.x, r.position.y + s * i / 5.0), Vector2(r.end.x, r.position.y + s * i / 5.0), WOOD_DARK, lw)
+			ci.draw_line(r.position + Vector2(s * 0.06, 0), Vector2(r.position.x + s * 0.06, r.end.y), WOOD_DARK, lw * 2)
+			ci.draw_line(Vector2(r.end.x - s * 0.06, r.position.y), r.end - Vector2(s * 0.06, 0), WOOD_DARK, lw * 2)
+		"lean_to":
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-0.42, 0.34) * s, c + Vector2(0.0, -0.36) * s, c + Vector2(0.42, 0.34) * s]), Color("#5e7a3c"))
+			ci.draw_polyline(PackedVector2Array([c + Vector2(-0.42, 0.34) * s, c + Vector2(0.0, -0.36) * s, c + Vector2(0.42, 0.34) * s]), WOOD_DARK, lw * 2)
+		"roof":
+			# A thatched roof, drawn light so whoever is under it still shows.
+			ci.draw_rect(r, Color(0.66, 0.52, 0.28, 0.22))
+			if detail:
+				for i in 3:
+					var x0 := r.position.x + s * (0.15 + 0.35 * i)
+					ci.draw_line(Vector2(x0, r.position.y), Vector2(x0 - s * 0.15, r.end.y), Color(0.45, 0.33, 0.16, 0.35), lw)
+		"site_mark":
+			ci.draw_rect(r.grow(-s * 0.04), Color(0.95, 0.85, 0.55, 0.12))
+			ci.draw_rect(r.grow(-s * 0.04), Color(0.9, 0.78, 0.45, 0.5), false, lw)
+		"ladder":
+			for x0 in [0.3, 0.7]:
+				ci.draw_line(Vector2(r.position.x + s * x0, r.position.y + s * 0.1), Vector2(r.position.x + s * x0, r.end.y - s * 0.1), WOOD, lw * 2.5)
+			for i in 4:
+				var yy := r.position.y + s * (0.22 + 0.19 * i)
+				ci.draw_line(Vector2(r.position.x + s * 0.3, yy), Vector2(r.position.x + s * 0.7, yy), WOOD, lw * 2)
+		# Armory chat 26 (Digging): a trench, a dug pit's rim, fresh earth, a tunnel's floor, mud, a buried cache.
+		"trench":
+			ci.draw_rect(r.grow(-s * 0.08), Color(0.18, 0.13, 0.09, 0.75))
+			ci.draw_rect(r.grow(-s * 0.08), Color("#6a5236"), false, lw * 1.5)
+			ci.draw_line(r.position + Vector2(s * 0.14, s * 0.2), Vector2(r.end.x - s * 0.14, r.position.y + s * 0.2), Color("#8a6e4a"), lw)
+		"pit_rim":
+			ci.draw_rect(r.grow(-s * 0.04), Color("#6a5236"), false, lw * 2)
+			if detail:
+				for i in 4:
+					ci.draw_circle(r.position + Vector2(0.15 + 0.7 * (i % 2), 0.15 + 0.7 * (i / 2)) * s, s * 0.05, Color("#8a6e4a"))
+		"dug_earth":
+			ci.draw_circle(c, s * 0.36, Color(0.36, 0.26, 0.16, 0.55))
+			if detail:
+				for i in 5:
+					var a2 := i * 1.3
+					ci.draw_circle(c + Vector2(cos(a2), sin(a2)) * s * 0.2, s * 0.04, Color("#4a3622"))
+		"scree":
+			for i in 3:
+				ci.draw_circle(r.position + Vector2(0.22 + 0.28 * i, 0.3 + 0.2 * (i % 2)) * s, s * 0.05, STONE_DARK.lightened(0.15))
+		"mud":
+			ci.draw_rect(r, Color(0.32, 0.24, 0.14, 0.7))
+			if detail:
+				ci.draw_arc(c + Vector2(-0.12, -0.08) * s, s * 0.1, 0.3, 2.8, 8, Color("#5a4428"), lw)
+				ci.draw_arc(c + Vector2(0.15, 0.12) * s, s * 0.08, 3.3, 5.9, 8, Color("#5a4428"), lw)
+		"dirt_mound":
+			var mc := Color(0.42, 0.3, 0.18, 0.5 if p.get("hidden", false) else 0.9)
+			ci.draw_circle(c, s * 0.3, mc)
+			ci.draw_circle(c + Vector2(-0.05, -0.06) * s, s * 0.18, mc.lightened(0.15))
+			if p.get("hidden", false):
+				ci.draw_arc(c, s * 0.36, 0, TAU, 16, Color("#c8a0ff"), lw)
 		"signpost":
 			# A road sign: a post with two arms pointing opposite ways.
 			ci.draw_rect(Rect2(c + Vector2(-s * 0.05, -s * 0.38), Vector2(s * 0.1, s * 0.78)), WOOD_DARK)

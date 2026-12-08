@@ -357,6 +357,12 @@ static func tool_for(id: String) -> String:
 	var d := Data.item(id)
 	if d.is_empty() or int(d.get("price", 0)) <= 0:
 		return ""
+	# Firearms and gunpowder (DMG optional) are made only where the DM has switched them on: a smith's work, or
+	# an alchemist's for the powder and bombs.
+	if Inventory.is_firearm(d):
+		if not Inventory.firearms_on:
+			return ""
+		return "alchemists_supplies" if str(d.get("kind", "")) == "gear" and str(d.get("cat", "")) == "consumable" else "smiths_tools"
 	if CRAFT_TOOL.has(id):
 		return str(CRAFT_TOOL[id])
 	var kind := str(d.get("kind", ""))
@@ -416,6 +422,9 @@ static func fmt_halves(n: int) -> String:
 ## Why `h` (the one holding the coins and gear) with tool proficiencies `profs` can't start making `qty` lots of
 ## `id` ("" if it can).
 static func start_problem(sh: Dictionary, h: Dictionary, profs: Array, id: String, qty: int) -> String:
+	var rdb := Inventory.WW.reading_block(sh)   # armory chat 11: half-read manual
+	if rdb != "":
+		return rdb
 	var t := tool_for(id)
 	if t == "":
 		return "That can't be crafted."
@@ -446,7 +455,7 @@ const MAT_CP := 100
 const MATERIAL_OF := {
 	"smiths_tools": "mat_iron", "tinkers_tools": "mat_iron", "woodcarvers_tools": "mat_timber", "carpenters_tools": "mat_timber",
 	"leatherworkers_tools": "mat_hide", "weavers_tools": "mat_cloth", "glassblowers_tools": "mat_glass", "potters_tools": "mat_clay",
-	"jewelers_tools": "mat_silver", "calligraphers_supplies": "mat_paper", "herbalism_kit": "mat_herbs",
+	"jewelers_tools": "mat_silver", "calligraphers_supplies": "mat_paper", "herbalism_kit": "mat_herbs", "masons_tools": "mat_stone",
 	"alchemists_supplies": "mat_reagents", "poisoners_kit": "mat_reagents",
 }
 
@@ -544,6 +553,9 @@ static func days_left(p: Dictionary) -> int:
 ## Why a worker (their sheet `wsh`, proficiencies `profs`, gear `wh`) can't spend `days` on project `p`. A spell
 ## scroll has no tool; the caller checks that the worker is its scribe and still has the spell prepared.
 static func work_problem(wsh: Dictionary, wh: Dictionary, profs: Array, p: Dictionary, days: int) -> String:
+	var rdb := Inventory.WW.reading_block(wsh)   # armory chat 11: half-read manual
+	if rdb != "":
+		return rdb
 	if p.is_empty():
 		return "That project is gone."
 	if days < 1:
@@ -822,6 +834,25 @@ static func scribe_halves(lv: int, scrivener: bool, adept := false) -> int:
 		return maxi(1, h / 4)
 	return maxi(1, h / 2) if scrivener else h
 
+## Making a magic item (Xanathar's Guide p.128): gold and workweeks (5 days each) by rarity. Consumables (potions,
+## scrolls, beads) cost half. Magic Item Adept (artificer 10th) halves the gold and quarters the time for a common
+## or uncommon item. A formula is needed and the DM sets the rest.
+const MAGIC_CRAFT_GP := {"common": 100, "uncommon": 500, "rare": 5000, "very_rare": 50000, "legendary": 500000}
+const MAGIC_CRAFT_WEEKS := {"common": 1, "uncommon": 2, "rare": 10, "very_rare": 25, "legendary": 50}
+
+## {"cp", "days"} to make a magic item of `rarity`; "" or "artifact" can't be made.
+static func magic_craft(rarity: String, consumable := false, adept := false) -> Dictionary:
+	if not MAGIC_CRAFT_GP.has(rarity):
+		return {}
+	var cp := int(MAGIC_CRAFT_GP[rarity]) * 100
+	var days := int(MAGIC_CRAFT_WEEKS[rarity]) * 5
+	if consumable:
+		cp /= 2
+	if adept and rarity in ["common", "uncommon"]:
+		cp /= 2
+		days = maxi(1, days / 4)
+	return {"cp": cp, "days": days}
+
 ## Spells `c` could scribe: those it has prepared or knows, from its classes (not items), sorted by level, name.
 static func scribable(c: Dictionary) -> Array:
 	var out: Array = []
@@ -840,6 +871,9 @@ static func scribable(c: Dictionary) -> Array:
 ## Why `c` (sheet `sh`; `arcana`: proficient in Arcana; `knows`: has the spell prepared) can't start scribing a
 ## scroll of `sid` ("" if it can).
 static func scribe_problem(sh: Dictionary, c: Dictionary, sid: String, knows: bool, arcana: bool) -> String:
+	var rdb := Inventory.WW.reading_block(sh)   # armory chat 11: half-read manual
+	if rdb != "":
+		return rdb
 	var sp := Data.spell(sid)
 	if sp.is_empty():
 		return "Unknown spell."

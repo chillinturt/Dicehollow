@@ -132,6 +132,9 @@ func _adventure() -> void:
 	var sid: String = Inventory.shop_scrolls(sh)[0][0]
 	Inventory.give_coins(hero, {"gp": 2000})
 	var n0 := int(sh.scrolls[sid])
+	# A wandering group that spotted the hero as the map grew on load would stop the shopping: end that fight.
+	if Session.state.in_combat:
+		Session.engine.end_combat()
 	Session.request({"type": "inv", "cid": cid, "op": "buy", "id": Inventory.scroll_id_for(sid), "spell": sid})
 	check(Inventory.list(hero).any(func(e): return str(e.get("spell", "")) == sid), "the hero buys a scroll of %s" % str(Data.spell(sid).name))
 	check(int(Adventure.scrolls_in_town(st.stream, t0).get(sid, 0)) == n0 - 1, "the town's list now shows one fewer")
@@ -334,8 +337,13 @@ func _towns() -> void:
 		var mm := Adventure.town_magic_max(st, c)
 		var bm := Adventure.town_magic_max(st, c, true)
 		tiers[mm] = true
-		check(Inventory.RARITIES.find(bm) == Inventory.RARITIES.find(mm) + 1, "a city's grand bazaar deals one rarity higher than its curio shop (danger %d: %s vs %s)" % [d, bm, mm])
-		check(mm == ("uncommon" if d < 5 else ("rare" if d < 10 else "very_rare")), "magic by danger %d: %s" % [d, mm])
+		# Armory chat 17: a city's grand bazaar sells up to rare; its curio shop uncommon, rare from danger 5.
+		check(bm == "rare", "a city's grand bazaar deals in rare magic at most (danger %d: %s vs %s)" % [d, bm, mm])
+		var cap0 := TownPeoples.max_rarity(Adventure.town_people(st, c)) if Adventure.peoples_on(st) else ""
+		var want := "uncommon" if d < 5 else "rare"
+		if cap0 != "" and Inventory.RARITIES.find(cap0) < Inventory.RARITIES.find(want):
+			want = cap0
+		check(mm == want, "magic by danger %d: %s" % [d, mm])
 		var cur := Adventure.town_scrolls(st, c)
 		var baz := Adventure.town_scrolls(st, c, true)
 		check(baz.size() >= 14 and baz.size() > cur.size(), "the bazaar lists far more scrolls (%d vs %d)" % [baz.size(), cur.size()])
@@ -349,7 +357,7 @@ func _towns() -> void:
 	print("  (city tiers seen: %s)" % str(tiers.keys()))
 	for v in by.village:
 		var d := Adventure._town_danger(st, v)
-		var expect := "common" if d < 5 else ("uncommon" if d < 10 else "rare")
+		var expect := "common" if d < 5 else "uncommon"
 		# (A people may cap it lower: halflings sell nothing above uncommon.)
 		var cap := TownPeoples.max_rarity(Adventure.town_people(st, v))
 		if cap != "" and Inventory.RARITIES.find(cap) < Inventory.RARITIES.find(expect):

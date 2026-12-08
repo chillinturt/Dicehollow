@@ -19,10 +19,22 @@ const GROUPS := {
 	"hide": "hide", "b_hide": "hide",
 	"help": "help", "help_check": "help",
 	"shove_prone": "shove", "shove_push": "shove",
+	# Armory chat 26: digging, one Build entry (only for a character carrying a shovel or a miner's pick).
+	"bld_dig": "build", "bld_shaft": "build", "bld_fill": "build", "bld_cover": "build", "bld_bury": "build",
+	# Armory chat 27: building joins the same entry (carpenter's or mason's tools, a miner's pick, Fabricate).
+	"bld_piece": "build", "bld_plan": "build", "bld_work": "build", "bld_finish": "build", "bld_fell": "build", "bld_quarry": "build",
+	"bld_plot": "build", "bld_fab": "build", "bld_fortify": "build",
+	# Armory chat 28: founding a chartered stronghold, claiming a building.
+	"bld_hold": "build", "bld_claim": "build",
+	# Armory chat 29: siege engines. Building one joins the Build entry; crewing one (only beside an engine) is its own.
+	"sg_build": "build", "sg_work": "build", "sg_fab": "build", "sg_pack": "build", "sg_unpack": "build",
+	"sg_load": "siege", "sg_aim": "siege", "sg_fire": "siege", "sg_ram": "siege", "sg_tip": "siege", "sg_climb": "siege", "sg_push": "siege",
 }
-const GROUP_NAMES := {"dash": "Dash", "disengage": "Disengage", "hide": "Hide", "help": "Help", "shove": "Shove"}
+const GROUP_NAMES := {"dash": "Dash", "disengage": "Disengage", "hide": "Hide", "help": "Help", "shove": "Shove", "build": "⛏ Build", "siege": "🎯 Siege Engine"}
+## Groups whose press asks which of its actions (not a bonus/action split).
+const ASK_GROUPS := ["help", "shove", "build", "siege"]
 ## Buttons that sit in the More fold of the All tab.
-const MORE := ["disengage", "help", "ready", "grapple", "shove"]
+const MORE := ["disengage", "help", "ready", "grapple", "shove", "build"]
 ## Item uses that stay on the main bar (healing and thrown flasks); every other item use (lights, Swap Weapons,
 ## scattering ball bearings, oils and coatings...) sits under More, beside the Pack button that lists them all.
 const BAR_ITEMS := ["inv:drink:", "inv:kit:", "inv:throw:", "inv:bolt:", "inv:breath:", "inv:freenet:"]
@@ -30,7 +42,17 @@ const BAR_ITEMS := ["inv:drink:", "inv:kit:", "inv:throw:", "inv:bolt:", "inv:br
 const BAR_TOGGLES := ["use_insp"]
 ## Labels for the choice a press of Help or Shove asks.
 const CHOICE_LABELS := {"help": "Help with an attack", "help_check": "Help with a check",
-	"shove_prone": "Knock prone", "shove_push": "Push away"}
+	"shove_prone": "Knock prone", "shove_push": "Push away",
+	"bld_dig": "Dig (a hole, deeper, a tunnel, or dig up a cache)", "bld_shaft": "Dig a shaft down to the Underdark", "bld_fill": "Fill in a hole (or bury a cache)",
+	"bld_cover": "Cover a pit (a hidden trap)", "bld_bury": "Bury a cache",
+	"bld_piece": "Build a piece (wall, door, floor, roof...)", "bld_plan": "Start a building from a blueprint", "bld_work": "Work on a building site (a day)",
+	"bld_finish": "Work on a building site until it's done", "bld_fell": "Fell a tree (timber)", "bld_quarry": "Quarry stone", "bld_plot": "Buy a building plot here",
+	"bld_fab": "Fabricate a structure (4th-level slot)", "bld_fortify": "Fortify a door or window (lock DC +5)",
+	"bld_hold": "Found the stronghold (its gate on the square you pick)", "bld_claim": "Claim this building as a stronghold",
+	"sg_load": "Load the engine (or fill the cauldron)", "sg_aim": "Aim the engine at a target", "sg_fire": "Fire the engine",
+	"sg_ram": "Swing the battering ram", "sg_tip": "Tip the cauldron", "sg_climb": "Climb out of the siege tower over the wall", "sg_push": "Push or tow the engine (or let go)",
+	"sg_build": "Build a siege engine (parts site)", "sg_work": "Work on siege engine parts", "sg_fab": "Fabricate a siege engine or vehicle (4th-level slot)",
+	"sg_pack": "Take a siege engine apart and load it onto a wagon", "sg_unpack": "Unload a siege engine and set it up"}
 
 ## True for a switch that lives on the Options tab (unless the classic bar is on).
 static func is_option(a: Dictionary) -> bool:
@@ -104,7 +126,7 @@ static func _in_more(e: Dictionary) -> bool:
 	if str(e.a.get("cat", "")) != "basic":
 		return false
 	var id: String = str(e.id)
-	if id in MORE:
+	if id in MORE or e.a.get("more", false):
 		return true
 	return id.begins_with("inv:") and not BAR_ITEMS.any(func(p): return id.begins_with(p))
 
@@ -124,7 +146,7 @@ static func _single(a: Dictionary) -> Dictionary:
 static func _merge(e: Dictionary) -> void:
 	var vs: Array = e.variants
 	var g: String = str(e.id)
-	if g in ["help", "shove"]:
+	if g in ASK_GROUPS:
 		var on: Array = vs.filter(func(v): return v.enabled)
 		e.choose = on.size() > 1
 		e.pick = on[0] if on.size() >= 1 else {}
@@ -137,10 +159,10 @@ static func _merge(e: Dictionary) -> void:
 		e.choose = false
 		e.split = on2.size() > 1
 	var shown: Dictionary = (e.pick if not e.pick.is_empty() else vs[0]).duplicate()
-	if vs.size() > 1 or g == "help":
+	if vs.size() > 1 or g in ["help", "build", "siege"]:
 		shown.name = str(GROUP_NAMES.get(g, shown.name))
-		if g in ["help", "shove"] and e.choose:
-			shown.cost = "action" if g == "help" else "attack"
+		if g in ASK_GROUPS and e.choose:
+			shown.cost = "action" if g in ["help", "siege"] else ("free" if g == "build" else "attack")
 		shown.desc = _merged_desc(e)
 	if e.pick.is_empty():
 		shown.enabled = false
@@ -149,7 +171,7 @@ static func _merge(e: Dictionary) -> void:
 static func _merged_desc(e: Dictionary) -> String:
 	var vs: Array = e.variants
 	var g: String = str(e.id)
-	if g in ["help", "shove"]:
+	if g in ASK_GROUPS:
 		var parts: PackedStringArray = []
 		for v in vs:
 			parts.append("%s: %s" % [str(CHOICE_LABELS.get(str(v.id), v.name)), str(v.desc)])

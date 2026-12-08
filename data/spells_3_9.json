@@ -809,8 +809,12 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": -1,
-    "summary": "Inscribe a glyph that triggers an explosion (5d8, DEX save half) or a stored spell of 3rd level or lower. 200 gp diamond.",
-    "combat": null
+    "summary": "Inscribe a glyph on a square within 5 ft (not in a fight) that explodes (5d8 acid, cold, fire, lightning or thunder in 20 ft, DEX save half; +1d8 per slot level above 3rd) when a creature steps on it. Your party never sets it off; you may make it spare, or wait for, creatures of an alignment. 200 gp of diamond dust. (The stored-spell glyph is not automated.)",
+    "combat": {
+      "target": "point",
+      "special": "glyph",
+      "upcast_dice": "1d8"
+    }
   },
   {
     "id": "haste",
@@ -984,7 +988,7 @@
     "ritual": true,
     "duration_rounds": 4800,
     "summary": "A 10-ft dome that creatures and magic you don't allow cannot pass, lasting 8 hours.",
-    "combat": null
+    "combat": {"target": "self", "special": "tiny_hut"}
   },
   {
     "id": "life_transference",
@@ -3171,8 +3175,8 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 0,
-    "summary": "Reshape a 5-ft cube of stone into any form you like.",
-    "combat": null
+    "summary": "Touch a 5-ft cube of stone: open a passage through a stone wall, raise a stone wall on an empty square, or fill a hole with stone. The change stays.",
+    "combat": {"target": "point", "special": "earthwork"}
   },
   {
     "id": "stoneskin",
@@ -4687,8 +4691,8 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 600,
-    "summary": "Open a passage up to 20 ft deep through wood, plaster or stone for an hour.",
-    "combat": null
+    "summary": "A passage up to 20 ft deep opens through a wall of wood, plaster or stone within 30 ft (not iron), straight away from you, for 1 hour. Whoever is inside when it closes is pushed out to the nearest open space.",
+    "combat": {"target": "point", "special": "earthwork"}
   },
   {
     "id": "planar_binding",
@@ -5059,8 +5063,8 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": -1,
-    "summary": "Turn a 40-ft cube of rock into mud (restraining creatures) or mud into rock.",
-    "combat": null
+    "summary": "A 40-ft cube within 120 ft: rock to mud (rock walls slump, stone floors turn to mud, difficult terrain; creatures in it make a Strength save or are restrained), or mud back to rock (a Dexterity save or encased). The change stays.",
+    "combat": {"target": "point", "special": "earthwork"}
   },
   {
     "id": "tree_stride",
@@ -5176,7 +5180,7 @@
     "ritual": false,
     "duration_rounds": 100,
     "summary": "Raise a wall of ten 10-ft stone panels that becomes permanent if you hold concentration for 10 minutes.",
-    "combat": null
+    "combat": {"target": "point", "special": "stone_wall"}
   },
   {
     "id": "wrath_of_nature",
@@ -6103,8 +6107,8 @@
     "concentration": true,
     "ritual": false,
     "duration_rounds": 1200,
-    "summary": "Reshape dirt, sand or clay in a 40-ft area every 10 minutes for 2 hours.",
-    "combat": null
+    "summary": "Reshape the soil of a 40-ft square within 120 ft: trench all of it, fill every hole in it, or level its earth banks. The changes stay.",
+    "combat": {"target": "point", "special": "earthwork"}
   },
   {
     "id": "otilukes_freezing_sphere",
@@ -7223,8 +7227,11 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": -1,
-    "summary": "Inscribe a glyph that triggers death, discord, fear, hopelessness, insanity, pain, sleep or stunning.",
-    "combat": null
+    "summary": "Inscribe a glyph on a square within 5 ft (not in a fight). When a creature steps on it, it fills 60 ft for 10 minutes with death, discord, fear, hopelessness, insanity, pain, sleep or stunning, against everyone in it when it goes off and anyone who enters or ends a turn there. Your party never sets it off; you may make it spare, or wait for, creatures of an alignment. 1,000 gp of diamond and opal dust.",
+    "combat": {
+      "target": "point",
+      "special": "symbol"
+    }
   },
   {
     "id": "teleport",
@@ -7870,7 +7877,7 @@
     "ritual": false,
     "duration_rounds": 100800,
     "summary": "Raise a stone fortress with towers and servants for 7 days.",
-    "combat": null
+    "combat": {"target": "point", "special": "mighty_fortress"}
   },
   {
     "id": "mind_blank",

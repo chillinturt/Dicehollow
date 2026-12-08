@@ -54,6 +54,10 @@ static func name_of(id: String) -> String:
 static func style_of(id: String) -> String:
 	return str(info(id).get("style", "human"))
 
+## "e" or "g" for a people run by one side of good and evil (drow and duergar: "e"), else "" (armory chat 3).
+static func lean(id: String) -> String:
+	return str(info(id).get("lean", "")) if has(id) else ""
+
 static func has_rule(id: String, rule: String) -> bool:
 	return rule in info(id).get("rules", [])
 

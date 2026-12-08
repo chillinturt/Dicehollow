@@ -57,6 +57,10 @@ static func make(settings: Dictionary) -> Dictionary:
 			out.foes = 0.5
 		out.sites = []
 		out.shops = {}
+		# Armory chat 18 (World Painter): a world spec (dials, a finite world, a painted patch) makes the stream world
+		# generation WorldSpec.GEN, and picks where the party sets out in it.
+		if settings.get("world", null) is Dictionary and not settings.world.is_empty():
+			WorldSpec.apply(out, settings.world)
 	return out
 
 ## A stream record from a map file, checked.
@@ -67,6 +71,19 @@ static func clean(st) -> Dictionary:
 	out.set = st.set.duplicate(true)
 	# The world builder it was made with (maps made before this was kept are generation 1).
 	out.gen = clampi(int(st.get("gen", 1)), 1, Adventure.GEN)
+	# Armory chat 18: a world spec (World Painter) and the generation it brings; a finite world's artifact seats.
+	var spec: Dictionary = WorldSpec.clean(st.get("spec", null)) if bool(st.get("adv", false)) and st.get("spec", null) is Dictionary else {}
+	if not spec.is_empty():
+		out.spec = spec
+		out.spec_stamp = WorldSpec.stamp_of(spec, int(st.set.get("seed", 0)))
+		out.gen = WorldSpec.GEN
+		if st.get("seats", null) is Dictionary:
+			out.seats = st.seats.duplicate(true)
+			if st.has("seats_stamp"):
+				out.seats_stamp = int(st.seats_stamp)   # (armory chat 21: painted seats are worked out again when the spec changes)
+	else:
+		out.erase("spec")
+		out.erase("spec_stamp")
 	out.ox = int(st.get("ox", 0))
 	out.oy = int(st.get("oy", 0))
 	out.max = clampi(int(st.get("max", DEFAULT_MAX)), 40, MAX_LIMIT)
@@ -76,6 +93,31 @@ static func clean(st) -> Dictionary:
 		sp.append(str(k))
 	out.spawned = sp.slice(-400)
 	out.grown = int(st.get("grown", 0))
+	# Armory chat 23: square-level edits of a world without a spec (with one, they live in its spec), and the DM's
+	# monster groups that have come.
+	var dt := DetailPaint.clean(st.get("detail", null))
+	if not dt.is_empty() and not out.has("spec"):
+		out.detail = dt
+	# Armory chat 26: shafts the party dug down to the Upper Underdark (world cells).
+	var shafts := MapObjects.DIG.clean_shafts(st.get("shafts", null))
+	if not shafts.is_empty():
+		out.shafts = shafts
+	# Armory chat 28: the party's strongholds.
+	var holds := MapObjects.HOLD.clean_holds(st.get("holds", null))
+	if not holds.is_empty():
+		out.holds = holds
+		out.hold_n = maxi(int(st.get("hold_n", 0)), holds.size())
+	# Armory chat 27: town plots the party bought (world cells).
+	var plots: Array = MapObjects.BLD.clean_plots(st.get("plots", null))
+	if not plots.is_empty():
+		out.plots = plots
+	if st.get("dgrp", null) is Dictionary:
+		var dg := {}
+		for k in st.dgrp:
+			if st.dgrp[k] is Dictionary:
+				dg[str(k)] = {"at": int(st.dgrp[k].get("at", 0))}
+		if not dg.is_empty():
+			out.dgrp = dg
 	var parked: Array = []
 	for e in st.get("parked", []):
 		if e is Dictionary and e.get("c", null) is Dictionary and e.c.get("pos", null) is Vector2i and str(e.c.get("id", "")) != "" \
@@ -83,6 +125,13 @@ static func clean(st) -> Dictionary:
 			parked.append({"c": e.c.duplicate(true), "o": [int(e.o[0]), int(e.o[1])]})
 	if not parked.is_empty():
 		out.parked = parked.slice(-PARK_MAX)
+	# Armory chat 5: vehicles left on dropped ground (Hauling.park_strip), with the animals hitched to them.
+	var pv: Array = []
+	for e in st.get("parked_veh", []):
+		if e is Dictionary and e.get("o", null) is Dictionary and e.o.get("pos", null) is Vector2i and e.get("org", null) is Array and e.org.size() == 2:
+			pv.append(e.duplicate(true))
+	if not pv.is_empty():
+		out.parked_veh = pv.slice(-60)
 	var atlas := atlas_clean(st.get("atlas", null))
 	if not atlas.is_empty():
 		out.atlas = atlas
@@ -148,6 +197,10 @@ static func clean(st) -> Dictionary:
 		for k in ["fey_in", "fey_anger"]:
 			if st.has(k):
 				out[k] = int(st[k])
+		# Armory chat 19: what the DM (or a bought map) has shown the players on the 🌍 Map.
+		var rv := PlanetView.reveal_clean(st.get("reveal", null))
+		if not rv.is_empty():
+			out.reveal = rv
 		var others := Realms.clean_store(st.get("realms", null), out.set, int(out.gen))
 		if not others.is_empty():
 			out.realms = others
@@ -165,6 +218,11 @@ static func update(eng: EngineBase, toward: Array = []) -> Dictionary:
 	if not enabled(eng.s):
 		return {}
 	var st: Dictionary = eng.s.stream
+	# Armory chat 18: across a wrapped world's date line the map's world origin jumps by the world's width (nothing on
+	# the map moves: the date-line sea is the same from either side).
+	if bool(st.get("adv", false)) and WorldSpec.wrap_due(st, int(eng.s.w)) != 0:
+		atlas_record(eng)
+		WorldSpec.wrap_shift(st, int(eng.s.w))
 	var out := {"shift": Vector2i.ZERO, "rects": [], "foes": []}
 	var pts: Array = toward.duplicate()
 	# One chunk per side per pass; a creature right at the edge can need two to get ahead() cells of room.
@@ -288,6 +346,7 @@ static func _grow(eng: EngineBase, st: Dictionary, side: String, out: Dictionary
 	st.grown = int(st.get("grown", 0)) + 1
 	_fill(eng, st, rect, out)
 	_unpark(eng, st, rect, out)
+	Hauling.unpark(eng, st, rect)
 
 ## Drop `n` columns / rows on `side` to keep the map under its size limit. Refused (false) while a living
 ## creature stands in them, or a party creature is close enough to see the edge move.
@@ -313,6 +372,10 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 		if not (eng.alive(c) and not c.get("dead", false)):
 			continue
 		var cells: Array = eng.occupied_cells(c)
+		# Armory chat 5: an animal hitched to a vehicle on the strip goes with it (Hauling.park_strip).
+		var cart: Dictionary = Hauling.pulled_by(eng, c) if str(c.get("kind", "")) != "pc" else {}
+		if not cart.is_empty() and strip.has_point(cart.pos) and not Hauling.attended(eng, cart.pos):
+			continue
 		if c.get("team", "") == "party" and cells.any(func(q): return guard.has_point(q)):
 			return false
 		if cells.any(func(q): return strip.has_point(q)):
@@ -328,6 +391,8 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 			out.remove.append(str(c.id))
 		else:
 			_park(eng, st, c)
+	# Vehicles left on the strip (and the animals hitched to them) are kept off the map and come back with it.
+	Hauling.park_strip(eng, st, strip)
 	# What's left in the strip goes: corpses of monsters (the caller removes them), loose items, objects, zones.
 	for c in eng.all_combatants():
 		if c.get("kind", "") != "pc" and not eng.alive(c) and strip.has_point(c.pos):
@@ -372,6 +437,9 @@ static func relocate(eng: EngineBase, to: Vector2i, realm = null) -> Dictionary:
 	var st: Dictionary = s.stream
 	var out := {"shift": Vector2i.ZERO, "rects": [], "foes": [], "placed": []}
 	atlas_record(eng)
+	# Armory chat 5: a hitched wagon rolls along and a floating disk follows its caster; vehicles left behind stay
+	# where they are, parked with their ground (Hauling).
+	var haul: Array = Hauling.pack_for_trip(eng, st, realm == null or str(realm) == Realms.realm_of(st))
 	var party: Array = []
 	for c in eng.all_combatants():
 		if not c.has("pos"):
@@ -431,6 +499,8 @@ static func relocate(eng: EngineBase, to: Vector2i, realm = null) -> Dictionary:
 			c.pos = m.pos
 			out.placed.append(str(c.id))
 	_unpark(eng, st, whole, out)
+	Hauling.unpark(eng, st, whole)
+	Hauling.arrive(eng, haul, at)
 	stitch(eng, out.rects)
 	return out
 
@@ -707,13 +777,16 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 			var oq := base + Vector2i(int(o.x), int(o.y))
 			if r.has_point(oq) and MapObjects.at(s, oq).is_empty():
 				var obj := MapObjects.make(str(o.k), oq, int(o.get("under", FLOOR)))
-				if str(o.k) == "trap":
+				if o.get("dt", false):
+					obj = MapObjects.from_map(o, oq)   # (armory chat 23: placed by the DM, with all its settings)
+				elif str(o.k) == "trap":
 					obj = MapObjects.make_trap(str(o.get("trap", "pit")), oq)
-				for k in ["loot", "locked", "dc", "item"]:
-					if o.has(k):
-						obj[k] = o[k]
-				if MapObjects.kind(obj).get("npc", false):
-					Quests.clean_npc_into(obj, o)
+				if not o.get("dt", false):
+					for k in ["loot", "locked", "dc", "item"]:
+						if o.has(k):
+							obj[k] = o[k]
+					if MapObjects.kind(obj).get("npc", false):
+						Quests.clean_npc_into(obj, o)
 				# The chunk already gave the cell its terrain; place() would read it back as "under".
 				obj.id = eng.new_id("o")
 				MapObjects.list(s).append(obj)
@@ -729,6 +802,13 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 				if str(site.get("people", "")) != "":
 					sites[-1].people = str(site.people)
 				st.sites = sites.slice(-200)
+		# Armory chat 23: the DM's monster groups, when the ground round them is all on the map (the first time; or each
+		# new season, ticked so, while beaten).
+		for dg in ch.get("dgroups", []):
+			var at: Vector2i = base + dg.q
+			if Rect2i(0, 0, w, h).has_point(at) and DetailPaint.group_due(eng, st, dg):
+				DetailPaint.mark_spawned(st, str(dg.key), DetailPaint.season_no(s))
+				out.foes.append_array(DetailPaint.group_foes(s, dg, at))
 		# Wandering monsters: once per chunk, by chance, when the chunk is first fully inside the map (never in a
 		# town). With treasure on, each group guards a chest. A goblin camp's war band is always there.
 		var ck := "%d,%d" % [key.x, key.y]
@@ -816,7 +896,8 @@ static func chunk_group(st: Dictionary, key: Vector2i, ch: Dictionary) -> Dictio
 		out.foes.append(f)
 	if bool(st.get("treasure", false)) and group.has("chest"):
 		var lvl := int(group.get("level", _level(st)))
-		out.chest = {"pos": group.chest, "loot": MapObjects.roll_loot(frng, lvl, true)}
+		# Armory chat 17: the chest a fight group's leader guards is a DMG treasure hoard for the group's level.
+		out.chest = {"pos": group.chest, "loot": Inventory.roll_hoard(frng, float(lvl))}
 		if frng.randf() < 0.4:
 			out.chest.locked = true
 			out.chest.dc = [10, 12, 15, 15, 18][frng.randi() % 5]
@@ -891,12 +972,12 @@ static func _camp_group(st: Dictionary, rng: RandomNumberGenerator, ch: Dictiona
 		if i == 0:
 			f.name = Adventure.camp_chief(st)
 		out.foes.append(f)
-	var hoard := MapObjects.roll_loot(rng, int(cfg.get("level", 1)), true)
-	hoard.gp = int(hoard.get("gp", 0)) * 3 + 40
+	# Armory chat 17: the war band's hoard is a DMG treasure hoard for its level, with at least one magic item.
+	var hoard := Inventory.roll_hoard(rng, float(cfg.get("level", 1)))
+	hoard.gp = int(hoard.get("gp", 0)) + 40
 	var gear: Array = hoard.get("gear", [])
-	gear.append_array(Adventure.magic_item(rng, "uncommon"))
-	if rng.randf() < 0.3:
-		gear.append_array(Adventure.magic_item(rng, "uncommon"))
+	if not gear.any(func(e): return Inventory.is_magic(Data.item(str(e.get("id", ""))))):
+		gear.append(Inventory.roll_table(rng, Inventory.hoard_letter(rng, Inventory.hoard_band(float(cfg.get("level", 1))))))
 	hoard.gear = gear
 	if ch.get("hoard", null) is Vector2i:
 		out.chest = {"pos": ch.hoard, "loot": hoard, "locked": true, "dc": 13}
@@ -931,16 +1012,11 @@ static func _pocket_group(st: Dictionary, rng: RandomNumberGenerator, ch: Dictio
 
 ## An Underdark pocket's hoard at danger `lvl` (see _pocket_group).
 static func pocket_hoard(rng: RandomNumberGenerator, lvl: int) -> Dictionary:
-	var loot := MapObjects.roll_loot(rng, lvl, true)
-	var t := Lairs.tier_of(lvl)
-	loot.gp = int(loot.get("gp", 0)) * 3 + 15 * lvl + 30
+	# Armory chat 17: a DMG treasure hoard for the pocket's danger, and a healing potion left by the last ones here.
+	var loot := Inventory.roll_hoard(rng, float(lvl))
+	loot.gp = int(loot.get("gp", 0)) + 30
 	var gear: Array = loot.get("gear", [])
-	# (Below 5th level a tier lower means no sure magic item: an uncommon one half the time.)
-	if t > 0 or rng.randf() < 0.5:
-		gear.append_array(Lairs._item(rng, t - 1))
-	if t > 0 and rng.randf() < 0.4:
-		gear.append_array(Lairs._item(rng, t - 1))
-	gear.append({"id": "potion_healing", "qty": 1})
+	gear.append({"id": "potion_healing", "qty": 1, "unid": true})
 	loot.gear = gear.filter(func(e): return e is Dictionary and Data.items.has(str(e.get("id", ""))))
 	return loot
 
@@ -1002,6 +1078,16 @@ static func paint_first(st: Dictionary, w: int, h: int) -> Dictionary:
 					if str(site.get("people", "")) != "":
 						sites[-1].people = str(site.people)
 					st.sites = sites
+			# Armory chat 23: the DM's monster groups on the first map.
+			for dg in ch.get("dgroups", []):
+				var dq: Vector2i = base + dg.q
+				if inside.call(dq) and not st.get("dgrp", {}).has(str(dg.key)):
+					DetailPaint.mark_spawned(st, str(dg.key), 0)
+					for f in DetailPaint.group_foes({"w": w, "h": h, "cells": cells}, dg, dq):
+						var fm := {"mid": str(f.mid), "x": f.pos.x, "y": f.pos.y, "team": "enemy", "group": str(f.group), "dgrp": str(f.dgrp)}
+						if f.has("name"):
+							fm.name = str(f.name)
+						out.monsters.append(fm)
 			# Monsters: a camp now if it is all on the map (otherwise when it comes fully into view); no wandering
 			# groups on the first map.
 			var site_k := Adventure.site_of(st, key)
@@ -1367,6 +1453,22 @@ static func _dig(eng: EngineBase, p: Vector2i) -> void:
 ## sliders and colours, and towns have a fixed set of shops; new ground holds no chests (a guarded one comes with
 ## a wandering group, see _fill), and crates hold loot only when the stream has treasure on.
 static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
+	var res := raw_chunk(st, cx, cy)
+	# Armory chat 23 (World Painter VI): the DM's square-level edits over the generated ground (DetailPaint).
+	if DetailPaint.any(st):
+		res = DetailPaint.replay(st, res, cx, cy)
+	return res
+
+## Chunk (cx, cy) as the world generates it, before any square-level edit (DetailPaint).
+static func raw_chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
+	# Armory chat 18 (WorldSpec): past a finite world's edge stands its rim, a wall nothing crosses.
+	if bool(st.get("adv", false)) and WorldSpec.on(st):
+		match WorldSpec.rim_kind(st, Vector2i(cx, cy)):
+			2: return WorldSpec.rim_chunk(st, cx, cy)
+			1: return WorldSpec.rim_cut(st, _chunk_body(st, cx, cy), cx, cy)
+	return _chunk_body(st, cx, cy)
+
+static func _chunk_body(st: Dictionary, cx: int, cy: int) -> Dictionary:
 	# World generation 9: a realm below the surface builds its own ground (Realms).
 	if Adventure._below(st) and bool(st.get("adv", false)):
 		return Realms.chunk(st, cx, cy)
@@ -1412,7 +1514,7 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 					else:
 						g.s.style = TownPeoples.style_of(people)
 						var walls: Array = []
-						if Adventure.town_size(st, town) == "city" and TownPeoples.has_rule(people, "walls"):
+						if Adventure.town_walls(st, town):   # (armory chat 21: a stamped town may have a wall, or none)
 							walls = ["west" if rel.x == 0 else "east", "north" if rel.y == 0 else "south"]
 						sites = _town_chunk(g, Adventure.town_blocks(st, town, rel), Adventure.town_name(st, town), people, walls)
 				else:
@@ -1435,7 +1537,10 @@ static func chunk(st: Dictionary, cx: int, cy: int) -> Dictionary:
 		lakes = _waters(g, st, Vector2i(cx, cy), str(t.layout) == "cave", land == "arctic")
 	# World generation 5: a pier out from a coastal human town into the water beside it.
 	if adv and Adventure.peoples_on(st) and str(t.layout) == "outdoor" and site == "":
-		_docks(g, st, Vector2i(cx, cy))
+		var dock := _docks(g, st, Vector2i(cx, cy))
+		# Armory chat 5: the shipwright at the pier head sells boats and ships (Inventory "docks").
+		if not dock.is_empty():
+			sites.append(dock)
 	# An Adventure start's set piece.
 	var extra := {}
 	match site:
@@ -1868,7 +1973,7 @@ static func _roads(g, st: Dictionary, ck: Vector2i, cave: bool) -> Dictionary:
 ## within 70 squares of either town it joins; packed earth elsewhere.
 static func _road_mat(st: Dictionary, e: Dictionary, p: Vector2, dwarf: bool) -> int:
 	for t in [e.a, e.b]:
-		if p.distance_to(Adventure._town_centre(st, t)) < 70.0:
+		if t != Adventure.NO_TOWN and p.distance_to(Adventure._town_centre(st, t)) < 70.0:
 			# World generation 5: the town's own people paves its road (dwarves in flagstone).
 			if Adventure.peoples_on(st):
 				dwarf = Adventure.town_people(st, t) == "dwarf"
@@ -2373,8 +2478,9 @@ static func _town_chunk(g, fixed: Array = [], town := "", people := "", walls: A
 ## Docks (world generation 5): where chunk `ck` lies beside a town whose people builds them (TownPeoples rule
 ## "docks": human) and open water starts within 11 squares of the town's edge, a plank pier 2 squares wide runs
 ## out from the town's edge (beside its street, not on it) to 5 squares past the shore, railed over the water,
-## with crates at its head. Returns whether one was built.
-static func _docks(g, st: Dictionary, ck: Vector2i) -> bool:
+## with crates at its head. Returns the pier as a site ({} when none was built): the shipwright (armory chat 5),
+## a shop of kind "docks" whose rect is the deck with a square of margin (site_at looks inside that margin).
+static func _docks(g, st: Dictionary, ck: Vector2i) -> Dictionary:
 	for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 		var t := Adventure.town_of(st, ck + d)
 		if t == Adventure.NO_TOWN or not TownPeoples.has_rule(Adventure.town_people(st, t), "docks"):
@@ -2426,8 +2532,11 @@ static func _docks(g, st: Dictionary, ck: Vector2i) -> bool:
 			var head: Vector2i = at.call(o, end)
 			g.prop("crate", head.x, head.y)
 			g.label("Docks", float(at.call(o, start).x) + 1.0, float(at.call(o, start).y) + 0.5, "place", "")
-			return true
-	return false
+			var box := Rect2i(deck.keys()[0], Vector2i.ONE)
+			for q in deck:
+				box = box.expand(q).expand(q + Vector2i.ONE)
+			return {"i": "d", "kind": "docks", "shop": "docks", "name": "%s Docks" % Adventure.town_name(st, t), "town": Adventure.town_name(st, t), "rect": box.grow(1)}
+	return {}
 
 ## An open yard: a well, a cart or a few crates, the rest grass.
 static func _yard(g, r: Rect2i) -> void:

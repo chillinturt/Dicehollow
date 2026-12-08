@@ -1,5 +1,5 @@
 {
-	"_about": "Who builds Adventure towns (world generation 5, TownPeoples / Adventure 'the peoples'). biomes: pick weight by Adventure biome ('*' = any other land). kin: race ids whose characters count as kin (10% off, one more rumour). races: who lives there (NameGen race mix). blocks: what replaces a building kind in this people's towns ('village:' keys apply to villages only; a [kind, chance] pair keeps the kind only that often, else the second kind). quarter: the shop this people runs in another people's city market quarter. shops: per Inventory shop kind, stock and price changes (always, favour, others, favour_types, extra [[id, chance]], rarity_up, price {id: percent}). buy: share of list price paid for an item category. scroll_bias: weights by class and school for its scroll lists. rules: rule ids the code knows. since: the first world generation a people builds in (older saves never see it). service_role: the townsperson who sells its services (default healer). max_rarity: the rarest magic its town sells outside a bazaar. Shop mods also: favour [ids or category:x] (90% likely), favour_rarities (1.6 times as often), more [[id, min, max]] (extra stock in hand), markup (percent).",
+	"_about": "Who builds Adventure towns (world generation 5, TownPeoples / Adventure 'the peoples'). biomes: pick weight by Adventure biome ('*' = any other land). kin: race ids whose characters count as kin (10% off, one more rumour). races: who lives there (NameGen race mix). blocks: what replaces a building kind in this people's towns ('village:' keys apply to villages only; a [kind, chance] pair keeps the kind only that often, else the second kind). quarter: the shop this people runs in another people's city market quarter. shops: per Inventory shop kind, stock and price changes (always, favour, others, favour_types, extra [[id, chance]], rarity_up, price {id: percent}). buy: share of list price paid for an item category. scroll_bias: weights by class and school for its scroll lists. rules: rule ids the code knows. lean: 'e' or 'g', a people run by one side of good and evil (armory chat 3): the party pays up to 10% less if most of it is on that side, 10% more if most is on the other. since: the first world generation a people builds in (older saves never see it). service_role: the townsperson who sells its services (default healer). max_rarity: the rarest magic its town sells outside a bazaar. Shop mods also: favour [ids or category:x] (90% likely), favour_rarities (1.6 times as often), more [[id, min, max]] (extra stock in hand), markup (percent).",
 	"kin_discount": 10,
 	"outsider_markup": 10,
 	"off_biome": 0.125,
@@ -741,6 +741,7 @@
 			"layout": "spires",
 			"since": 9,
 			"realm": "underdark",
+			"lean": "e",
 			"biomes": {
 				"fungus": 2.5,
 				"dark_lake": 2,
@@ -834,6 +835,7 @@
 			"layout": "forgehold",
 			"since": 9,
 			"realm": "underdark",
+			"lean": "e",
 			"biomes": {
 				"lava": 3,
 				"tunnels": 2,

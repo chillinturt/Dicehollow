@@ -12,7 +12,8 @@ const CHUNK := MapStream.CHUNK
 const THEMES = preload("res://scripts/ui/map_view.gd").THEMES
 const WATER_COL := Color("#2d5f8c")
 const PIT_COL := Color("#0d0b10")
-const ZOOMS := [0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0]
+## Screen pixels per square. Armory chat 19: far out too, for the parts of the world the DM or a bought map shows.
+const ZOOMS := [0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 3.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0]
 
 var _get_fog: Callable   # -> this screen's Fog.view_for result ({} = sees everything)
 var _get_cid: Callable   # -> the viewer's character id ("" when none)
@@ -40,9 +41,17 @@ var _drag_from = null
 var _dragged := false
 var _centred := false
 
-func _init(get_fog: Callable, get_cid: Callable) -> void:
+var _is_dm: Callable           # -> whether the viewer may show players parts of the map (armory chat 19)
+var _reveal_tex: Array = []    # [{"rect": Rect2 world cells, "tex": ImageTexture}]: the parts shown
+var dm_row: HBoxContainer
+var area_btn: Button
+var _area_from = null          # world point where a DM's "show this area" drag began
+var _area_to = null
+
+func _init(get_fog: Callable, get_cid: Callable, is_dm := Callable()) -> void:
 	_get_fog = get_fog
 	_get_cid = get_cid
+	_is_dm = is_dm
 	size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	size_flags_vertical = Control.SIZE_EXPAND_FILL
 	add_theme_constant_override("separation", 6)
@@ -63,6 +72,22 @@ func _init(get_fog: Callable, get_cid: Callable) -> void:
 	danger_btn.tooltip_text = "Tint the land you have seen by its danger level: green is safe, red is deadly (Adventure maps)"
 	top.add_child(danger_btn)
 	add_child(top)
+	# Armory chat 19 (poll): the DM shows players part of the world, or all of it, or takes it back.
+	dm_row = UIKit.hbox(6)
+	dm_row.name = "DmReveal"
+	dm_row.add_child(UIKit.lbl("Show players:", 13, UIKit.MUTED))
+	area_btn = UIKit.btn("▭ An area…", func(): _set_area_mode(area_btn.button_pressed), "Then drag a rectangle on the map: that land and its towns appear on the players' map")
+	area_btn.toggle_mode = true
+	area_btn.name = "RevealArea"
+	dm_row.add_child(area_btn)
+	var ab := UIKit.btn("The whole map", func(): Session.request({"type": "dm_reveal", "op": "all"}), "Show the players the whole world (a finite world's every mile; the endless world far round the start)")
+	ab.name = "RevealAll"
+	dm_row.add_child(ab)
+	var hb := UIKit.btn("Hide what's shown", func(): Session.request({"type": "dm_reveal", "op": "clear"}), "Take back every part of the map shown to the players (what they have explored stays)")
+	hb.name = "RevealClear"
+	dm_row.add_child(hb)
+	dm_row.visible = _is_dm.is_valid() and bool(_is_dm.call()) and Adventure.on(Session.vstate)
+	add_child(dm_row)
 	map = Control.new()
 	map.clip_contents = true
 	map.custom_minimum_size = Vector2(300, 240)
@@ -94,7 +119,7 @@ func _init(get_fog: Callable, get_cid: Callable) -> void:
 func refresh(force := false) -> void:
 	var st: Dictionary = Session.vstate
 	var strm: Dictionary = st.get("stream", {}) if st.get("stream", null) is Dictionary else {}
-	var dk := "%s|%d|%d|%d" % [str(st.get("name", "")), int(strm.get("grown", 0)), int(strm.get("ox", 0)), int(strm.get("oy", 0))]
+	var dk := "%s|%d|%d|%d|%d" % [str(st.get("name", "")), int(strm.get("grown", 0)), int(strm.get("ox", 0)), int(strm.get("oy", 0)), hash(strm.get("reveal", {}))]
 	if force or dk != _data_key:
 		_data_key = dk
 		Session.request_world_map()
@@ -116,6 +141,14 @@ func set_data(v: Dictionary) -> void:
 		var b = chunks[k]
 		if b is PackedByteArray and b.size() == CHUNK * CHUNK:
 			_tex[str(k)] = ImageTexture.create_from_image(_image(b, CHUNK, CHUNK))
+	_reveal_tex.clear()
+	var rv = v.get("reveal", null)
+	if rv is Dictionary:
+		for pic in rv.get("pics", []):
+			var r = pic.get("rect", [])
+			if r is Array and r.size() >= 4 and pic.get("cls", null) is PackedByteArray and int(pic.get("w", 0)) > 0 and int(pic.get("h", 0)) > 0:
+				_reveal_tex.append({"rect": Rect2(float(r[0]), float(r[1]), float(r[2]), float(r[3])),
+					"tex": ImageTexture.create_from_image(PlanetView.class_image(pic.cls, int(pic.w), int(pic.h)))})
 	if is_instance_valid(map):
 		map.queue_redraw()
 
@@ -277,7 +310,7 @@ func centre_on(p: Vector2) -> void:
 func zoom_step(dir: int, at = null) -> void:
 	var i := ZOOMS.find(zoom)
 	if i < 0:
-		i = 4
+		i = ZOOMS.find(4.0)
 	var ni := clampi(i + dir, 0, ZOOMS.size() - 1)
 	if ni == i:
 		return
@@ -377,7 +410,40 @@ static func _compass(d: Vector2i) -> String:
 
 # ================================================================ input
 
+func _set_area_mode(on: bool) -> void:
+	area_btn.set_pressed_no_signal(on)
+	_area_from = null
+	_area_to = null
+	if on:
+		hover_lbl.text = "Drag a rectangle over the land to show the players."
+	map.queue_redraw()
+
+## The DM's area drag ended: show the players that rect.
+func _send_area() -> void:
+	if _area_from == null or _area_to == null:
+		return
+	var a: Vector2 = _area_from
+	var b: Vector2 = _area_to
+	var r := Rect2i(Vector2i(Vector2(minf(a.x, b.x), minf(a.y, b.y)).floor()), Vector2i((Vector2(absf(a.x - b.x), absf(a.y - b.y))).ceil()))
+	if r.size.x >= 2 and r.size.y >= 2:
+		Session.request({"type": "dm_reveal", "op": "rect", "rect": [r.position.x, r.position.y, r.size.x, r.size.y]})
+	_set_area_mode(false)
+
 func _map_input(e: InputEvent) -> void:
+	if area_btn != null and area_btn.button_pressed and e is InputEventMouseButton and (e as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+		if (e as InputEventMouseButton).pressed:
+			_area_from = to_world((e as InputEventMouseButton).position)
+			_area_to = _area_from
+		else:
+			_area_to = to_world((e as InputEventMouseButton).position)
+			_send_area()
+		map.accept_event()
+		return
+	if area_btn != null and area_btn.button_pressed and e is InputEventMouseMotion and _area_from != null:
+		_area_to = to_world((e as InputEventMouseMotion).position)
+		map.queue_redraw()
+		map.accept_event()
+		return
 	if e is InputEventMouseButton:
 		var mb := e as InputEventMouseButton
 		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -420,12 +486,28 @@ func _draw_map() -> void:
 	var font: Font = map.get_theme_default_font()
 	var w0 := to_world(Vector2.ZERO)
 	var w1 := to_world(sz)
-	# What the party remembers (the atlas), chunk by chunk.
-	for cy in range(floori(w0.y / CHUNK), floori(w1.y / CHUNK) + 1):
-		for cx in range(floori(w0.x / CHUNK), floori(w1.x / CHUNK) + 1):
-			var t: ImageTexture = _tex.get(MapStream.atlas_key(cx, cy), null)
-			if t != null:
-				map.draw_texture_rect(t, Rect2(to_screen(Vector2(cx * CHUNK, cy * CHUNK)), Vector2(CHUNK, CHUNK) * zoom), false)
+	# Armory chat 19: the parts of the world shown to the players (a coarse picture of the lands), under what the
+	# party has seen.
+	var view := Rect2(w0, w1 - w0)
+	for rt in _reveal_tex:
+		var rr: Rect2 = rt.rect
+		if rr.intersects(view):
+			map.draw_texture_rect(rt.tex, Rect2(to_screen(rr.position), rr.size * zoom), false, Color(1, 1, 1, 0.85))
+			map.draw_rect(Rect2(to_screen(rr.position), rr.size * zoom), Color(1, 1, 1, 0.25), false, 1.0)
+	# What the party remembers (the atlas), chunk by chunk (only where a chunk is a few pixels or more across).
+	var nchunks := (floori(w1.x / CHUNK) - floori(w0.x / CHUNK) + 1) * (floori(w1.y / CHUNK) - floori(w0.y / CHUNK) + 1)
+	if nchunks <= 40000:
+		for cy in range(floori(w0.y / CHUNK), floori(w1.y / CHUNK) + 1):
+			for cx in range(floori(w0.x / CHUNK), floori(w1.x / CHUNK) + 1):
+				var t: ImageTexture = _tex.get(MapStream.atlas_key(cx, cy), null)
+				if t != null:
+					map.draw_texture_rect(t, Rect2(to_screen(Vector2(cx * CHUNK, cy * CHUNK)), Vector2(CHUNK, CHUNK) * zoom), false)
+	else:
+		for k in _tex:
+			var parts := str(k).split(",")
+			var cp := Vector2(int(parts[0]) * CHUNK, int(parts[1]) * CHUNK)
+			if view.has_point(cp):
+				map.draw_texture_rect(_tex[k], Rect2(to_screen(cp), Vector2(CHUNK, CHUNK) * zoom), false)
 	# The map in play now, on top, and its outline.
 	var st: Dictionary = Session.vstate
 	var o := Vector2(_origin())
@@ -434,7 +516,7 @@ func _draw_map() -> void:
 		map.draw_texture_rect(_cur_tex, cur, false)
 	# The danger tint, chunk by chunk over what the party has seen.
 	var dg = data.get("danger", null)
-	if show_danger and dg is Dictionary:
+	if show_danger and dg is Dictionary and nchunks <= 40000:
 		for cy in range(floori(w0.y / CHUNK), floori(w1.y / CHUNK) + 1):
 			for cx in range(floori(w0.x / CHUNK), floori(w1.x / CHUNK) + 1):
 				var dv = dg.get(MapStream.atlas_key(cx, cy), null)
@@ -480,6 +562,15 @@ func _draw_map() -> void:
 		map.draw_colored_polygon(pts, col)
 		map.draw_polyline(pts + PackedVector2Array([pts[0]]), Color.BLACK, 1.5)
 		_label(font, lp + Vector2(9, 5), str(lr.name) + (" (cleared)" if done else ""), col.lightened(0.3))
+	# Armory chat 28: the party's strongholds (a gold tower; grey while it goes up).
+	for hd in data.get("holds", []):
+		var hp2 := to_screen(Vector2(int(hd.x), int(hd.y)) + Vector2(0.5, 0.5))
+		var hcol := Color("#ffd166") if bool(hd.get("done", false)) else Color("#b0a890")
+		var tw := PackedVector2Array([hp2 + Vector2(-6, 6), hp2 + Vector2(-6, -4), hp2 + Vector2(-3, -4), hp2 + Vector2(-3, -7), hp2 + Vector2(3, -7),
+			hp2 + Vector2(3, -4), hp2 + Vector2(6, -4), hp2 + Vector2(6, 6)])
+		map.draw_colored_polygon(tw, hcol)
+		map.draw_polyline(tw + PackedVector2Array([tw[0]]), Color.BLACK, 1.5)
+		_label(font, hp2 + Vector2(9, 5), str(hd.name) + ("" if bool(hd.get("done", false)) else " (building)"), hcol.lightened(0.2))
 	# Minor sites (Sites): shrines and watchtowers the party has come upon, and whatever standing stones or a
 	# watchtower's view have pointed out. A small ring, greyed once there is nothing more to do there.
 	for ms in data.get("minor", []):
@@ -525,6 +616,13 @@ func _draw_map() -> void:
 			map.draw_arc(p, r + 3.5, 0, TAU, 24, Color.WHITE, 2.0)
 		if m.me or zoom >= 6.0:
 			_label(font, p + Vector2(r + 4, 5), str(m.name), Color.WHITE)
+	# The DM's area being dragged out.
+	if _area_from != null and _area_to != null:
+		var a := to_screen(_area_from)
+		var b := to_screen(_area_to)
+		var ar := Rect2(Vector2(minf(a.x, b.x), minf(a.y, b.y)), (b - a).abs())
+		map.draw_rect(ar, Color(0.4, 0.8, 1.0, 0.18))
+		map.draw_rect(ar, Color(0.4, 0.8, 1.0, 0.9), false, 2.0)
 	# The pin and the hovered square.
 	if hover != null and zoom >= 3.0:
 		map.draw_rect(Rect2(to_screen(Vector2(hover)), Vector2(zoom, zoom)), Color(1, 1, 1, 0.8), false, 1.0)
@@ -540,6 +638,11 @@ func _draw_map() -> void:
 ## two lines through the origin brighter.
 func _draw_grid(font: Font, w0: Vector2, w1: Vector2, sz: Vector2) -> void:
 	var step := 20 if zoom >= 3.0 else (100 if zoom >= 0.75 else 200)
+	# Far out (armory chat 19): lines at least 60 pixels apart.
+	for s in [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000, 500000, 1000000]:
+		if step * zoom >= 60.0:
+			break
+		step = s
 	var x := floori(w0.x / step) * step
 	while x <= w1.x:
 		var sx := to_screen(Vector2(x, 0)).x

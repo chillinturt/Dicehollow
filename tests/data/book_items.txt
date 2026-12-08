@@ -1,0 +1,606 @@
+# Every item of the 2014 core books and the two supplements the game draws on (armory chat 17 audit).
+# One name per line under a [book] heading; "Name = id" maps a book name to the game's id when the names differ;
+# a line ending in "*" is a family (the game has one entry per variant, ids starting with the given prefix).
+[DMG]
+Adamantine Armor = adamantine_*
+Alchemy Jug
+Ammunition, +1, +2, or +3 = ammunition_plus_*
+Amulet of Health
+Amulet of Proof against Detection and Location
+Amulet of the Planes
+Animated Shield
+Apparatus of Kwalish
+Armor, +1, +2, or +3 = armor_plus_*
+Armor of Invulnerability
+Armor of Resistance
+Armor of Vulnerability
+Arrow-Catching Shield
+Arrow of Slaying = arrow_of_*_slaying
+Bag of Beans
+Bag of Devouring
+Bag of Holding
+Bag of Tricks = bag_of_tricks_*
+Bead of Force
+Belt of Dwarvenkind
+Belt of Giant Strength = belt_of_*_giant_strength
+Berserker Axe
+Boots of Elvenkind
+Boots of Levitation
+Boots of Speed
+Boots of Striding and Springing
+Boots of the Winterlands
+Bowl of Commanding Water Elementals
+Bracers of Archery
+Bracers of Defense
+Brazier of Commanding Fire Elementals
+Brooch of Shielding
+Broom of Flying
+Candle of Invocation
+Cap of Water Breathing
+Cape of the Mountebank
+Carpet of Flying
+Censer of Controlling Air Elementals
+Chime of Opening
+Circlet of Blasting
+Cloak of Arachnida
+Cloak of Displacement
+Cloak of Elvenkind
+Cloak of Protection
+Cloak of the Bat
+Cloak of the Manta Ray
+Crystal Ball
+Cube of Force
+Cubic Gate
+Daern's Instant Fortress = instant_fortress
+Dagger of Venom
+Dancing Sword
+Decanter of Endless Water
+Deck of Illusions
+Deck of Many Things
+Defender
+Demon Armor
+Dimensional Shackles
+Dragon Scale Mail = dragon_scale_mail*
+Dragon Slayer
+Driftglobe
+Dust of Disappearance
+Dust of Dryness
+Dust of Sneezing and Choking
+Dwarven Plate
+Dwarven Thrower
+Efficient Quiver
+Efreeti Bottle
+Elemental Gem = elemental_gem*
+Elixir of Health
+Elven Chain
+Eversmoking Bottle
+Eyes of Charming
+Eyes of Minute Seeing
+Eyes of the Eagle
+Feather Token = quaals_feather_token*
+Figurine of Wondrous Power = figurine_*
+Flame Tongue
+Folding Boat
+Frost Brand
+Gauntlets of Ogre Power
+Gem of Brightness
+Gem of Seeing
+Giant Slayer
+Glamoured Studded Leather
+Gloves of Missile Snaring
+Gloves of Swimming and Climbing
+Gloves of Thievery
+Goggles of Night
+Hammer of Thunderbolts
+Hat of Disguise
+Headband of Intellect
+Helm of Brilliance
+Helm of Comprehending Languages
+Helm of Telepathy
+Helm of Teleportation
+Heward's Handy Haversack
+Holy Avenger
+Horn of Blasting
+Horn of Valhalla = horn_of_valhalla*
+Horseshoes of a Zephyr
+Horseshoes of Speed
+Immovable Rod
+Instrument of the Bards = instrument_*
+Ioun Stone = ioun_stone*
+Iron Bands of Bilarro
+Iron Flask
+Javelin of Lightning
+Keoghtom's Ointment
+Lantern of Revealing
+Luck Blade
+Mace of Disruption
+Mace of Smiting
+Mace of Terror
+Mantle of Spell Resistance
+Manual of Bodily Health
+Manual of Gainful Exercise
+Manual of Golems = manual_of_*_golems
+Manual of Quickness of Action
+Mariner's Armor
+Medallion of Thoughts
+Mirror of Life Trapping
+Mithral Armor = mithral_*
+Necklace of Adaptation
+Necklace of Fireballs
+Necklace of Prayer Beads
+Nine Lives Stealer
+Nolzur's Marvelous Pigments
+Oathbow
+Oil of Etherealness
+Oil of Sharpness
+Oil of Slipperiness
+Pearl of Power
+Periapt of Health
+Periapt of Proof against Poison
+Periapt of Wound Closure
+Philter of Love
+Pipes of Haunting
+Pipes of the Sewers
+Plate Armor of Etherealness
+Portable Hole
+Potion of Animal Friendship
+Potion of Clairvoyance
+Potion of Climbing
+Potion of Diminution
+Potion of Flying
+Potion of Gaseous Form
+Potion of Giant Strength = potion_*_giant_strength
+Potion of Growth
+Potion of Healing = potion_*healing
+Potion of Heroism
+Potion of Invisibility
+Potion of Longevity
+Potion of Mind Reading
+Potion of Poison
+Potion of Resistance
+Potion of Speed
+Potion of Vitality
+Potion of Water Breathing
+Ring of Animal Influence
+Ring of Djinni Summoning
+Ring of Elemental Command = ring_of_*_elemental_command
+Ring of Evasion
+Ring of Feather Falling
+Ring of Free Action
+Ring of Invisibility
+Ring of Jumping
+Ring of Mind Shielding
+Ring of Protection
+Ring of Regeneration
+Ring of Resistance
+Ring of Shooting Stars
+Ring of Spell Storing
+Ring of Spell Turning
+Ring of Swimming
+Ring of Telekinesis
+Ring of the Ram
+Ring of Three Wishes
+Ring of Warmth
+Ring of Water Walking
+Ring of X-ray Vision
+Robe of Eyes
+Robe of Scintillating Colors
+Robe of Stars
+Robe of the Archmagi
+Robe of Useful Items
+Rod of Absorption
+Rod of Alertness
+Rod of Lordly Might
+Rod of Rulership
+Rod of Resurrection
+Rod of Security
+Rod of the Pact Keeper
+Rope of Climbing
+Rope of Entanglement
+Saddle of the Cavalier
+Scarab of Protection
+Scimitar of Speed
+Scroll of Protection
+Sending Stones
+Sentinel Shield
+Shield, +1, +2, or +3 = shield_plus_*
+Shield of Missile Attraction
+Slippers of Spider Climbing
+Sovereign Glue
+Spell Scroll = spell_scroll_*
+Spellguard Shield
+Sphere of Annihilation
+Staff of Charming
+Staff of Fire
+Staff of Frost
+Staff of Healing
+Staff of Power
+Staff of Striking
+Staff of Swarming Insects
+Staff of the Magi
+Staff of the Python
+Staff of the Woodlands
+Staff of Thunder and Lightning
+Staff of Withering
+Stone of Controlling Earth Elementals
+Stone of Good Luck (Luckstone)
+Sun Blade
+Sword of Answering
+Sword of Life Stealing
+Sword of Sharpness
+Sword of Vengeance
+Sword of Wounding
+Talisman of Pure Good
+Talisman of the Sphere
+Talisman of Ultimate Evil
+Tentacle Rod
+Tome of Clear Thought
+Tome of Leadership and Influence
+Tome of the Stilled Tongue
+Tome of Understanding
+Trident of Fish Command
+Universal Solvent
+Vicious Weapon
+Vorpal Sword
+Wand of Binding
+Wand of Enemy Detection
+Wand of Fear
+Wand of Fireballs
+Wand of Lightning Bolts
+Wand of Magic Detection
+Wand of Magic Missiles
+Wand of Paralysis
+Wand of Polymorph
+Wand of Secrets
+Wand of the War Mage, +1, +2, or +3 = wand_of_the_war_mage*
+Wand of Web
+Wand of Wonder
+Weapon, +1, +2, or +3 = weapon_plus_*
+Weapon of Warning
+Well of Many Worlds
+Wind Fan
+Winged Boots
+Wings of Flying
+Axe of the Dwarvish Lords
+Book of Exalted Deeds
+Book of Vile Darkness
+Eye of Vecna
+Hand of Vecna
+Orb of Dragonkind
+Sword of Kas
+Wand of Orcus
+Assassin's Blood
+Burnt Othur Fumes
+Crawler Mucus
+Drow Poison
+Essence of Ether
+Malice
+Midnight Tears
+Oil of Taggit
+Pale Tincture
+Purple Worm Poison
+Serpent Venom
+Torpor
+Truth Serum
+Wyvern Poison
+[XGtE]
+Armor of Gleaming
+Bead of Nourishment
+Bead of Refreshment
+Boots of False Tracks
+Candle of the Deep
+Cast-Off Armor
+Charlatan's Die
+Cloak of Billowing
+Cloak of Many Fashions
+Clockwork Amulet
+Clothes of Mending
+Dark Shard Amulet
+Dread Helm
+Ear Horn of Hearing
+Enduring Spellbook
+Ersatz Eye
+Hat of Vermin
+Hat of Wizardry
+Heward's Handy Spice Pouch
+Horn of Silent Alarm
+Instrument of Illusions
+Instrument of Scribing
+Lock of Trickery
+Moon-Touched Sword
+Mystery Key
+Orb of Direction
+Orb of Time
+Perfume of Bewitching
+Pipe of Smoke Monsters
+Pole of Angling
+Pole of Collapsing
+Pot of Awakening
+Rope of Mending
+Ruby of the War Mage
+Shield of Expression
+Smoldering Armor
+Staff of Adornment
+Staff of Birdcalls
+Staff of Flowers
+Talking Doll
+Tankard of Sobriety
+Unbreakable Arrow
+Veteran's Cane
+Walloping Ammunition
+Wand of Conducting
+Wand of Pyrotechnics
+Wand of Scowls
+Wand of Smiles
+[TCoE]
+Absorbing Tattoo
+Alchemical Compendium
+All-Purpose Tool
+Amulet of the Devout
+Arcane Grimoire
+Astral Shard
+Astromancy Archive
+Atlas of Endless Horizons
+Baba Yaga's Mortar and Pestle
+Barrier Tattoo
+Bell Branch
+Blood Fury Tattoo
+Bloodwell Vial
+Cauldron of Plenty
+Cauldron of Rebirth
+Coiling Grasp Tattoo
+Crook of Rao
+Crystalline Chronicle
+Demonomicon of Iggwilv
+Devotee's Censer
+Dragonhide Belt
+Duplicitous Manuscript
+Eldritch Claw Tattoo
+Elemental Essence Shard
+Emerald Pen
+Feywild Shard
+Fulminating Treatise
+Ghost Step Tattoo
+Guardian Emblem
+Heart Weaver's Primer
+Illuminator's Tattoo
+Libram of Souls and Flesh
+Lifewell Tattoo
+Lyre of Building
+Masquerade Tattoo
+Mighty Servant of Leuk-o
+Moon Sickle
+Nature's Mantle
+Outer Essence Shard
+Planecaller's Codex
+Prosthetic Limb
+Protective Verses
+Reveler's Concertina
+Rhythm-Maker's Drum
+Shadowfell Brand Tattoo
+Shadowfell Shard
+Spellwrought Tattoo
+Teeth of Dahlver-Nar
+[PHB]
+Club
+Dagger
+Greatclub
+Handaxe
+Javelin
+Light Hammer
+Mace
+Quarterstaff
+Sickle
+Spear
+Light Crossbow
+Dart
+Shortbow
+Sling
+Battleaxe
+Flail
+Glaive
+Greataxe
+Greatsword
+Halberd
+Lance
+Longsword
+Maul
+Morningstar
+Pike
+Rapier
+Scimitar
+Shortsword
+Trident
+War Pick
+Warhammer
+Whip
+Blowgun
+Hand Crossbow
+Heavy Crossbow
+Longbow
+Net
+Padded Armor = padded
+Leather Armor = leather
+Studded Leather Armor = studded_leather
+Hide Armor = hide
+Chain Shirt
+Scale Mail
+Breastplate
+Half Plate
+Ring Mail
+Chain Mail
+Splint Armor = splint
+Plate Armor
+Shield
+Abacus
+Acid (vial)
+Alchemist's Fire (flask)
+Arrows (20) = arrows
+Blowgun Needles (50) = blowgun_needles
+Crossbow Bolts (20) = crossbow_bolts
+Sling Bullets (20) = sling_bullets
+Antitoxin (vial)
+Crystal
+Orb
+Rod
+Staff
+Wand
+Backpack
+Ball Bearings (bag of 1,000)
+Barrel
+Basket
+Bedroll
+Bell
+Blanket
+Block and Tackle
+Book
+Bottle, glass
+Bucket
+Caltrops (bag of 20)
+Candle
+Case, crossbow bolt
+Case, map or scroll
+Chain (10 feet)
+Chalk (1 piece)
+Chest
+Climber's Kit
+Clothes, common
+Clothes, costume
+Clothes, fine
+Clothes, traveler's
+Component Pouch
+Crowbar
+Sprig of Mistletoe = druidic_focus_mistletoe
+Totem = druidic_focus_totem
+Wooden Staff = druidic_focus_staff
+Yew Wand = druidic_focus_yew_wand
+Fishing Tackle
+Flask or Tankard
+Grappling Hook
+Hammer
+Hammer, sledge
+Healer's Kit
+Amulet
+Emblem = holy_symbol_emblem
+Reliquary
+Holy Water (flask)
+Hourglass
+Hunting Trap
+Ink (1 ounce bottle)
+Ink Pen
+Jug or Pitcher
+Ladder (10-foot)
+Lamp
+Lantern, bullseye
+Lantern, hooded
+Lock
+Magnifying Glass
+Manacles
+Mess Kit
+Mirror, steel
+Oil (flask)
+Paper (one sheet)
+Parchment (one sheet)
+Perfume (vial)
+Pick, miner's
+Piton
+Poison, basic (vial)
+Pole (10-foot)
+Pot, iron
+Potion of Healing
+Pouch
+Quiver
+Ram, portable
+Rations (1 day)
+Robes
+Rope, hempen (50 feet)
+Rope, silk (50 feet)
+Sack
+Scale, merchant's
+Sealing Wax
+Shovel
+Signal Whistle
+Signet Ring
+Soap
+Spellbook
+Spikes, iron (10)
+Spyglass
+Tent, two-person
+Tinderbox
+Torch
+Vial
+Waterskin
+Whetstone
+Burglar's Pack
+Diplomat's Pack
+Dungeoneer's Pack
+Entertainer's Pack
+Explorer's Pack
+Priest's Pack
+Scholar's Pack
+Alchemist's Supplies
+Brewer's Supplies
+Calligrapher's Supplies
+Carpenter's Tools
+Cartographer's Tools
+Cobbler's Tools
+Cook's Utensils
+Glassblower's Tools
+Jeweler's Tools
+Leatherworker's Tools
+Mason's Tools
+Painter's Supplies
+Potter's Tools
+Smith's Tools
+Tinker's Tools
+Weaver's Tools
+Woodcarver's Tools
+Disguise Kit
+Forgery Kit
+Dice Set
+Dragonchess Set
+Playing Card Set
+Three-Dragon Ante Set
+Herbalism Kit
+Bagpipes
+Drum
+Dulcimer
+Flute
+Lute
+Lyre
+Horn
+Pan Flute
+Shawm
+Viol
+Navigator's Tools
+Poisoner's Kit
+Thieves' Tools
+Camel
+Donkey = mount_mule
+Mule = mount_mule
+Draft Horse = mount_draft_horse
+Elephant
+Mastiff
+Pony
+Riding Horse = mount_riding_horse
+Warhorse
+Barding
+Bit and Bridle
+Carriage
+Cart
+Chariot
+Feed (per day)
+Saddle, exotic
+Saddle, military
+Saddle, pack
+Saddle, riding
+Saddlebags
+Sled
+Stabling (per day)
+Wagon
+Galley
+Keelboat
+Longship
+Rowboat
+Sailing Ship
+Warship

@@ -116,6 +116,28 @@ static func _list(txt: String) -> Array:
 
 # ---------------------------------------------------------------- ui
 
+## The Monster Manual's alignment wordings: the nine, unaligned and the "any …" kinds (rolled per creature at
+## spawn, Rules.monster_alignment). A custom monster's own older text stays in the list too.
+const ALIGN_TEXTS := ["lawful good", "neutral good", "chaotic good", "lawful neutral", "neutral", "chaotic neutral",
+	"lawful evil", "neutral evil", "chaotic evil", "unaligned", "any alignment", "any good alignment", "any evil alignment",
+	"any lawful alignment", "any chaotic alignment", "any non-good alignment", "any non-evil alignment",
+	"any non-lawful alignment", "any non-chaotic alignment"]
+
+func _alignment_option() -> OptionButton:
+	var cur := str(d.get("alignment", "")).strip_edges().to_lower()
+	if cur == "":
+		cur = "unaligned" if str(d.get("type", "")) in ["beast", "plant", "ooze"] else "neutral"
+		d.alignment = cur
+	var items: Array = []
+	for t in ALIGN_TEXTS:
+		items.append([t, t.capitalize() if not t.begins_with("any") else t.substr(0, 1).to_upper() + t.substr(1)])
+	if not cur in ALIGN_TEXTS:
+		items.append([cur, cur])
+	var o := UIKit.option(items, cur, func(id): d.alignment = id)
+	o.name = "AlignmentOption"
+	o.tooltip_text = "\"Any …\" alignments are rolled for each creature when it appears."
+	return o
+
 func _row(label: String, w: Control) -> HBoxContainer:
 	var h = UIKit.hbox()
 	var l = UIKit.lbl(label, 14, UIKit.MUTED)
@@ -172,7 +194,7 @@ func _build() -> void:
 		nums2.add_child(UIKit.lbl(f[1], 14, UIKit.MUTED))
 		nums2.add_child(UIKit.spin(0, 200, int(d.get(key, 0)), func(v): d[key] = int(v)))
 	body.add_child(nums2)
-	body.add_child(_row("Alignment", UIKit.line(str(d.get("alignment", "")), "e.g. chaotic evil", func(t): d.alignment = t)))
+	body.add_child(_row("Alignment", _alignment_option()))
 	body.add_child(_row("Senses", UIKit.line(str(d.get("senses", "")), "darkvision 60 ft., passive Perception 12", func(t): d.senses = t)))
 	body.add_child(_row("Languages", UIKit.line(str(d.get("languages", "")), "Common, Goblin", func(t): d.languages = t)))
 	# Ability scores.

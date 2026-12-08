@@ -83,7 +83,8 @@ func _weight() -> void:
 	Inventory.add(h, "plate", 1)
 	check(Inventory.apply_op(h, {"op": "move", "uid": uid_of(h, "plate"), "into": str(bag.uid)}) == "", "plate armor fits too (65 lb of 500)")
 	var bag2 := Inventory.add(h, "handy_haversack", 1)
-	check(Inventory.apply_op(h, {"op": "move", "uid": str(bag2.uid), "into": str(bag.uid)}) != "", "a bag of holding can't go inside another")
+	# Armory chat 12: one extradimensional space inside another opens the DMG rift (both destroyed) instead of being refused.
+	check(Inventory.apply_op(h, {"op": "move", "uid": str(bag2.uid), "into": str(bag.uid)}) == "" and h.has("rift") and Inventory.find(h, str(bag.uid)).is_empty(), "a bag of holding inside another tears both open")
 	var e0 := Inventory.encumbrance(140.0, 10, 1.0, false)
 	check(int(e0.cap) == 150 and int(e0.level) == 0, "STR 10 carries 150 lb unencumbered (standard rule)")
 	check(int(Inventory.encumbrance(160.0, 10, 1.0, false).level) == 3 and int(Inventory.encumbrance(160.0, 10, 1.0, false).max_speed) == 5, "over capacity: push or drag at 5 ft")

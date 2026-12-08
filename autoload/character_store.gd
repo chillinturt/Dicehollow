@@ -38,6 +38,7 @@ func list_characters() -> Array:
 			var ch = Data.normalize(JSON.parse_string(FileAccess.get_file_as_string(CHAR_DIR + "/" + f)))
 			if ch is Dictionary:
 				Inventory.ensure(ch)  # sheets from before inventories get their starting gear
+				PortraitTemplates.apply_default(ch)  # no portrait yet: the class icon
 				out.append(ch)
 	out.sort_custom(func(a, b): return str(a.get("name", "")).naturalnocasecmp_to(str(b.get("name", ""))) < 0)
 	return out
@@ -71,6 +72,7 @@ func get_character(id: String) -> Dictionary:
 	var ch = Data.normalize(JSON.parse_string(FileAccess.get_file_as_string(p)))
 	if ch is Dictionary:
 		Inventory.ensure(ch)
+		PortraitTemplates.apply_default(ch)
 	return ch if ch is Dictionary else {}
 
 # ---------------------------------------------------------------- portraits
@@ -106,6 +108,9 @@ func get_portrait_bytes(key: String) -> PackedByteArray:
 	if portrait_bytes.has(key):
 		return portrait_bytes[key]
 	var p = PORTRAIT_DIR + "/" + key + ".png"
+	# A class-icon template nobody sent us yet is drawn here from its key.
+	if not FileAccess.file_exists(p) and valid_portrait_key(key):
+		PortraitTemplates.make_from_key(key)
 	if FileAccess.file_exists(p):
 		var b = FileAccess.get_file_as_bytes(p)
 		portrait_bytes[key] = b
@@ -1150,7 +1155,7 @@ func premades() -> Array:
 	var out: Array = []
 	# Based on C:\D&D\scribe-artificer-sheet.html (Artificer 1 / Order of Scribes wizard).
 	var scribe = Rules.new_character()
-	scribe.merge({"name": "Quill (Scribe Artificer)", "race": "variant_human", "race_asi_choice": ["con", "int"], "background": "sage",
+	scribe.merge({"name": "Quill (Scribe Artificer)", "alignment": "ng", "race": "variant_human", "race_asi_choice": ["con", "int"], "background": "sage",
 		"base_scores": {"str": 8, "dex": 14, "con": 15, "int": 15, "wis": 10, "cha": 8}, "feats": ["lucky"],
 		"classes": [{"id": "artificer", "level": 1, "subclass": ""}, {"id": "wizard", "level": 4, "subclass": "scribes"}],
 		"asi": [{"class": "wizard", "level": 4, "type": "asi", "a": "int", "b": "int"}],
@@ -1164,7 +1169,7 @@ func premades() -> Array:
 	out.append(scribe)
 	# Based on C:\D&D\chronurgist-sheet.html (Artificer 1 / Chronurgy wizard).
 	var chrono = Rules.new_character()
-	chrono.merge({"name": "Tamsin (Chronurgist)", "race": "variant_human", "race_asi_choice": ["con", "int"], "background": "sage",
+	chrono.merge({"name": "Tamsin (Chronurgist)", "alignment": "ln", "race": "variant_human", "race_asi_choice": ["con", "int"], "background": "sage",
 		"base_scores": {"str": 8, "dex": 14, "con": 15, "int": 15, "wis": 10, "cha": 8}, "feats": ["lucky"],
 		"classes": [{"id": "artificer", "level": 1, "subclass": ""}, {"id": "wizard", "level": 4, "subclass": "chronurgy"}],
 		"asi": [{"class": "wizard", "level": 4, "type": "asi", "a": "int", "b": "int"}],
@@ -1177,7 +1182,7 @@ func premades() -> Array:
 	_lighter_pack(chrono)
 	out.append(chrono)
 	var cleric = Rules.new_character()
-	cleric.merge({"name": "Brannoc (Twilight Cleric)", "race": "dwarf", "subrace": "hill", "background": "acolyte",
+	cleric.merge({"name": "Brannoc (Twilight Cleric)", "alignment": "lg", "race": "dwarf", "subrace": "hill", "background": "acolyte",
 		"base_scores": {"str": 14, "dex": 10, "con": 14, "int": 8, "wis": 15, "cha": 10},
 		"classes": [{"id": "cleric", "level": 5, "subclass": "twilight"}],
 		"asi": [{"class": "cleric", "level": 4, "type": "asi", "a": "wis", "b": "wis"}],
@@ -1187,7 +1192,7 @@ func premades() -> Array:
 		"color": "#3a5a9f"}, true)
 	out.append(cleric)
 	var fighter = Rules.new_character()
-	fighter.merge({"name": "Grukka (Battle Master)", "race": "half_orc", "background": "soldier",
+	fighter.merge({"name": "Grukka (Battle Master)", "alignment": "cn", "race": "half_orc", "background": "soldier",
 		"base_scores": {"str": 15, "dex": 13, "con": 14, "int": 8, "wis": 12, "cha": 10},
 		"classes": [{"id": "fighter", "level": 5, "subclass": "battle_master"}],
 		"asi": [{"class": "fighter", "level": 4, "type": "feat", "feat": "great_weapon_master"}],
@@ -1196,7 +1201,7 @@ func premades() -> Array:
 		"color": "#7a3a2a"}, true)
 	out.append(fighter)
 	var rogue = Rules.new_character()
-	rogue.merge({"name": "Pip (Swashbuckler)", "race": "halfling", "subrace": "lightfoot", "background": "urchin",
+	rogue.merge({"name": "Pip (Swashbuckler)", "alignment": "cg", "race": "halfling", "subrace": "lightfoot", "background": "urchin",
 		"base_scores": {"str": 8, "dex": 15, "con": 14, "int": 10, "wis": 12, "cha": 13},
 		"classes": [{"id": "rogue", "level": 5, "subclass": "swashbuckler"}],
 		"asi": [{"class": "rogue", "level": 4, "type": "asi", "a": "dex", "b": "dex"}],
@@ -1205,7 +1210,7 @@ func premades() -> Array:
 		"color": "#2f7a4a"}, true)
 	out.append(rogue)
 	var paladin = Rules.new_character()
-	paladin.merge({"name": "Seraphine (Vengeance Paladin)", "race": "dragonborn", "subrace": "gold", "background": "noble",
+	paladin.merge({"name": "Seraphine (Vengeance Paladin)", "alignment": "ln", "race": "dragonborn", "subrace": "gold", "background": "noble",
 		"base_scores": {"str": 15, "dex": 8, "con": 13, "int": 8, "wis": 12, "cha": 15},
 		"classes": [{"id": "paladin", "level": 5, "subclass": "vengeance"}],
 		"asi": [{"class": "paladin", "level": 4, "type": "asi", "a": "str", "b": "cha"}],
@@ -1234,7 +1239,7 @@ const STARTERS := [
 func starters() -> Array:
 	var out: Array = []
 	var fighter = Rules.new_character()
-	fighter.merge({"name": "Torva Ironhand", "race": "dwarf", "subrace": "mountain", "background": "soldier",
+	fighter.merge({"name": "Torva Ironhand", "alignment": "lg", "race": "dwarf", "subrace": "mountain", "background": "soldier",
 		"base_scores": {"str": 15, "dex": 13, "con": 14, "int": 8, "wis": 12, "cha": 10},
 		"classes": [{"id": "fighter", "level": 1, "subclass": ""}],
 		"skills": ["perception", "survival"], "fighting_styles": ["defense"],
@@ -1242,7 +1247,7 @@ func starters() -> Array:
 		"color": "#a0522d"}, true)
 	out.append(fighter)
 	var cleric = Rules.new_character()
-	cleric.merge({"name": "Aldric Dawnward", "race": "human", "background": "acolyte",
+	cleric.merge({"name": "Aldric Dawnward", "alignment": "ng", "race": "human", "background": "acolyte",
 		"base_scores": {"str": 14, "dex": 10, "con": 14, "int": 8, "wis": 15, "cha": 10},
 		"classes": [{"id": "cleric", "level": 1, "subclass": "life"}],
 		"skills": ["medicine", "persuasion"],
@@ -1251,7 +1256,7 @@ func starters() -> Array:
 		"color": "#d4a72c"}, true)
 	out.append(cleric)
 	var rogue = Rules.new_character()
-	rogue.merge({"name": "Wren Swiftleaf", "race": "elf", "subrace": "wood", "background": "criminal",
+	rogue.merge({"name": "Wren Swiftleaf", "alignment": "cn", "race": "elf", "subrace": "wood", "background": "criminal",
 		"base_scores": {"str": 8, "dex": 15, "con": 14, "int": 12, "wis": 13, "cha": 10},
 		"classes": [{"id": "rogue", "level": 1, "subclass": ""}],
 		"skills": ["acrobatics", "athletics", "investigation", "sleight_of_hand"], "expertise": ["stealth", "perception"],
@@ -1259,7 +1264,7 @@ func starters() -> Array:
 		"color": "#3f7d4e"}, true)
 	out.append(rogue)
 	var wizard = Rules.new_character()
-	wizard.merge({"name": "Mira Quickwick", "race": "gnome", "subrace": "rock", "background": "sage",
+	wizard.merge({"name": "Mira Quickwick", "alignment": "ng", "race": "gnome", "subrace": "rock", "background": "sage",
 		"base_scores": {"str": 8, "dex": 14, "con": 13, "int": 15, "wis": 12, "cha": 10},
 		"classes": [{"id": "wizard", "level": 1, "subclass": ""}],
 		"skills": ["investigation", "insight"],
@@ -1273,7 +1278,8 @@ func starters() -> Array:
 			if str(p.classes[0].id) == info.id:
 				p["starter"] = info.id
 				p["starter_info"] = {"style": info.style, "difficulty": info.difficulty, "icon": info.icon}
-		Inventory.ensure(p)
+		# The best PHB starting equipment for the hero's scores (armory chat 2), like a new character's.
+		Loadout.apply(p, true)
 	# Card order: the STARTERS order.
 	out.sort_custom(func(a, b): return STARTERS.map(func(s): return s.id).find(a.starter) < STARTERS.map(func(s): return s.id).find(b.starter))
 	return out

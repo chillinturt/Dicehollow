@@ -32,6 +32,9 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.sz = 1
 	c.size = str(Data.race(ch.get("race", "")).get("size", "medium"))
 	c.race = str(ch.get("race", ""))   # kinship in Adventure towns (Adventure.race_of)
+	c.alignment = Rules.alignment_code(ch.get("alignment", ""))   # "" until an old sheet's alignment is picked
+	if str(ch.get("deity", "")) != "":
+		c.deity = str(ch.deity)   # a cleric's or paladin's god (armory chat 3: its shrines answer them more readily)
 	if ch.get("training", null) is Dictionary and not ch.training.is_empty():
 		c.training = ch.training.duplicate()   # days of tool training done with a gnome tinker (TownRules)
 	c.max_hp = st.max_hp
@@ -46,6 +49,7 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.cl = st.level
 	c.resist = st.resist
 	c.immune = st.immune
+	c.vulnerable = st.get("vulnerable", [])
 	c.cond_immune = st.condition_immune
 	c.features = st.features
 	c.tags = st.tags
@@ -97,6 +101,8 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.coins = co.duplicate() if co is Dictionary else {}
 	c.load_lb = float(st.get("load_lb", 0.0))
 	c.magic_items = st.get("magic", {}).get("items", [])
+	var mb = ch.get("manual_bonus", {})
+	c.manual_bonus = mb.duplicate() if mb is Dictionary else {}
 	# Which roll-fixing abilities (Lucky...) the player has switched to automatic; the rest ask first.
 	var af = ch.get("auto_fix", {})
 	c.toggles["auto_fix"] = af.duplicate() if af is Dictionary else {}
@@ -115,6 +121,21 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	var sr = Data.subrace(ch.get("race", ""), ch.get("subrace", ""))
 	if sr.has("breath"):
 		c.breath = sr.breath
+	# Armory chat 3: a curse that changed the alignment (lycanthropy) rides on the sheet.
+	if ch.get("align_shift", null) is Dictionary and not ch.align_shift.is_empty():
+		c.align_shift = ch.align_shift.duplicate(true)
+	# Armory chat 8: Potions of Longevity drunk, and the years they took off (or put on).
+	for k in ["longevity_n", "age_shift"]:
+		if int(ch.get(k, 0)) != 0:
+			c[k] = int(ch[k])
+	if ch.get("lycanthropy", null) is Dictionary and not ch.lycanthropy.is_empty():
+		c.lycanthropy = ch.lycanthropy.duplicate(true)
+		c.lycanthropy.added = []
+		EngineBase.lycan_traits(c)
+	# Armory chat 14: what the Deck of Many Things left on them (Euryale, the Fates, Donjon, the Void...).
+	if ch.get("legend", null) is Dictionary and not ch.legend.is_empty():
+		c.legend = ch.legend.duplicate(true)
+		EngineBase.AF.reapply(null, c)
 	return c
 
 static func _race_name(ch: Dictionary) -> String:
@@ -157,6 +178,7 @@ static func from_monster(id: String, mid: String) -> Dictionary:
 	c.cr = float(m.get("cr", 0))
 	c.level = maxi(1, int(c.cr))
 	c.type = m.get("type", "beast")
+	c.alignment = Rules.monster_alignment(m, id)   # "any evil" and the like: one fitting pick per creature
 	c.resist = m.get("resist", [])
 	c.immune = m.get("immune", [])
 	c.vulnerable = m.get("vulnerable", [])

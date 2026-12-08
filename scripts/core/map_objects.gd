@@ -20,6 +20,13 @@ extends RefCounted
 const FLOOR := EngineBase.FLOOR
 const WALL := EngineBase.WALL
 const DIFFICULT := EngineBase.DIFFICULT
+## Armory chat 25: walls, trees and rock that break (wall sections, lasting changes, town fines).
+const BRK := preload("res://scripts/core/breakable.gd")
+## Armory chat 26: digging and earthworks (pits, trenches, tunnels, caches, shaping spells).
+const DIG := preload("res://scripts/core/digging.gd")
+const BLD := preload("res://scripts/core/building.gd")
+const HOLD := preload("res://scripts/core/strongholds.gd")   # armory chat 28: strongholds
+const SIEGE := preload("res://scripts/core/siege.gd")   # armory chat 29: siege weapons & machines
 
 ## DMG p.246: object Armor Class by material.
 const MAT_AC := {"cloth": 11, "glass": 13, "wood": 15, "bone": 15, "stone": 17, "iron": 19}
@@ -113,6 +120,9 @@ const KINDS := {
 		"desc": "A carved stone at the heart of a ring. Walk up and press 💬 to study what it marks."},
 	"toll_post": {"name": "Toll post", "mat": "wood", "size": "small", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
 		"desc": "Where bandits take a toll on the road. Press 💬 from up to 40 ft away to pay, talk, or refuse."},
+	# Armory chat 28 (Strongholds): the foreman of a stronghold going up, then its steward (treasury, staff, repairs).
+	"hold_steward": {"name": "Steward", "mat": "cloth", "size": "medium", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "npc": true,
+		"desc": "Whoever runs the party's stronghold. Walk up and press 💬 Talk: the treasury, the staff, repairs."},
 	# A stair between realms (Adventure world generation 9, Realms): read like a signpost, 💬 to go down or up. 1 × 1.
 	"descent": {"name": "Way down", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
 		"desc": "Steps cut into the rock, leading down into the dark below. Walk up and press 💬 to take the party down."},
@@ -124,18 +134,65 @@ const KINDS := {
 		"desc": "A ring of pale mushrooms round a glowing stone. Walk up and press 💬 to step across, into the Feywild or back to the world."},
 	"moon_gate": {"name": "Moon-gate", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
 		"desc": "A ring of pale stone shimmering with moonlight, joining an elf town and the eladrin court on the same ground. Walk up and press 💬 to cross."},
+	# Armory chat 13: a hung Mirror of Life Trapping (AC 11, 10 hit points, vulnerable to bludgeoning) and a planar portal.
+	"life_mirror": {"name": "Mirror of Life Trapping", "mat": "glass", "size": "small", "res": false, "cell": -1, "broken": -1, "lb": 0, "vuln": ["bludgeoning"],
+		"desc": "A tall mirror in an ornate frame. Awake, it traps whoever meets their own eyes in it within 30 feet (DC 15 Charisma). Breaking it frees everyone inside."},
+	# Armory chat 14: a Sphere of Annihilation set loose (Inventory.AF steers it; it can't be picked up or broken).
+	"sphere": {"name": "Sphere of Annihilation", "mat": "iron", "size": "small", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "immune_all": true,
+		"desc": "A 2-foot sphere of utter blackness: a hole in the world. Whatever it touches is gone. Within 60 feet, a DC 25 Intelligence (Arcana) check can steer it."},
+	"planar_gate": {"name": "Portal", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
+		"desc": "A shimmering circle of light onto another plane. Walk up and press 💬 to step through with the party."},
 	"unicorn": {"name": "Unicorn", "mat": "stone", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
 		"desc": "A unicorn in its glade. Walk up and press 💬: it may heal you or lift a curse."},
 	"hag_stall": {"name": "Hag's stall", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": -1, "lb": 0, "fixed": true, "npc": true, "sign": true,
 		"desc": "A crooked stall hung with bottles and bones. Walk up and press 💬 to see what the hag sells, and for what."},
+	# Armory chat 5 (Hauling): a drawn vehicle with cargo (o.veh, o.pullers, o.store), a vessel's hold square and the
+	# rest of its deck (o.of: the hold's id; walkable floor laid over the water), and Tenser's Floating Disk.
+	"vehicle": {"name": "Wagon", "mat": "wood", "size": "large", "res": true, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0, "storage": true,
+		"desc": "A drawn vehicle. Hitch an animal to it to take it along; open it (📦) to load or unload cargo."},
+	"ship": {"name": "Boat", "mat": "wood", "size": "large", "res": true, "cell": FLOOR, "broken": -1, "lb": 0, "fixed": true, "storage": true,
+		"desc": "The vessel's hold: open it (📦) to stow cargo. With someone aboard, click open water to sail there."},
+	"deck": {"name": "Deck", "mat": "wood", "size": "large", "res": true, "cell": FLOOR, "broken": -1, "lb": 0, "fixed": true,
+		"desc": "A vessel's deck. With someone aboard, click open water to sail there."},
+	"disk": {"name": "Floating disk", "mat": "stone", "size": "medium", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true, "storage": true,
+		"desc": "Tenser's Floating Disk: a plane of force that carries up to 500 lb and follows its caster. Open it (📦) to load it."},
 	# A lake's frozen edge in winter (Adventure world generation 8, MapStream seasons): walkable difficult terrain
 	# that breaks like an object (AC 13, like glass) and leaves open water; whoever stood on it falls in, prone.
 	# Cracked ice is rarer and breaks in a chain: every square of it touching a breaking one goes too. Solid ice is no
 	# object, only its cell (difficult) and ground (MapGenerator.G_ICE).
 	"thin_ice": {"name": "Thin ice", "mat": "glass", "size": "medium", "res": false, "cell": DIFFICULT, "broken": EngineBase.WATER, "lb": 0, "ice": true,
 		"desc": "A lake's frozen edge, thin enough to break: walkable (difficult terrain), but a hard blow, an arrow or a spell cracks it open, and whoever stands on it drops into the icy water."},
+	# Armory chat 25 (Building I): a 5-ft section of wall, rock or tree that has been hit (Breakable): AC, HP and damage
+	# threshold by its material (o.mat). Plain walls have no object until the first hit.
+	# Armory chat 26 (Digging): a dug square, its depth in o.depth (a trench under 10 ft is difficult terrain, deeper an
+	# open pit; o.cell follows), and a cache the party buried (o.buried; o.store holds what is in it).
+	"dug": {"name": "Pit", "mat": "stone", "size": "large", "res": true, "cell": EngineBase.PIT, "broken": -1, "lb": 0, "fixed": true,
+		"desc": "A hole dug in the ground. A trench (5 ft) is hard going and gives cover; a pit is a drop (1d6 per 10 ft) that takes climbing to get out of."},
+	"cache": {"name": "Buried cache", "mat": "wood", "size": "small", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true,
+		"desc": "A cache in the ground. Dig it up to open it; Fill In to bury it again."},
+	"wall_section": {"name": "Wall", "mat": "stone", "size": "large", "res": true, "cell": WALL, "broken": DIFFICULT, "lb": 0, "section": true,
+		"desc": "A 5-ft section of wall, rock or tree. Break it (DMG object rules) to open a way through: it leaves rubble, difficult terrain."},
 	"brittle_ice": {"name": "Cracked ice", "mat": "glass", "size": "small", "res": false, "cell": DIFFICULT, "broken": EngineBase.WATER, "lb": 0, "ice": true, "chain": true,
 		"desc": "Ice webbed with cracks. Break one square and every square of cracked ice touching it gives way too, in a chain, dropping whoever stands on it into the water."},
+	# Armory chat 27 (Building): pieces the party builds (Building). A window is a door whose open square is difficult
+	# terrain (climbed through) rather than floor; a bridge span is floor over water or a chasm (o.under), falling in
+	# when it breaks; a building site holds a blueprint's progress (o.bp, o.need, o.done) over its o.w x o.h squares.
+	"window": {"name": "Shuttered window", "mat": "wood", "size": "medium", "res": true, "cell": WALL, "broken": FLOOR, "lb": 0, "door": true, "open_cell": DIFFICULT,
+		"desc": "Shutters in a wall. Closed, they block sight; open, you can see and shoot through, and climbing through is difficult terrain."},
+	"barricade": {"name": "Barricade", "mat": "wood", "size": "medium", "res": false, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0,
+		"desc": "Planks and brush piled up: difficult terrain, and half cover for whoever crouches beside it against attacks from across it."},
+	"bridge_span": {"name": "Bridge span", "mat": "wood", "size": "large", "res": true, "cell": FLOOR, "broken": -1, "lb": 0,
+		"desc": "A 5-ft span of planks over water or a chasm. Break it and it falls in."},
+	"lean_to": {"name": "Lean-to", "mat": "wood", "size": "medium", "res": false, "cell": -1, "broken": -1, "lb": 0, "fixed": true,
+		"desc": "A quick shelter of branches. Resting beside it counts as sheltered (as at an inn). It falls apart in a few days."},
+	# Armory chat 29 (Siege): a siege engine (o.machine: Siege.MACHINES; AC and HP set on the object), and the parts of
+	# one being built or fabricated in stages (o.need, o.done, o.casts).
+	"siege": {"name": "Siege engine", "mat": "wood", "size": "large", "res": true, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0,
+		"desc": "A siege engine. Stand beside it to crew it: load, aim and fire are each a crew member's action."},
+	"siege_parts": {"name": "Siege engine parts", "mat": "wood", "size": "large", "res": true, "cell": DIFFICULT, "broken": DIFFICULT, "lb": 0,
+		"desc": "Beams, ropes and fittings laid out: a siege engine waiting to be finished. Work on it with the right tools, or with more castings of Fabricate."},
+	"build_site": {"name": "Building site", "mat": "wood", "size": "large", "res": true, "cell": -1, "broken": -1, "lb": 0, "fixed": true,
+		"desc": "Pegs, string and stacked materials: a building waiting to be built. Work on it with the right tools."},
 }
 ## What the DM can place by hand, in menu order.
 const PLACEABLE := ["npc", "board", "chest", "stash", "door", "iron_door", "secret_door", "trap", "lamp", "crate", "barrel", "weak_wall", "cracked_wall", "chair", "table_leg", "branch", "rock", "bottle", "pitchfork", "torch"]
@@ -162,6 +219,13 @@ const TRAPS := {
 		"desc": "A tripwire brings the ceiling down: DC 15 Dexterity save, 4d10 bludgeoning (half on a success). Rubble is left behind."},
 	"glyph": {"name": "Glyph of Warding", "spot": 15, "spot_skill": "investigation", "disarm": 0, "save": "dex", "dc": 15, "dmg": "5d8", "dtype": "thunder", "half": true, "area": 20,
 		"desc": "A magic rune (Investigation to find it). It explodes for 5d8 thunder in a 20-ft radius, DC 15 Dexterity save for half. Thieves' tools can't disarm it."},
+	# Armory chat 3: Symbol (PHB p.280). Set off, it fills a 60-ft radius for 10 minutes with its effect (o.symbol,
+	# CombatEngine.SYMBOLS): everyone in it when it goes off, and anyone who enters it or ends a turn there.
+	# Armory chat 8: a puff of Dust of Sneezing and Choking rigged to a lid or a door.
+	"sneezing_dust": {"name": "Sneezing dust", "spot": 15, "disarm": 15, "area": 30, "sneeze": 15,
+		"desc": "A cloud of dust of sneezing and choking: everyone within 30 ft who breathes makes a DC 15 Constitution save or sneezes uncontrollably, incapacitated and choking, repeating the save at the end of each turn."},
+	"symbol": {"name": "Symbol", "spot": 17, "spot_skill": "investigation", "disarm": 0, "save": "wis", "dc": 17, "symbol": "fear", "area": 0,
+		"desc": "A glyph of power (Investigation to find it). Set off, it fills 60 ft around it with its effect for 10 minutes: death, discord, fear, hopelessness, insanity, pain, sleep or stunning. Thieves' tools can't disarm it."},
 }
 ## The fields of a trap the DM may change (Session dm_trap), with their limits.
 const TRAP_FIELDS := {"spot": [1, 30], "disarm": [0, 30], "dc": [1, 30], "attack": [0, 20], "fall": [0, 200], "area": [0, 30]}
@@ -187,6 +251,8 @@ static func kind(o: Dictionary) -> Dictionary:
 	return KINDS.get(str(o.get("k", "")), {})
 
 static func name_of(o: Dictionary) -> String:
+	if str(o.get("k", "")) == "wall_section":
+		return str(BRK.mat(o).name)
 	if str(o.get("k", "")) == "item":
 		return str(Data.item(str(o.get("item", ""))).get("name", "Weapon"))
 	return str(o.get("name", kind(o).get("name", "Object")))
@@ -225,6 +291,10 @@ static func is_container(o: Dictionary) -> bool:
 ## opened (and emptied of its loot). What it holds lives in o.store = {"inventory": [...], "coins": {...}},
 ## the same shape as a character's belongings, so Inventory's functions work on it.
 static func is_storage(o: Dictionary) -> bool:
+	if Hauling.is_owned(o):
+		return true
+	if str(o.get("k", "")) == "cache":
+		return not o.get("buried", false)   # armory chat 26: open while dug up
 	if kind(o).get("storage", false):
 		return true
 	if str(o.get("k", "")) == "chest" and o.get("opened", false) and not o.get("locked", false):
@@ -252,7 +322,16 @@ static func storage_near(eng: CombatEngine, c: Dictionary) -> Array:
 		return []
 	var out: Array = list(eng.s).filter(func(o): return is_storage(o) and _in_reach(eng, c, o, 5))
 	out.sort_custom(func(a, b): return eng.dist_to_cell(c, a.pos) < eng.dist_to_cell(c, b.pos))
+	# Armory chat 5: an owned animal's packs (and the tack fitted in them) open the same way.
+	out.append_array(Hauling.packs_near(eng, c))
 	return out
+
+## A store-holder by id: an object, or an owned animal (its packs; Hauling).
+static func holder(s: Dictionary, id: String) -> Dictionary:
+	var o := by_id(s, id)
+	if o.is_empty() and s.get("combatants", {}).has(id) and Hauling.is_owned(s.combatants[id]):
+		return s.combatants[id]
+	return o
 
 ## A short summary of what a chest holds ("3 items, 120 gp").
 static func store_text(o: Dictionary) -> String:
@@ -315,6 +394,8 @@ static func place(eng: CombatEngine, o: Dictionary) -> Dictionary:
 		o.under = _base_terrain(eng.cell(o.pos)) if not o.has("under") else int(o.under)
 		eng.set_cell(o.pos, c)
 	list(eng.s).append(o)
+	if str(o.get("k", "")) == "siege":
+		SIEGE._note_towers(eng.s)   # armory chat 29: los() looks for siege towers only when there are some
 	return o
 
 ## What a cell is under an object: never a wall (a crate dropped next to a wall stands on floor).
@@ -360,6 +441,8 @@ static func is_secret(o: Dictionary) -> bool:
 ## Hidden from the players: a trap or a secret door nobody has found yet. Players' screens don't draw it and
 ## no action can be aimed at it.
 static func hidden(o: Dictionary) -> bool:
+	if str(o.get("k", "")) == "cache":
+		return o.get("buried", false) and not o.get("found", false)   # armory chat 26: a cache nobody knows is buried here
 	return (is_trap(o) or is_secret(o)) and not o.get("found", false)
 
 
@@ -409,7 +492,7 @@ static func set_door(eng: EngineBase, o: Dictionary, open: bool, who: Dictionary
 	var ce: CombatEngine = eng as CombatEngine
 	var watch: Dictionary = ce.readied_watch() if open and not o.get("open", false) and ce != null and ce._any_readied() else {}
 	o.open = open
-	o.cell = FLOOR if open else WALL
+	o.cell = int(kind(o).get("open_cell", FLOOR)) if open else WALL   # (a window's open square is climbed through)
 	eng.set_cell(o.pos, int(o.cell))
 	if not watch.is_empty():
 		ce.readied_check(watch, who, o)
@@ -433,7 +516,7 @@ static func opens_doors(c: Dictionary) -> bool:
 ## A closed door `c` may walk through, opening it on the way (see opens_doors): found, not locked.
 static func door_passable(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
 	var d := door_at(eng.s, p)
-	if d.is_empty() or d.get("open", false) or d.get("locked", false) or is_secret(d):
+	if d.is_empty() or d.get("open", false) or d.get("locked", false) or d.get("glued", false) or is_secret(d):
 		return false
 	if eng.s.get("in_combat", false) and c.get("turn", {}).get("obj_used", false):
 		return false
@@ -478,6 +561,12 @@ static func trap_at(s: Dictionary, p: Vector2i) -> Dictionary:
 static func catches(eng: EngineBase, o: Dictionary, c: Dictionary) -> bool:
 	if not o.get("armed", true) or not eng.alive(c):
 		return false
+	# Armory chat 3: a caster's glyph spares its own side (the password they share), and may be set to spare, or
+	# to wait for, creatures of an alignment (Glyph of Warding, Symbol: Rules.WARDS).
+	if str(o.get("safe_team", "")) != "" and str(c.get("team", "")) == str(o.safe_team):
+		return false
+	if not Rules.ward_lets(str(o.get("ward", "")), c):
+		return false
 	if not o.get("any", false) and str(c.get("team", "")) != "party":
 		return false
 	# Pressure plates, lids and tripwires: something flying passes over them (a glyph goes off all the same).
@@ -487,6 +576,9 @@ static func catches(eng: EngineBase, o: Dictionary, c: Dictionary) -> bool:
 ## A known trap a creature of the party won't walk across on its way somewhere else (it may still step on it).
 static func avoids(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
 	var o := trap_at(eng.s, p)
+	# Armory chat 26: "found" is what the party knows; a trap a side set for others (a covered pit, a glyph) is news to them.
+	if not o.is_empty() and str(o.get("safe_team", "")) != "" and str(c.get("team", "")) != str(o.safe_team):
+		return false
 	return not o.is_empty() and o.get("found", false) and catches(eng, o, c)
 
 ## A short description of a trap's effect, for tips and the DM's panel.
@@ -547,9 +639,13 @@ static func _sees_cell(eng: EngineBase, c: Dictionary, p: Vector2i) -> bool:
 
 static func _reveal(eng: EngineBase, o: Dictionary, c: Dictionary, how: String) -> void:
 	o.found = true
-	var what := "a secret door" if is_door(o) else "a trap (%s)" % name_of(o).to_lower()
+	var cache := str(o.get("k", "")) == "cache"
+	var what := "a secret door" if is_door(o) else ("a patch of freshly turned earth: something is buried here" if cache else "a trap (%s)" % name_of(o).to_lower())
 	eng.log_line("[color=#ffd166]🔍 %s finds %s (%s).[/color]" % [eng.nm(c), what, how])
-	eng.float_text(str(c.id), "Secret door!" if is_door(o) else "Trap!", "#ffd166")
+	eng.float_text(str(c.id), "Secret door!" if is_door(o) else ("Disturbed earth!" if cache else "Trap!"), "#ffd166")
+	if cache:
+		DIG._record(eng, o)
+		return
 	eng.sfx("danger", str(c.id))
 
 ## The Search action (PHB p.192-193): a Wisdom (Perception) check, Intelligence (Investigation) for a trap that
@@ -578,6 +674,9 @@ static func spring(eng: CombatEngine, o: Dictionary, c: Dictionary) -> void:
 	eng.log_line("[color=#ff9c8f][b]⚠ %s sets off a trap: %s![/b][/color]" % [eng.nm(c), name_of(o)])
 	eng.float_text(str(c.id), name_of(o), "#ff9c8f")
 	eng.sfx("trap", str(c.id))
+	if str(o.get("trap", "")) == "symbol":
+		eng.symbol_activate(o, c)
+		return
 	var area := int(o.get("area", 0)) / 5
 	var victims: Array = []
 	if area <= 0:
@@ -642,6 +741,8 @@ static func _trap_hits(eng: CombatEngine, o: Dictionary, t: Dictionary) -> void:
 			eng.apply_damage(t, [{"amount": amount, "type": dtype}], {}, {"trap": true})
 	if not hit:
 		return
+	if int(o.get("sneeze", 0)) > 0:
+		Inventory.sneeze(eng, t, int(o.sneeze))
 	var po = o.get("poison", {})
 	if po is Dictionary and not po.is_empty() and eng.alive(t):
 		var pok: bool = eng.saving_throw(t, str(po.get("save", "con")), int(po.get("dc", 10)), {}, {"dmg_type": str(po.get("dtype", "poison"))})
@@ -806,7 +907,11 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		out.append(eng._act("atk:held", melee.name, "weapon", "attack", "enemy", int(melee.reach), eng._weapon_desc(melee), {"atk": melee, "cat": "attack"}))
 		out.append(eng._act("atk:held_throw", throw.name, "weapon", "attack", "enemy", int(throw.long_range), eng._weapon_desc(throw), {"atk": throw, "cat": "attack"}))
 		out.append(eng._act("obj_drop", "Drop " + name_of(h), "object", "free", "self", 0, "Let go of it (no action needed). It lands in your space, or beside you if it's bulky.", {"cat": "basic"}))
-	if objs.any(func(o): return destructible(o)):
+	# Armory chat 25: with a changeable world (Breakable) walls, trees and rock can be attacked too. With nothing else
+	# breakable about, these sit in the More fold (no new buttons on the bar).
+	var loose := objs.any(func(o): return destructible(o) and not BRK.is_section(o))
+	if loose or BRK.on(eng.s):
+		var n0 := out.size()
 		var best := _best_attack(eng, c, true)
 		if not best.is_empty():
 			out.append(eng._act("obj_smash", "Attack Object", "object", "attack", "object", int(best.reach), "Replaces one attack: hit a wall, crate, chest or other object with %s (%s to hit). Objects have AC by material and HP by size (DMG); they're immune to poison and psychic damage." % [best.name, Rules.fmt_mod(int(best.to_hit))], {"cat": "basic", "atk": best}))
@@ -817,6 +922,18 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		var cant := _cantrip_attack(eng, c)
 		if not cant.is_empty():
 			out.append(eng._act("obj_cantrip", "Cantrip at Object", "object", "action", "object", int(cant.reach) if cant.melee else int(cant.range), "Your action: cast %s at an object (%s to hit, %s). Ice, crates, doors and walls break like any object." % [cant.name, Rules.fmt_mod(int(cant.to_hit)), " + ".join(cant.damage.map(func(d): return "%s %s" % [d.dice, d.type]))], {"cat": "basic", "atk": cant}))
+		# Disintegrate cast at an object (PHB): a Large or smaller object is gone, a wall loses a 10-ft cube.
+		if eng.knows_spell(c, "disintegrate") and c.has("slots_max"):
+			var dl := eng.lowest_slot(c, 6)
+			var di := eng._act("obj_disint", "Disintegrate Object", "object", "action", "object", 60,
+				"Your action and a spell slot of 6th level or higher: cast Disintegrate at an object or a wall within 60 ft. A Large or smaller object turns to dust; a wall loses a 10-ft cube.", {"cat": "basic", "slot": dl})
+			if dl <= 0:
+				di.enabled = false
+				di.reason = "No spell slot of 6th level or higher left"
+			out.append(di)
+		if not loose:
+			for i in range(n0, out.size()):
+				out[i].more = true
 	if objs.any(func(o): return liftable(o)):
 		var a := eng._act("obj_lift", "Pick Up", "object", interact_cost, "object", 5, "Pick up an object within 5 ft: swing it or throw it as an improvised weapon. You can wield up to %d lb (Strength × 15)%s." % [carry_capacity(c), use_note], {"cat": "basic"})
 		if not h.is_empty():
@@ -827,8 +944,11 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		out.append(eng._act("obj_open", "Open / Loot", "object", interact_cost, "object", 5, "Open a chest (or a broken crate) within 5 ft and take what's inside%s." % use_note, {"cat": "basic"}))
 	if objs.any(func(o): return is_door(o) and not hidden(o)):
 		out.append(eng._act("obj_door", "Open / Close Door", "object", interact_cost, "object", 5, "Open or close a door within 5 ft%s. A closed door blocks sight and movement; a locked one has to be picked, forced or broken first." % use_note, {"cat": "basic"}))
+	# Armory chat 27: a door the party built: it has the key.
+	if objs.any(func(o): return BLD.own_door(c, o) and not o.get("open", false)):
+		out.append(eng._act("obj_lock", "Lock / Unlock Door", "object", interact_cost, "object", 5, "Lock or unlock a door or window your party built, within 5 ft (you have the key)%s." % use_note, {"cat": "basic", "more": true}))
 	if objs.any(func(o): return is_trap(o) and o.get("found", false) and o.get("armed", true)):
-		var da := eng._act("obj_disarm", "Disarm Trap", "object", "action", "object", 5, "Dexterity check with thieves' tools against the trap's DC. Fail by 5 or more and it goes off.", {"cat": "basic"})
+		var da :=eng._act("obj_disarm", "Disarm Trap", "object", "action", "object", 5, "Dexterity check with thieves' tools against the trap's DC. Fail by 5 or more and it goes off.", {"cat": "basic"})
 		if not _carries_thieves_tools(c):
 			da.enabled = false
 			da.reason = "No thieves' tools in your pack"
@@ -864,6 +984,14 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 				ha.enabled = false
 				ha.reason = "Takes 1d6 minutes: not in a fight"
 			out.append(ha)
+	# Carts and wagons: hitch, unhitch, and after a theft look for clues and follow the tracks (Hauling).
+	out.append_array(Hauling.actions(eng, c))
+	# Armory chat 26: digging (the Build entry in the More fold, only with a shovel or a miner's pick).
+	out.append_array(DIG.actions(eng, c))
+	# Armory chat 27: building (the same Build entry, with carpenter's or mason's tools, a miner's pick or Fabricate).
+	out.append_array(BLD.actions(eng, c))
+	# Armory chat 29: crewing a siege engine beside you, and building, fabricating, loading and setting one up.
+	out.append_array(SIEGE.actions(eng, c))
 	# Potions, thrown flasks, torches and lanterns, wands and scrolls from the character's pack.
 	out.append_array(Inventory.actions(eng, c))
 	return out
@@ -945,19 +1073,31 @@ static func valid_targets(eng: CombatEngine, c: Dictionary, a: Dictionary) -> Ar
 		return venom_bodies(eng).filter(func(o): return _in_reach(eng, c, o, int(a.get("range", 5))))
 	if aid == "obj_search":
 		return corpses(eng).filter(func(o): return _in_reach(eng, c, o, int(a.get("range", 5))))
-	return list(eng.s).filter(func(o): return _fits_action(aid, o) and _in_reach(eng, c, o, int(a.get("range", 5))))
+	if aid in SIEGE.VERBS:
+		return SIEGE.targets(eng, c, a)
+	if aid in BLD.VERBS:
+		return BLD.spots(eng, c, aid)
+	if aid.begins_with("bld_"):
+		return DIG.spots(eng, c, aid)
+	var out: Array = list(eng.s).filter(func(o): return _fits_action(aid, o) and _in_reach(eng, c, o, int(a.get("range", 5))) and not BRK.is_section(o))
+	# Armory chat 25: wall squares within reach (sections already hit come with them).
+	if aid in ATTACK_VERBS or aid == "obj_disint":
+		out.append_array(BRK.wall_targets(eng, c, int(a.get("range", 5))))
+	return out
 
 static func _fits_action(aid: String, o: Dictionary) -> bool:
 	if hidden(o):
 		return false
 	match aid:
 		"obj_door": return is_door(o)
+		"obj_lock": return is_door(o) and o.get("built", false) and not o.get("open", false)
 		"obj_disarm": return is_trap(o) and o.get("armed", true)
-		"obj_smash", "obj_shoot", "obj_cantrip": return destructible(o)
+		"obj_smash", "obj_shoot", "obj_cantrip", "obj_disint": return destructible(o)
 		"obj_lift": return liftable(o)
 		"obj_open": return is_container(o)
 		"obj_picklock", "obj_force": return o.get("locked", false) and not o.get("opened", false)
 		"obj_stow": return str(o.get("k", "")) == "item"
+		"veh_hitch", "veh_unhitch", "veh_clues", "veh_track": return Hauling.fits(aid, null, o) if aid in ["veh_hitch", "veh_unhitch"] else o.get("robbed", null) is Dictionary
 	return false
 
 static func _in_reach(eng: CombatEngine, c: Dictionary, o: Dictionary, rng: int) -> bool:
@@ -980,9 +1120,20 @@ static func target_at(eng: CombatEngine, c: Dictionary, a: Dictionary, cell: Vec
 			if o.pos == cell:
 				return o
 		return {}
+	if str(a.id) in SIEGE.VERBS:
+		return SIEGE.target_at(eng, c, a, cell)
+	if str(a.id) in BLD.VERBS:
+		return BLD.spot_info(eng, c, str(a.id), cell, a.get("picked", {}))
+	if str(a.id).begins_with("bld_"):
+		return DIG.spot_at(eng, c, str(a.id), cell)
 	for o in at(eng.s, cell):
-		if _fits_action(str(a.id), o):
+		if _fits_action(str(a.id), o) and not BRK.is_section(o):
 			return o
+	# Armory chat 25: a wall square (a stand-in section until the first hit puts it on the map).
+	if str(a.id) in ATTACK_VERBS or str(a.id) == "obj_disint":
+		var ft := mini(int(a.get("range", 5)) if int(a.get("range", 5)) > 0 else 5, BRK.WALL_REACH)
+		if eng.dist_to_cell(c, cell) <= ft and BRK.exposed(eng, cell) and eng.occupied_cells(c).any(func(q): return eng.los_cells(q, cell)):
+			return BRK.section_at(eng, cell)
 	return {}
 
 ## Run a kind "object" action. Returns false (and logs why) when it can't be done.
@@ -1007,16 +1158,41 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			eng.pay(c, "action")
 		search(eng, c)
 		return true
+	if aid in SIEGE.VERBS:
+		return SIEGE.execute(eng, c, a, cellp)
+	if aid in BLD.VERBS:
+		return BLD.execute(eng, c, a, cellp)
+	if aid.begins_with("bld_"):
+		return DIG.execute(eng, c, aid, cellp)
 	var o := target_at(eng, c, a, cellp)
+	if o.get("virtual", false):
+		o = BRK.materialize(eng, o)
 	if o.is_empty():
 		eng.log_line("[color=#888]There's nothing there to %s.[/color]" % str(a.name).to_lower())
 		return false
 	if not _in_reach(eng, c, o, int(a.range)):
 		eng.log_line("[color=#888]The %s is out of reach (%d ft).[/color]" % [name_of(o).to_lower(), int(a.range)])
 		return false
+	if aid.begins_with("veh_"):
+		if eng.s.in_combat:
+			eng.pay(c, "action")
+		return Hauling.execute(eng, c, aid, o)
 	match aid:
 		"obj_door":
 			var opening: bool = not o.get("open", false)
+			if o.get("rod", false):
+				var rchk: Dictionary = eng.skill_check(c, "str")
+				if int(rchk.total) < 30:
+					eng.log_line("[color=#888]The Immovable Rod holds the %s fast (%s vs DC 30).[/color]" % [name_of(o).to_lower(), str(rchk.text)])
+					return false
+				o.erase("rod")
+				eng.log_line("%s heaves the Immovable Rod out of the %s (%s)." % [eng.nm(c), name_of(o).to_lower(), str(rchk.text)])
+			if opening and o.get("glued", false):
+				eng.log_line("[color=#888]The %s is stuck fast in its frame with sovereign glue: only universal solvent frees it.[/color]" % name_of(o).to_lower())
+				return false
+			if opening and o.get("locked", false) and BLD.own_door(c, o):
+				o.locked = false   # armory chat 27: the party has the key to a door it built
+				eng.log_line("%s unlocks the %s with the party's key." % [eng.nm(c), name_of(o).to_lower()])
 			if opening and o.get("locked", false):
 				eng.log_line("[color=#888]The %s is locked (DC %d). Pick the lock, force it, or break it down.[/color]" % [name_of(o).to_lower(), int(o.get("dc", 15))])
 				eng.float_text(c.id, "Locked", "#e8b84a")
@@ -1030,6 +1206,10 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			eng.log_line("%s %s the %s." % [eng.nm(c), "opens" if opening else "closes", name_of(o).to_lower()])
 			eng.sfx("door", c.id)
 			set_door(eng, o, opening, c)
+		"obj_lock":
+			if not BLD.toggle_lock(eng, c, o):
+				return false
+			_pay_interaction(eng, c, a)
 		"obj_disarm":
 			if not _carries_thieves_tools(c):
 				eng.log_line("[color=#888]%s has no thieves' tools.[/color]" % c.name)
@@ -1054,6 +1234,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				if not sc.is_empty():
 					purse = purse.duplicate()
 					purse.gear = purse.get("gear", []) + [sc]
+			purse = _with_stolen(eng, body, purse)
 			var got := Inventory.receive_loot(eng, c, purse) if not purse.is_empty() else ""
 			# A wizard-type caster's spellbook, only when the DM ticks "Spellcasters carry spellbooks" (not a 5e rule).
 			var book: Array = Inventory.monster_book(body) if eng.s.get("loot_spellbooks", false) else []
@@ -1067,6 +1248,15 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		"obj_cantrip":
 			eng.pay(c, "action")
 			_attack_object(eng, c, o, a.atk)
+		"obj_disint":
+			var lv := eng.lowest_slot(c, 6)
+			if lv <= 0 or not eng.spend_slot(c, lv):
+				eng.log_line("[color=#888]%s has no spell slot of 6th level or higher left.[/color]" % eng.nm(c))
+				return false
+			eng.pay(c, "action")
+			eng.log_line("%s casts Disintegrate (level %d) at the %s." % [eng.nm(c), lv, name_of(o).to_lower()])
+			eng.fx("bolt", c.pos, o.pos, "#9fffb0", [], "bow")
+			BRK.disintegrate(eng, c, o)
 		"obj_smash", "obj_shoot":
 			var piece: Dictionary = Inventory.spend_ammo(c, {"ammo": Inventory.ammo_for(c, a.atk)})
 			if piece.get("none", false):
@@ -1107,6 +1297,9 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			_pay_interaction(eng, c, a)
 			_open(eng, c, o, a.get("window", false))
 		"obj_picklock", "obj_force":
+			if o.get("glued", false):
+				eng.log_line("[color=#888]The %s is stuck fast with sovereign glue: no lock to pick, nothing to force.[/color]" % name_of(o).to_lower())
+				return false
 			if aid == "obj_picklock" and not _carries_thieves_tools(c):
 				eng.log_line("[color=#888]%s has no thieves' tools to pick the lock with.[/color]" % c.name)
 				return false
@@ -1123,6 +1316,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				var rr: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
 				# A PC: proficiency, expertise (rogue, artificer) or Jack of All Trades (Crafting.check_bonus).
 				var b := Crafting.check_bonus(c, "thieves_tools", "dex") if c.get("kind", "") == "pc" and c.has("tools") else int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0)
+				b += 5 if c.get("tags", {}).has("thievery") else 0   # Gloves of Thievery
 				total = int(rr.roll) + b
 				what = "Thieves' tools %d" % total
 				eng.dice_event(c.id, "Thieves' tools", EngineBase.d20_faces(rr), b, total, "SUCCESS" if total >= dc else "FAIL")
@@ -1232,6 +1426,7 @@ static func _search_to_window(eng: CombatEngine, c: Dictionary, body: Dictionary
 		if not sc.is_empty():
 			purse = purse.duplicate()
 			purse.gear = purse.get("gear", []) + [sc]
+	purse = _with_stolen(eng, body, purse)
 	var book: Array = Inventory.monster_book(body) if eng.s.get("loot_spellbooks", false) else []
 	if not has_loot(purse) and book.is_empty():
 		eng.log_line("%s searches the body of %s and finds nothing of value." % [eng.nm(c), str(body.name)])
@@ -1253,6 +1448,19 @@ static func _search_to_window(eng: CombatEngine, c: Dictionary, body: Dictionary
 	eng.log_line("%s searches the body of %s: %s." % [eng.nm(c), str(body.name), got])
 	eng.sfx("pickup", c.id)
 
+## A thief's body (Hauling): what it stole from the party's vehicle comes back with whatever else it carried.
+static func _with_stolen(eng: CombatEngine, body: Dictionary, purse: Dictionary) -> Dictionary:
+	if not body.get("stolen", null) is Dictionary:
+		return purse
+	var back := store_as_loot({"store": body.stolen})
+	body.erase("stolen")
+	if back.is_empty():
+		return purse
+	var out: Dictionary = purse.duplicate(true)
+	merge_loot(out, back)
+	eng.log_line("[color=#9fe39f]  Among the thief's things: what was taken from your vehicle.[/color]")
+	return out
+
 ## Put the coins, potions, gear and weapons of `loot` into store `st` (a chest's o.store). Returns a summary.
 static func loot_into_store(st: Dictionary, loot: Dictionary) -> String:
 	var bits: PackedStringArray = []
@@ -1266,7 +1474,7 @@ static func loot_into_store(st: Dictionary, loot: Dictionary) -> String:
 	for pid in ["potion_healing", "potion_greater_healing", "potion_superior_healing", "potion_supreme_healing"]:
 		var n := int(loot.get(pid, 0))
 		if n > 0:
-			Inventory.add(st, pid, n)
+			Inventory.add(st, pid, n, {"unid": true})
 			bits.append("%d %s%s" % [n, str(Data.item(pid).name).to_lower(), "" if n == 1 else "s"])
 	for g in loot.get("gear", []):
 		if g is Dictionary and not Data.item(str(g.get("id", ""))).is_empty():
@@ -1286,7 +1494,7 @@ static func loot_into_store(st: Dictionary, loot: Dictionary) -> String:
 
 ## Object action ids the map's click and menu now carry (they leave the hotbar unless the classic bar is on).
 const MAP_VERBS := ["obj_open", "obj_door", "obj_picklock", "obj_force", "obj_disarm", "obj_smash", "obj_shoot", "obj_cantrip",
-	"obj_lift", "obj_stow", "obj_search", "obj_harvest"]
+	"obj_lift", "obj_stow", "obj_search", "obj_harvest", "veh_hitch", "veh_unhitch", "veh_clues", "veh_track"]
 const ATTACK_VERBS := ["obj_smash", "obj_cantrip", "obj_shoot"]
 
 ## Whether hotbar action `a` is one of the map verbs (a Fast Hands / Mage Hand copy counts as its base action).
@@ -1418,9 +1626,10 @@ static func lock_odds(eng: CombatEngine, c: Dictionary, o: Dictionary) -> Dictio
 
 ## A creature's thieves' tools bonus: proficiency, expertise or Jack of All Trades for a PC (Crafting.check_bonus).
 static func _pick_bonus(c: Dictionary) -> int:
+	var glove := 5 if c.get("tags", {}).has("thievery") else 0   # Gloves of Thievery
 	if c.get("kind", "") == "pc" and c.has("tools"):
-		return Crafting.check_bonus(c, "thieves_tools", "dex")
-	return int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0)
+		return Crafting.check_bonus(c, "thieves_tools", "dex") + glove
+	return int(c.get("mods", {}).get("dex", 0)) + (int(c.get("prof", 2)) if _has_thieves_tools(c) else 0) + glove
 
 static func _verb_label(eng: CombatEngine, c: Dictionary, base: String, o: Dictionary, a: Dictionary) -> String:
 	var how := ""
@@ -1444,11 +1653,15 @@ static func _verb_label(eng: CombatEngine, c: Dictionary, base: String, o: Dicti
 		"obj_smash": return "Hit it with %s" % str(a.get("atk", {}).get("name", "a weapon"))
 		"obj_shoot": return "Shoot it with %s" % str(a.get("atk", {}).get("name", "a weapon"))
 		"obj_cantrip": return "Cast %s at it" % str(a.get("atk", {}).get("name", "a cantrip"))
+		"veh_hitch": return "Hitch an animal"
+		"veh_unhitch": return "Unhitch"
+		"veh_clues": return "Look for clues"
+		"veh_track": return "Follow the tracks"
 	return str(a.get("name", base))
 
 static func _verb_icon(base: String) -> String:
 	return {"obj_open": "🔓", "obj_door": "🚪", "obj_picklock": "🗝", "obj_force": "💪", "obj_disarm": "🪤", "obj_search": "🔍",
-		"obj_harvest": "🧪", "obj_lift": "✋", "obj_stow": "🎒", "obj_smash": "⚔", "obj_shoot": "🏹", "obj_cantrip": "✨"}.get(base, "•")
+		"obj_harvest": "🧪", "obj_lift": "✋", "obj_stow": "🎒", "obj_smash": "⚔", "obj_shoot": "🏹", "obj_cantrip": "✨", "veh_hitch": "🐴", "veh_unhitch": "↩", "veh_clues": "🔍", "veh_track": "👣"}.get(base, "•")
 
 ## Take everything a store holds into `c`'s pack and purse. Returns a summary ("" when it held nothing).
 static func take_all(st: Dictionary, c: Dictionary) -> String:
@@ -1578,9 +1791,14 @@ static func _attack_object(eng: CombatEngine, c: Dictionary, o: Dictionary, atk:
 		after_attack(eng, c, atk, {"pos": o.pos})
 		return
 	var parts: Array = []
+	# A Sword of Sharpness deals maximum damage to an object.
+	var maxed: bool = bool(Data.item(str(atk.get("item", ""))).get("effects", {}).get("maximize_objects", false))
+	var mul := BRK.mult(c, o, atk)   # armory chat 25: mason's tools double damage against masonry
 	for d in atk.get("damage", []):
 		var r: Dictionary = Dice.roll(str(d.dice), {"crit": crit})
-		parts.append({"amount": int(r.total), "type": str(d.get("type", "bludgeoning"))})
+		parts.append({"amount": (Dice.max_value(str(d.dice)) if maxed else int(r.total)) * mul, "type": str(d.get("type", "bludgeoning"))})
+	if mul > 1:
+		eng.log_line("  %s knows where masonry is weakest (mason's tools): double damage." % eng.nm(c))
 	eng.log_line("%s %s the %s with %s (%d vs AC %d)." % [eng.nm(c), "crits" if crit else "hits", name_of(o).to_lower(), atk.get("name", "a weapon"), total, ac])
 	after_attack(eng, c, atk, {"pos": o.pos})
 	damage(eng, o, parts, c)
@@ -1594,7 +1812,10 @@ static func damage(eng: CombatEngine, o: Dictionary, parts: Array, _src: Diction
 	for p in parts:
 		if str(p.get("type", "")) in IMMUNE:
 			continue
-		total += maxi(0, int(p.get("amount", 0)))
+		var amt := maxi(0, int(p.get("amount", 0)))
+		if str(p.get("type", "")) in kind(o).get("vuln", []):
+			amt *= 2   # a Mirror of Life Trapping is vulnerable to bludgeoning
+		total += amt
 	var thr := int(o.get("threshold", 0))
 	if thr > 0 and total < thr:
 		eng.log_line("  The %s shrugs it off (damage threshold %d)." % [name_of(o).to_lower(), thr])
@@ -1602,9 +1823,12 @@ static func damage(eng: CombatEngine, o: Dictionary, parts: Array, _src: Diction
 	if total <= 0:
 		return 0
 	o.hp = int(o.hp) - total
+	if not _src.is_empty() and str(_src.get("id", "")) != "":
+		o.last_by = str(_src.id)
 	eng.events.append({"t": "objfloat", "pos": o.pos, "text": "-%d" % total})
 	if int(o.hp) > 0:
 		eng.log_line("  The %s takes %d damage (%d / %d HP left)." % [name_of(o).to_lower(), total, int(o.hp), int(o.max_hp)])
+		BRK.lasting_damage(eng, o)
 		return total
 	destroy(eng, o)
 	return total
@@ -1623,11 +1847,34 @@ static func destroy(eng: CombatEngine, o: Dictionary) -> void:
 			loot.gear = loot.get("gear", []) + kept.gear
 		else:
 			loot[key] = int(loot.get(key, 0)) + int(kept[key])
+	var section := BRK.is_section(o)
+	if section and o.get("dust", false):
+		broken = FLOOR   # Disintegrate: fine dust, no rubble
 	remove(eng, o, broken)
+	var mark := 0
+	if section:
+		# The tree, statue or stalagmite drawn on the square goes with it.
+		eng.s.props = eng.s.get("props", []).filter(func(pr): return not Rect2i(int(pr.get("x", 0)), int(pr.get("y", 0)), int(pr.get("w", 1)), int(pr.get("h", 1))).has_point(o.pos))
+		if not o.get("dust", false):
+			var left := str(BRK.mat(o).left)
+			mark = int(BRK.MARK.get(left, 1))
+			if left != "rubble":
+				var props2: Array = eng.s.get("props", [])
+				props2.append({"k": left, "x": o.pos.x, "y": o.pos.y})
+				eng.s.props = props2
+	elif broken == DIFFICULT and cell_of(o) == WALL:
+		mark = 1
+	# Armory chat 25: kept with the world (endless maps), and a town fines whoever broke its property.
+	# (Only what stood on its square: a crate, a door, a wall. A thrown bottle or a dropped weapon leaves no mark.)
+	if not kind(o).get("ice", false) and cell_of(o) >= 0:
+		BRK.lasting_break(eng, o, broken, mark)
+		BRK.town_fine(eng, o)
+	if str(o.get("k", "")) == "life_mirror":
+		load("res://scripts/core/wondrous_summons.gd").mirror_broken(eng, o)   # armory chat 13: the prisoners come out
 	if k.get("ice", false):
 		_ice_breaks(eng, o)
 		return
-	if broken == DIFFICULT and cell_of(o) == WALL:
+	if broken == DIFFICULT and cell_of(o) == WALL and mark == 1:
 		# Rubble where the wall stood (drawn only; the cell is difficult terrain).
 		var props: Array = eng.s.get("props", [])
 		props.append({"k": "rubble", "x": o.pos.x, "y": o.pos.y})
@@ -1678,7 +1925,7 @@ static func _ice_breaks(eng: CombatEngine, o: Dictionary) -> void:
 static func area_damage(eng: CombatEngine, cells: Array, parts: Array, src: Dictionary = {}) -> void:
 	var hit: Array = []
 	for o in list(eng.s):
-		if destructible(o) and o.pos in cells:
+		if destructible(o) and o.pos in cells and not BRK.is_section(o):   # (walls: Breakable.spell_walls)
 			hit.append(o)
 	for o in hit:
 		damage(eng, o, parts, src)
@@ -1740,12 +1987,12 @@ static func roll_loot(rng: RandomNumberGenerator, level: int, rich := true) -> D
 	if n > 0:
 		out[pid] = n
 	if rich and rng.randf() < 0.4:
-		var ws: Array = Data.items.values().filter(func(it): return it.get("kind", "") == "weapon" and not "ammunition" in it.get("props", []) and str(it.id) != "lance")
+		var ws: Array = Data.items.values().filter(func(it): return it.get("kind", "") == "weapon" and not "ammunition" in it.get("props", []) and str(it.id) != "lance" and not Inventory.is_firearm(it))
 		ws.sort_custom(func(a, b): return str(a.id) < str(b.id))
 		if not ws.is_empty():
 			out.items = [str(ws[rng.randi() % ws.size()].id)]
-	# Magic items: potions and scrolls mostly, now and then a permanent item (Inventory.roll_magic).
-	var magic := Inventory.roll_magic(rng, tier, rich)
+	# Magic items: now and then one rolled on the DMG's Magic Item Tables (Inventory.roll_magic).
+	var magic := Inventory.roll_magic(rng, Inventory.hoard_band(level), rich)
 	# Adventuring supplies left behind by earlier explorers.
 	if rich and rng.randf() < 0.35:
 		var supplies := ["torch", "rations", "oil", "rope_hempen", "alchemists_fire", "acid_vial", "healers_kit", "antitoxin", "holy_water", "arrows", "crossbow_bolts"]
@@ -1759,6 +2006,18 @@ static func roll_loot(rng: RandomNumberGenerator, level: int, rich := true) -> D
 	var mr := side_rng(rng, "mat")
 	if mr.randf() < (0.3 if rich else 0.2):
 		magic.append(_lot(mr, str(LOOT_MATS[mr.randi() % LOOT_MATS.size()]), 2 if rich else 1, [5, 20, 60], level))
+	# Armory chat 6: firearms and gunpowder turn up in chests and crates only when the DM has switched them on (a
+	# side roll of their own, so a world without them rolls exactly what it always did).
+	if Inventory.firearms_on:
+		var gr := side_rng(rng, "gun")
+		if gr.randf() < (0.14 if rich else 0.05):
+			var gid: String = ["pistol", "pistol", "musket", "bomb", "bomb", "gunpowder_horn", "firearm_bullets"][gr.randi() % 7]
+			if gid == "firearm_bullets":
+				magic.append({"id": gid, "qty": gr.randi_range(1, 3) * 10})
+			else:
+				magic.append({"id": gid, "qty": 1})
+				if gid in ["pistol", "musket"]:
+					magic.append({"id": "firearm_bullets", "qty": gr.randi_range(5, 20)})
 	if not magic.is_empty():
 		out.gear = magic
 	return out
@@ -1870,7 +2129,8 @@ const DRAWN := {"chest": "chest", "stash": "chest", "crate": "crate", "barrel": 
 	"weak_wall": "weak_wall", "cracked_wall": "cracked_wall", "board": "board", "signpost": "signpost", "waymark": "waymark", "tower_stair": "stairs", "shrine": "shrine", "standing_stone": "pillar", "toll_post": "signpost", "anvil": "camp_forge", "hide_rack": "hide_rack",
 	"alchemy_bench": "cauldron", "ore_vein": "ore_vein", "timber_pile": "timber_pile", "herb_patch": "herb_patch", "clay_bank": "clay_bank",
 	"thin_ice": "thin_ice", "brittle_ice": "brittle_ice", "descent": "stairs", "ascent": "stairs",
-	"fey_ring": "fey_ring", "moon_gate": "moon_gate", "unicorn": "unicorn", "hag_stall": "stall"}
+	"fey_ring": "fey_ring", "moon_gate": "moon_gate", "planar_gate": "moon_gate", "life_mirror": "pillar", "unicorn": "unicorn", "hag_stall": "stall", "deck": "deck", "ship": "ship_hold", "disk": "force_disk", "sphere": "annihilation",
+	"barricade": "barricade", "bridge_span": "bridge_planks", "lean_to": "lean_to"}
 
 ## Objects (state form with "pos", or map-file form with "x" / "y") as MapDecor props to draw. dm: also draw what
 ## the players can't see yet (traps and secret doors nobody has found), marked as such. `s`: the map, so a door
@@ -1893,6 +2153,7 @@ static func as_props(objs: Array, dm := false, s: Dictionary = {}) -> Array:
 				pr.vert = _door_vertical(s, dp)
 				pr.locked = o.get("locked", false)
 				pr.iron = str(o.get("k", "")) == "iron_door"
+				pr.window = str(o.get("k", "")) == "window"
 			out.append(pr)
 			continue
 		if is_lamp(o):
@@ -1901,6 +2162,41 @@ static func as_props(objs: Array, dm := false, s: Dictionary = {}) -> Array:
 				continue
 			var lp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
 			out.append({"k": "lamp" if lamp_lit(o) else "lamp_out", "x": lp.x, "y": lp.y, "hidden": o.get("on_picture", false)})
+			continue
+		if str(o.get("k", "")) == "wall_section":
+			# Armory chat 25: a wall that has been hit shows its cracks.
+			if int(o.get("hp", 0)) < int(o.get("max_hp", 0)):
+				var wp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+				out.append({"k": "cracked_wall", "x": wp.x, "y": wp.y})
+			continue
+		if str(o.get("k", "")) in ["siege", "siege_parts"]:
+			var sgp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+			out.append({"k": ("siege_" + str(o.get("machine", "ballista"))) if str(o.k) == "siege" else "siege_parts", "x": sgp.x, "y": sgp.y,
+				"loaded": SIEGE.loaded(o) if str(o.k) == "siege" else false, "foe": str(o.get("team", "")) == "enemy"})
+			continue
+		if str(o.get("k", "")) == "vehicle":
+			var vp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+			out.append({"k": "veh_" + str(o.get("veh", "wagon")), "x": vp.x, "y": vp.y})
+			continue
+		if str(o.get("k", "")) in ["dug", "cache"]:
+			# Armory chat 26: a trench's sides (a pit shows as the open pit it is), a cache's mound or its open hole.
+			var gp: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+			if str(o.k) == "dug":
+				out.append({"k": "trench" if int(o.get("depth", 5)) < DIG.SOIL_FT else "pit_rim", "x": gp.x, "y": gp.y})
+				if str(o.get("aid", "")) != "":
+					out.append({"k": "stairs" if str(o.aid) == "stairs" else "ladder", "x": gp.x, "y": gp.y})   # armory chat 27
+			elif not o.get("buried", false):
+				out.append({"k": "chest_open", "x": gp.x, "y": gp.y})
+			elif not hidden(o) or dm:
+				out.append({"k": "dirt_mound", "x": gp.x, "y": gp.y, "hidden": hidden(o)})
+			continue
+		if str(o.get("k", "")) == "build_site":
+			# Armory chat 27: pegs and string round the site, the stacked materials in its corner.
+			var sp0: Vector2i = o.pos if o.get("pos", null) is Vector2i else Vector2i(int(o.get("x", 0)), int(o.get("y", 0)))
+			for yy in int(o.get("h", 1)):
+				for xx in int(o.get("w", 1)):
+					out.append({"k": "site_mark", "x": sp0.x + xx, "y": sp0.y + yy})
+			out.append({"k": "timber_pile", "x": sp0.x, "y": sp0.y})
 			continue
 		var k := str(DRAWN.get(str(o.get("k", "")), ""))
 		if k == "" or (Quests.secret_npc(o) and not dm):
@@ -1933,10 +2229,26 @@ static func tip(o: Dictionary, dm := false) -> String:
 		nt += "\n[color=#a59cb5]%s[/color]" % str(k.desc)
 		return nt
 	var txt := "[b]%s[/b]" % name_of(o).replace("[", "[lb]")
+	if str(o.get("k", "")) == "dig_spot":
+		return txt + "\n" + str(o.get("what", "")).replace("[", "[lb]")   # armory chat 26: a Build verb's square
+	if str(o.get("k", "")) == "cache":
+		txt += "\n" + ("Buried%s" % ((" by " + str(o.by)) if str(o.get("by", "")) != "" else "") if o.get("buried", false) else "Dug up: " + store_text(o))
+	if str(o.get("k", "")) == "siege":
+		var sst := SIEGE.status(null, o) if not o.get("aim", null) is Dictionary else ""
+		if sst != "":
+			txt += "
+[color=#ffd166]%s[/color]" % sst
+		txt += "
+[color=#a59cb5]%s[/color]" % str(SIEGE.machine_of(o).get("desc", ""))
+	elif str(o.get("k", "")) == "siege_parts":
+		txt += "
+" + SIEGE.parts_text(o)
 	if destructible(o):
 		var frac := float(o.hp) / maxf(1.0, float(o.max_hp))
 		var col := "#5cc892" if frac > 0.5 else ("#e8b84a" if frac > 0.25 else "#ff7a6a")
 		txt += "\nAC %d  ·  [color=%s]HP %d / %d[/color]" % [ac_of(o), col, int(o.hp), int(o.max_hp)]
+		if int(o.get("threshold", 0)) > 0:
+			txt += "  ·  damage threshold %d" % int(o.threshold)
 	if is_door(o):
 		txt += "\n%s" % ("Open" if o.get("open", false) else "Closed")
 		if dm and is_secret(o):
@@ -1994,6 +2306,12 @@ static func to_map(objs: Array) -> Array:
 	for o in objs:
 		var q: Dictionary = o.duplicate(true)
 		q.erase("id")
+		# A vessel's deck square points at its hold by where the hold lies (ids are made afresh on loading).
+		if str(o.get("k", "")) == "deck":
+			var hold := by_id({"objects": objs}, str(o.get("of", "")))
+			if not hold.is_empty():
+				q.of_at = [hold.pos.x, hold.pos.y]
+		q.erase("pullers")
 		q.erase("pos")
 		q.x = o.pos.x
 		q.y = o.pos.y
@@ -2011,40 +2329,7 @@ static func load_into(eng: CombatEngine, arr) -> void:
 		var p := Vector2i(int(q.get("x", -1)), int(q.get("y", -1)))
 		if not eng.in_bounds(p):
 			continue
-		var o := make(str(q.k), p, int(q.get("under", FLOOR)))
-		o.hp = clampi(int(q.get("hp", o.hp)), 1, 999)
-		o.max_hp = clampi(int(q.get("max_hp", o.max_hp)), 1, 999)
-		if q.get("locked", false):
-			o.locked = true
-			o.dc = clampi(int(q.get("dc", 15)), 5, 30)
-		if q.get("opened", false):
-			o.opened = true
-		if q.get("loot", null) is Dictionary:
-			o.loot = _clean_loot(q.loot)
-		if q.get("store", null) is Dictionary:
-			var st := clean_store(q.store)
-			if not st.is_empty():
-				o.store = st
-		if str(q.get("item", "")) != "" and not Data.item(str(q.item)).is_empty():
-			o.item = str(q.item)
-		if q.has("cell") and int(q.cell) in [-1, FLOOR, WALL, DIFFICULT]:
-			o.cell = int(q.cell)
-		if is_door(o):
-			if q.get("open", false):
-				o.open = true
-				o.cell = FLOOR
-			if q.get("found", false):
-				o.found = true
-			if q.has("spot"):
-				o.spot = clampi(int(q.spot), 1, 30)
-		if is_lamp(o):
-			clean_lamp_into(o, q)
-		if kind(o).get("npc", false):
-			Quests.clean_npc_into(o, q)
-		if is_trap(o):
-			clean_trap_into(o, q)
-			if int(o.get("fall", 0)) > 0 and not o.armed and q.get("cell", -1) == EngineBase.PIT:
-				o.cell = EngineBase.PIT
+		var o := from_map(q, p)
 		var c := cell_of(o)
 		list(eng.s).append(o)
 		o.id = eng.new_id("o")
@@ -2052,6 +2337,77 @@ static func load_into(eng: CombatEngine, arr) -> void:
 			eng.set_cell(p, c)
 		if list(eng.s).size() >= 2000:
 			break
+	SIEGE._note_towers(eng.s)
+	# Decks find their hold again.
+	for o in list(eng.s):
+		if o.get("of_at", null) is Array:
+			for h in at(eng.s, Vector2i(int(o.of_at[0]), int(o.of_at[1]))):
+				if str(h.get("k", "")) == "ship":
+					o.of = str(h.id)
+			o.erase("of_at")
+
+## One object from its map-file form `q` (a map file, or armory chat 23's square-level edits, DetailPaint), checked, at
+## square p: not placed yet (no id; its cell not set).
+static func from_map(q: Dictionary, p: Vector2i) -> Dictionary:
+	var o := make(str(q.k), p, int(q.get("under", FLOOR)))
+	o.hp = clampi(int(q.get("hp", o.hp)), 1, 999)
+	o.max_hp = clampi(int(q.get("max_hp", o.max_hp)), 1, 999)
+	if q.get("locked", false):
+		o.locked = true
+		o.dc = clampi(int(q.get("dc", 15)), 5, 30)
+	if q.get("opened", false):
+		o.opened = true
+	if q.get("loot", null) is Dictionary:
+		o.loot = _clean_loot(q.loot)
+	if q.get("store", null) is Dictionary:
+		var st := clean_store(q.store)
+		if not st.is_empty():
+			o.store = st
+	if str(q.get("item", "")) != "" and not Data.item(str(q.item)).is_empty():
+		o.item = str(q.item)
+	# Armory chat 5: vehicles, vessels and their decks, the floating disk.
+	if str(q.k) in ["vehicle", "ship", "deck", "disk"]:
+		if Hauling.VEHICLES.has(str(q.get("veh", ""))):
+			o.veh = str(q.veh)
+		for key in ["name", "owner", "by"]:
+			if q.has(key):
+				o[key] = str(q[key]).left(60)
+		if q.has("horiz"):
+			o.horiz = bool(q.horiz)
+		if q.has("until"):
+			o.until = int(q.until)
+		if q.get("of_at", null) is Array and q.of_at.size() == 2:
+			o.of_at = [int(q.of_at[0]), int(q.of_at[1])]
+		if str(q.k) == "vehicle":
+			o.pullers = []
+	if q.has("cell") and int(q.cell) in [-1, FLOOR, WALL, DIFFICULT]:
+		o.cell = int(q.cell)
+	if str(q.k) == "wall_section":
+		BRK.setup(o, str(q.get("mat", "stone")), true)
+	if str(q.k) in ["dug", "cache"]:
+		DIG.clean_into(o, q)
+	# Armory chat 27: whose it is, a fortified lock, a site's progress, a lean-to's last day.
+	BLD.clean_into(o, q)
+	# Armory chat 29: a siege engine's machine, side, load and aim; parts' progress.
+	if str(q.k) in ["siege", "siege_parts"]:
+		SIEGE.clean_into(o, q)
+	if is_door(o):
+		if q.get("open", false):
+			o.open = true
+			o.cell = FLOOR
+		if q.get("found", false):
+			o.found = true
+		if q.has("spot"):
+			o.spot = clampi(int(q.spot), 1, 30)
+	if is_lamp(o):
+		clean_lamp_into(o, q)
+	if kind(o).get("npc", false):
+		Quests.clean_npc_into(o, q)
+	if is_trap(o):
+		clean_trap_into(o, q)
+		if int(o.get("fall", 0)) > 0 and not o.armed and q.get("cell", -1) == EngineBase.PIT:
+			o.cell = EngineBase.PIT
+	return o
 
 ## A trap's settings from a map file or a DM's edit (`q`), checked, onto trap object `o`: a known preset, numbers
 ## within TRAP_FIELDS, a dice expression for damage, known damage types, saves and conditions.
@@ -2089,6 +2445,14 @@ static func clean_trap_into(o: Dictionary, q: Dictionary) -> void:
 		o.cond = str(q.cond)
 	if q.has("spot_skill") and str(q.spot_skill) in ["perception", "investigation"]:
 		o.spot_skill = str(q.spot_skill)
+	# Armory chat 3: who sets a glyph off (Rules.WARDS), and a Symbol's effect.
+	if q.has("ward") and Rules.ward_ok(str(q.ward)):
+		o.ward = str(q.ward)
+	if q.has("symbol") and CombatEngine.SYMBOLS.has(str(q.symbol)):
+		o.symbol = str(q.symbol)
+		o.save = str(CombatEngine.SYMBOLS[o.symbol].save)
+	if q.has("safe_team") and str(q.safe_team) in ["", "party", "enemy"]:
+		o.safe_team = str(q.safe_team)
 	if q.get("poison", null) is Dictionary:
 		var p: Dictionary = q.poison
 		o.poison = {"save": str(p.get("save", "con")) if str(p.get("save", "con")) in ["str", "dex", "con", "int", "wis", "cha"] else "con",
@@ -2105,11 +2469,15 @@ static func clean_store(st: Dictionary) -> Dictionary:
 			if not g is Dictionary or Data.item(str(g.get("id", ""))).is_empty():
 				continue
 			var extra := {}
-			for k in ["base", "spell", "dtype"]:
+			for k in ["base", "spell", "dtype", "disguise"]:
 				if str(g.get(k, "")) != "":
 					extra[k] = str(g[k])
+			# Armory chat 8: whether it has been identified yet.
+			for k in ["unid", "revealed"]:
+				if g.get(k, false):
+					extra[k] = true
 			if g.has("charges"):
-				extra.charges = clampi(int(g.charges), 0, 50)
+				extra.charges = clampi(int(g.charges), 0, maxi(50, int(Data.item(str(g.id)).get("charges", 0))))
 			if g.get("stored", null) is Array:
 				extra.stored = g.stored.filter(func(s): return s is Dictionary and s.has("spell")).slice(0, 5)
 			var qty := clampi(int(g.get("qty", 1)), 1, 9999) if Inventory.stackable(g) else 1
@@ -2138,11 +2506,14 @@ static func _clean_loot(l: Dictionary) -> Dictionary:
 	for g in l.get("gear", []):
 		if g is Dictionary and not Data.item(str(g.get("id", ""))).is_empty():
 			var e := {"id": str(g.id), "qty": clampi(int(g.get("qty", 1)), 1, 100)}
-			for k in ["base", "spell", "dtype", "label", "quest"]:
+			for k in ["base", "spell", "dtype", "label", "quest", "disguise"]:
 				if str(g.get(k, "")) != "":
 					e[k] = str(g[k])
+			for k in ["unid", "revealed"]:
+				if g.get(k, false):
+					e[k] = true
 			if g.has("charges"):
-				e.charges = clampi(int(g.charges), 0, 50)
+				e.charges = clampi(int(g.charges), 0, maxi(50, int(Data.item(str(g.id)).get("charges", 0))))
 			gear.append(e)
 	if not gear.is_empty():
 		out.gear = gear.slice(0, 12)

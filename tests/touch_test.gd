@@ -291,6 +291,123 @@ func _ready() -> void:
 			var ec: Rect2 = b.enemy_card.get_global_rect()
 			check(ec.end.y <= b._map_bottom() + 1 and ec.position.y >= b.top_bar.size.y and ec.size.x <= vp.x, "%s: the enemy card sits over the map %s" % [tag, _r(ec)])
 			b._close_enemy_card()
+	# == armory chat 19: the World Painter at the same sizes (dials in a fold-out sheet, pinch to zoom).
+	b.visible = false
+	b.ui.visible = false
+	var layer := CanvasLayer.new()
+	layer.layer = 50
+	add_child(layer)
+	for sz in sizes:
+		root.content_scale_size = sz[1]
+		UIKit.scale_override = sz[2]
+		UIKit.apply_ui_scale(root)
+		var wp := WorldPainter.new()
+		root.add_child(wp)
+		wp.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		await _frames(4)
+		var vp2: Vector2 = wp.get_viewport_rect().size
+		var tag2: String = "painter %s (%dx%d)" % [sz[0], int(vp2.x), int(vp2.y)]
+		check(wp.compact == sz[3], "%s: %s layout" % [tag2, "phone" if sz[3] else "desktop"])
+		var off := []
+		for bt in wp.find_child("TopBar", true, false).get_children():
+			if bt is Control and bt.visible:
+				var r: Rect2 = bt.get_global_rect()
+				if r.position.x < -1 or r.end.x > vp2.x + 1 or r.end.y > vp2.y:
+					off.append(str(bt.name))
+		check(off.is_empty(), "%s: every top-bar button on screen %s" % [tag2, str(off)])
+		var mr: Rect2 = wp.map.get_global_rect()
+		check(mr.size.x > vp2.x * 0.5 and mr.size.y > vp2.y * 0.3 and mr.end.x <= vp2.x + 1, "%s: the map fills the screen %s" % [tag2, _r(mr)])
+		if sz[3]:
+			check(not wp.side.visible, "%s: dials folded away" % tag2)
+			wp._show_side(true)
+			await _frames(2)
+			var sr: Rect2 = wp.side.get_global_rect()
+			check(wp.side.visible and sr.position.x >= 0 and sr.end.x <= vp2.x + 1 and sr.end.y <= vp2.y + 1, "%s: ☰ Dials folds out the sheet on screen %s" % [tag2, _r(sr)])
+			wp._show_side(false)
+			# Two fingers spread apart: zoom in.
+			var s0: float = wp.spp
+			var pmid: Vector2 = wp.map.size * 0.5
+			var ev := func(e: InputEvent): wp._map_input(e)
+			for i in 2:
+				var te := InputEventScreenTouch.new()
+				te.index = i
+				te.pressed = true
+				te.position = pmid + Vector2(-40 if i == 0 else 40, 0)
+				ev.call(te)
+			for k in 4:
+				var de := InputEventScreenDrag.new()
+				de.index = 1
+				de.position = pmid + Vector2(40 + 30 * (k + 1), 0)
+				de.relative = Vector2(30, 0)
+				ev.call(de)
+			check(wp.spp < s0 * 0.8, "%s: pinch out zooms in (%.0f → %.0f squares a pixel)" % [tag2, s0, wp.spp])
+			for i in 2:
+				var tu := InputEventScreenTouch.new()
+				tu.index = i
+				tu.pressed = false
+				ev.call(tu)
+			# Armory chat 20: with a brush picked, one finger paints a stroke (and a lift ends it).
+			wp.set_tool("raise")
+			var c0: Vector2 = wp.centre
+			var t1 := InputEventScreenTouch.new()
+			t1.index = 0
+			t1.pressed = true
+			t1.position = pmid
+			ev.call(t1)
+			for k in 3:
+				var d1 := InputEventScreenDrag.new()
+				d1.index = 0
+				d1.position = pmid + Vector2(20 * (k + 1), 0)
+				d1.relative = Vector2(20, 0)
+				ev.call(d1)
+			var t2 := InputEventScreenTouch.new()
+			t2.index = 0
+			t2.pressed = false
+			t2.position = pmid + Vector2(60, 0)
+			ev.call(t2)
+			check(LandPaint.has_paint(wp.spec) and wp.history.done.size() == 1 and wp.centre == c0, "%s: one finger paints a stroke with the Raise brush, the map stays put" % tag2)
+			wp.undo_paint()
+			wp.set_tool("")
+		wp.queue_free()
+		await _frames(2)
+	# == armory chat 24: the painter in play (✓ Apply, 📤 Share) and the Squares tools at the same sizes.
+	for sz in sizes:
+		root.content_scale_size = sz[1]
+		UIKit.scale_override = sz[2]
+		UIKit.apply_ui_scale(root)
+		var lp := WorldPainter.new()
+		lp.pick_mode = true
+		lp.live = true
+		lp.pending_world = {"name": "", "seed": 7, "spec": WorldSpec.make("endless")}
+		root.add_child(lp)
+		lp.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		await _frames(4)
+		var vp3: Vector2 = lp.get_viewport_rect().size
+		var tag3: String = "live painter %s (%dx%d)" % [sz[0], int(vp3.x), int(vp3.y)]
+		var off3 := []
+		for bt in lp.find_child("TopBar", true, false).get_children():
+			if bt is Control and bt.visible:
+				var r3: Rect2 = bt.get_global_rect()
+				if r3.position.x < -1 or r3.end.x > vp3.x + 1 or r3.end.y > vp3.y:
+					off3.append(str(bt.name))
+		check(off3.is_empty() and lp.find_child("UseButton", true, false) != null and lp.find_child("ShareButton", true, false) != null, "%s: ✓ Apply and 📤 Share on screen %s" % [tag3, str(off3)])
+		if sz[3]:
+			lp._show_side(true)
+			await _frames(2)
+		var tools := lp.find_child("SquareTools", true, false) as Control
+		var sheet: Rect2 = lp.side.get_global_rect()
+		check(tools != null and tools.get_global_rect().end.x <= sheet.end.x + 1 and tools.get_global_rect().position.x >= sheet.position.x - 1, "%s: the Squares tools fit the dials sheet" % tag3)
+		lp.sq.zoom_in()
+		lp.set_tool("sq:object")
+		await _frames(3)
+		var opt: Control = lp.sq.box
+		var orect: Rect2 = opt.get_global_rect()
+		check(lp.sq.active() and orect.end.x <= sheet.end.x + 1, "%s: zoomed to squares, the tool's options fit %s" % [tag3, _r(orect)])
+		lp.queue_free()
+		await _frames(2)
+	layer.queue_free()
+	b.visible = true
+	b.ui.visible = true
 	root.content_scale_size = Vector2i(1600, 900)
 	root.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 	UIKit.scale_override = 0.0

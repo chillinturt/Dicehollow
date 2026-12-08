@@ -141,6 +141,8 @@ func _build_head() -> void:
 	head_box.add_child(v)
 	v.add_child(UIKit.lbl(str(sheet.get("name", "")), 22, UIKit.GOLD))
 	var who := "%s %s  ·  %s" % [CombatantFactory._race_name(sheet), Rules.class_summary(sheet), Crafting.bg_name(sheet)]
+	var al := Rules.alignment_code(sheet.get("alignment", ""))
+	who += "  ·  " + (Rules.alignment_name(al) if al != "" else "alignment not picked yet")
 	if str(sheet.get("player", "")) != "":
 		who += "  ·  played by " + str(sheet.player)
 	v.add_child(DialogPanel.wrap_lbl(who, 14))

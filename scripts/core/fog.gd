@@ -115,7 +115,8 @@ static func vision(eng: EngineBase, c: Dictionary, at = null) -> PackedByteArray
 	var dark: bool = radius < w + h and not eng.has_cond(c, "blinded")
 	var lit := light_mask(eng) if dark else PackedByteArray()
 	var any_lit := dark and lit.has(1)
-	var key := "%d,%d|%d|%d|%d|%d|%d|%d" % [p.x, p.y, eng.occupied_cells(c, p).size(), radius, blind, hash(s.cells), _zone_hash(s), hash(lit) if any_lit else 0]
+	var xray: int = 6 if eng.has_tag(c, "xray") else 0   # Ring of X-ray Vision: 30 feet through anything
+	var key := "%d,%d|%d|%d|%d|%d|%d|%d|%d" % [p.x, p.y, eng.occupied_cells(c, p).size(), radius, blind, hash(s.cells), _zone_hash(s), hash(lit) if any_lit else 0, xray]
 	if _cache.has(key):
 		return _cache[key]
 	var out := PackedByteArray()
@@ -132,6 +133,8 @@ static func vision(eng: EngineBase, c: Dictionary, at = null) -> PackedByteArray
 				_shadowcast(out, with_zones, w, h, q, radius)
 			if blind > 0:
 				_shadowcast(out, walls_only, w, h, q, blind)
+			if xray > 0:
+				_shadowcast(out, _clear_opacity(w, h), w, h, q, xray)
 			if any_lit:
 				_shadowcast(los, with_zones, w, h, q, w + h)
 	if any_lit:
@@ -142,6 +145,11 @@ static func vision(eng: EngineBase, c: Dictionary, at = null) -> PackedByteArray
 		_cache.clear()
 	_cache[key] = out
 	return out
+
+static func _clear_opacity(w: int, h: int) -> PackedByteArray:
+	var o := PackedByteArray()
+	o.resize(w * h)
+	return o
 
 static func _obscures(z: Dictionary) -> bool:
 	var ob = z.get("data", {}).get("obscure", false)
@@ -250,6 +258,8 @@ static func view_for(eng: EngineBase, peer: int) -> Dictionary:
 		mine[c.id] = true
 		if can_look(eng, c):
 			vis = _or_into(vis, vision(eng, c))
+			for sv in Inventory.WM.scry_views(eng, c):
+				vis = _or_into(vis, vision(eng, sv[1], sv[0]))   # a crystal ball's sensor (armory chat 13)
 	var known := vis.duplicate()
 	var seen: Dictionary = s.get("fog_seen", {})
 	for k in memory_keys(eng, peer):
@@ -305,6 +315,8 @@ static func update_seen(eng: EngineBase, events: Array = []) -> void:
 			if eng.in_bounds(Vector2i(p)):
 				mem = _or_into(mem, vision(eng, c, Vector2i(p)))
 		mem = _or_into(mem, vision(eng, c))
+		for sv in Inventory.WM.scry_views(eng, c):
+			mem = _or_into(mem, vision(eng, sv[1], sv[0]))
 		s.fog_seen[c.id] = mem
 
 ## Server: forget everything seen (the map changed size, or the DM re-fogged the map).

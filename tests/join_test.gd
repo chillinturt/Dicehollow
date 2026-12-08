@@ -27,6 +27,11 @@ func premade(i: int, id := "") -> Dictionary:
 func cids(peer: int) -> Array:
 	return Session.players.get(peer, {}).get("cids", [])
 
+## A refused portrait leaves the token without one, or with the class-icon template every character gets by default.
+func _no_own_portrait(cid: String) -> bool:
+	var k := str(Session.engine.C(cid).portrait)
+	return k == "" or k.begins_with(PortraitTemplates.KEY_PREFIX)
+
 func png(w: int, h: int) -> PackedByteArray:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.4, 0.2, 0.8))
@@ -111,15 +116,15 @@ func _ready() -> void:
 	var ch := premade(0, "zz_join_g")
 	ch.portrait = "zzjoinbig"
 	check(Session._register(11, "Gus", ch, big, v) == "", "a player with a huge portrait still joins")
-	check(str(Session.engine.C(cids(11)[0]).portrait) == "" and not CharacterStore.portrait_bytes.has("zzjoinbig"), "without the portrait")
+	check(_no_own_portrait(cids(11)[0]) and not CharacterStore.portrait_bytes.has("zzjoinbig"), "without the portrait")
 	ch = premade(0, "zz_join_h")
 	ch.portrait = "zzjoinjunk"
 	Session._register(12, "Hal", ch, "not a png".to_utf8_buffer(), v)
-	check(str(Session.engine.C(cids(12)[0]).portrait) == "", "bytes that aren't a PNG are dropped")
+	check(_no_own_portrait(cids(12)[0]), "bytes that aren't a PNG are dropped")
 	ch = premade(0, "zz_join_i")
 	ch.portrait = "bad key!"
 	Session._register(13, "Ida", ch, png(8, 8), v)
-	check(str(Session.engine.C(cids(13)[0]).portrait) == "", "a portrait key with odd characters is dropped")
+	check(_no_own_portrait(cids(13)[0]), "a portrait key with odd characters is dropped")
 	ch = premade(0, "zz_join_j")
 	ch.portrait = "zzjoinok"
 	Session._register(14, "Jo", ch, png(8, 8), v)

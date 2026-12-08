@@ -1,0 +1,240 @@
+[
+ {
+  "id": "goat", "name": "Goat", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 10, "ac_note": "", "hp": 4, "hit_dice": "1d8", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 12, "dex": 10, "con": 11, "int": 2, "wis": 10, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Charge", "desc": "Moving 20+ ft straight before a ram hit adds 1d4 bludgeoning; target makes a DC 10 Str save or falls prone.", "tag": "charge"},
+   {"name": "Sure-Footed", "desc": "Advantage on STR and DEX saving throws against effects that would knock it prone. (The DM applies it.)"}
+  ],
+  "actions": [{"name": "Ram", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "1d4+1", "type": "bludgeoning"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#c8b89a"
+ },
+ {
+  "id": "giant_goat", "name": "Giant Goat", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.5, "xp": 100,
+  "ac": 11, "ac_note": "natural armor", "hp": 19, "hit_dice": "3d10+3", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 17, "dex": 11, "con": 12, "int": 3, "wis": 12, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 11", "languages": "—",
+  "traits": [
+   {"name": "Charge", "desc": "Moving 20+ ft straight before a ram hit adds 2d4 bludgeoning; target makes a DC 13 Str save or falls prone.", "tag": "charge"},
+   {"name": "Sure-Footed", "desc": "Advantage on STR and DEX saving throws against effects that would knock it prone. (The DM applies it.)"}
+  ],
+  "actions": [{"name": "Ram", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "2d4+3", "type": "bludgeoning"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#d8ccb0"
+ },
+ {
+  "id": "ivory_goat_traveling", "name": "Goat of Traveling", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.25, "xp": 50,
+  "ac": 10, "ac_note": "", "hp": 13, "hit_dice": "2d10+2", "speed": 60, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 16, "dex": 10, "con": 12, "int": 2, "wis": 11, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [{"name": "Ivory Figurine", "desc": "A Figurine of Wondrous Power: a Large goat with a riding horse's statistics."}],
+  "actions": [{"name": "Hooves", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "2d4+3", "type": "bludgeoning"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#f2ead8"
+ },
+ {
+  "id": "ivory_goat_terror", "name": "Goat of Terror", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.5, "xp": 100,
+  "ac": 11, "ac_note": "natural armor", "hp": 19, "hit_dice": "3d10+3", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 17, "dex": 11, "con": 12, "int": 3, "wis": 12, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 11", "languages": "—",
+  "traits": [
+   {"name": "Ivory Figurine", "desc": "A Figurine of Wondrous Power: a giant goat that can't attack. Its horns come off as a +1 lance and a +2 longsword."},
+   {"name": "Aura of Terror", "desc": "While ridden: each creature hostile to its rider that starts its turn within 30 ft makes a DC 15 Wisdom save or is frightened of the goat for 1 minute."}
+  ],
+  "actions": [],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#efe6cf"
+ },
+ {
+  "id": "giant_fly", "name": "Giant Fly", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 0,
+  "ac": 11, "ac_note": "", "hp": 19, "hit_dice": "3d10+3", "speed": 30, "fly": 60, "swim": 0, "climb": 0,
+  "scores": {"str": 14, "dex": 13, "con": 13, "int": 2, "wis": 10, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 60 ft., passive Perception 10", "languages": "—",
+  "traits": [{"name": "Ebony Figurine", "desc": "A Figurine of Wondrous Power: a horse-sized fly that can be ridden. It can't attack."}],
+  "actions": [],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#26222c"
+ },
+ {
+  "id": "nightmare", "name": "Nightmare", "size": "large", "type": "fiend", "alignment": "neutral evil", "cr": 3, "xp": 700,
+  "ac": 13, "ac_note": "natural armor", "hp": 68, "hit_dice": "8d10+24", "speed": 60, "fly": 90, "swim": 0, "climb": 0,
+  "scores": {"str": 18, "dex": 15, "con": 16, "int": 10, "wis": 13, "cha": 15},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": ["fire"], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 11", "languages": "understands Abyssal, Common and Infernal but can't speak",
+  "traits": [
+   {"name": "Confer Fire Resistance", "desc": "It can grant resistance to fire damage to anyone riding it."},
+   {"name": "Illumination", "desc": "It sheds bright light in a 10-foot radius and dim light for an additional 10 feet."}
+  ],
+  "actions": [
+   {"name": "Hooves", "kind": "melee", "to_hit": 6, "reach": 5, "damage": [{"dice": "2d8+4", "type": "bludgeoning"}, {"dice": "2d6", "type": "fire"}]},
+   {"name": "Ethereal Stride", "kind": "special", "desc": "It and up to three willing creatures within 5 feet magically enter the Ethereal Plane from the Material Plane, or vice versa. (The DM runs it.)"}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#2a1418"
+ },
+ {
+  "id": "giant_owl", "name": "Giant Owl", "size": "large", "type": "beast", "alignment": "neutral", "cr": 0.25, "xp": 50,
+  "ac": 12, "ac_note": "", "hp": 19, "hit_dice": "3d10+3", "speed": 5, "fly": 60, "swim": 0, "climb": 0,
+  "scores": {"str": 13, "dex": 15, "con": 12, "int": 8, "wis": 13, "cha": 10},
+  "prof": 2, "saves": {}, "skills": {"perception": 5, "stealth": 4}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 120 ft., passive Perception 15", "languages": "understands Common, Elvish and Sylvan but can't speak",
+  "traits": [
+   {"name": "Flyby", "desc": "Doesn't provoke opportunity attacks when it flies out of an enemy's reach.", "tag": "flyby"},
+   {"name": "Keen Hearing and Sight", "desc": "Advantage on Perception checks that rely on hearing or sight.", "tag": "keen_senses"}
+  ],
+  "actions": [{"name": "Talons", "kind": "melee", "to_hit": 3, "reach": 5, "damage": [{"dice": "2d6+1", "type": "slashing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a7458"
+ },
+ {
+  "id": "badger", "name": "Badger", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 10, "ac_note": "", "hp": 3, "hit_dice": "1d4+1", "speed": 20, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 4, "dex": 11, "con": 12, "int": 2, "wis": 12, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 30 ft., passive Perception 11", "languages": "—",
+  "traits": [{"name": "Keen Smell", "desc": "Advantage on Perception checks that rely on smell.", "tag": "keen_senses"}],
+  "actions": [{"name": "Bite", "kind": "melee", "to_hit": 2, "reach": 5, "damage": [{"dice": "1", "type": "piercing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#5c5650"
+ },
+ {
+  "id": "giant_boar", "name": "Giant Boar", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 2, "xp": 450,
+  "ac": 12, "ac_note": "natural armor", "hp": 42, "hit_dice": "5d10+15", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 17, "dex": 10, "con": 16, "int": 2, "wis": 7, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 8", "languages": "—",
+  "traits": [
+   {"name": "Charge", "desc": "Moving 20+ ft straight before a tusk hit adds 2d6 slashing; target makes a DC 13 Str save or falls prone.", "tag": "charge"},
+   {"name": "Relentless", "desc": "Once per short rest, when reduced to 0 HP by 10 or less damage, drops to 1 HP instead."}
+  ],
+  "actions": [{"name": "Tusk", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "2d6+3", "type": "slashing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#6a4a3a"
+ },
+ {
+  "id": "jackal", "name": "Jackal", "size": "small", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 12, "ac_note": "", "hp": 3, "hit_dice": "1d6", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 8, "dex": 15, "con": 11, "int": 3, "wis": 12, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {"perception": 3}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Keen Hearing and Smell", "desc": "Advantage on Perception checks that rely on hearing or smell.", "tag": "keen_senses"},
+   {"name": "Pack Tactics", "desc": "Advantage on attacks against a creature if an ally is within 5 ft of it and not incapacitated.", "tag": "pack_tactics"}
+  ],
+  "actions": [{"name": "Bite", "kind": "melee", "to_hit": 1, "reach": 5, "damage": [{"dice": "1d4-1", "type": "piercing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#b08a5a"
+ },
+ {
+  "id": "baboon", "name": "Baboon", "size": "small", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 12, "ac_note": "", "hp": 3, "hit_dice": "1d6", "speed": 30, "fly": 0, "swim": 0, "climb": 30,
+  "scores": {"str": 8, "dex": 14, "con": 11, "int": 4, "wis": 12, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 11", "languages": "—",
+  "traits": [{"name": "Pack Tactics", "desc": "Advantage on attacks against a creature if an ally is within 5 ft of it and not incapacitated.", "tag": "pack_tactics"}],
+  "actions": [{"name": "Bite", "kind": "melee", "to_hit": 1, "reach": 5, "damage": [{"dice": "1d4-1", "type": "piercing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a6a4a"
+ },
+ {
+  "id": "axe_beak", "name": "Axe Beak", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.25, "xp": 50,
+  "ac": 11, "ac_note": "", "hp": 19, "hit_dice": "3d10+3", "speed": 50, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 14, "dex": 12, "con": 12, "int": 2, "wis": 10, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [],
+  "actions": [{"name": "Beak", "kind": "melee", "to_hit": 4, "reach": 5, "damage": [{"dice": "1d8+2", "type": "slashing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#9a7a50"
+ },
+ {
+  "id": "giant_weasel", "name": "Giant Weasel", "size": "medium", "type": "beast", "alignment": "unaligned", "cr": 0.125, "xp": 25,
+  "ac": 13, "ac_note": "", "hp": 9, "hit_dice": "2d8", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 11, "dex": 16, "con": 10, "int": 4, "wis": 12, "cha": 5},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 5}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 60 ft., passive Perception 13", "languages": "—",
+  "traits": [{"name": "Keen Hearing and Smell", "desc": "Advantage on Perception checks that rely on hearing or smell.", "tag": "keen_senses"}],
+  "actions": [{"name": "Bite", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1d4+3", "type": "piercing"}]}],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#a0805a"
+ },
+ {
+  "id": "tiger", "name": "Tiger", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 1, "xp": 200,
+  "ac": 12, "ac_note": "", "hp": 37, "hit_dice": "5d10+10", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 17, "dex": 15, "con": 14, "int": 3, "wis": 12, "cha": 8},
+  "prof": 2, "saves": {}, "skills": {"perception": 3, "stealth": 6}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 60 ft., passive Perception 13", "languages": "—",
+  "traits": [
+   {"name": "Keen Smell", "desc": "Advantage on Perception checks that rely on smell.", "tag": "keen_senses"},
+   {"name": "Pounce", "desc": "Moving 20+ ft straight before a claw hit forces a DC 13 Str save or the target falls prone; it can then bite as a bonus action.", "tag": "pounce"}
+  ],
+  "actions": [
+   {"name": "Bite", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1d10+3", "type": "piercing"}]},
+   {"name": "Claw", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "1d8+3", "type": "slashing"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#d08a30"
+ },
+ {
+  "id": "shrieker", "name": "Shrieker", "size": "medium", "type": "plant", "alignment": "unaligned", "cr": 0, "xp": 10,
+  "ac": 5, "ac_note": "", "hp": 13, "hit_dice": "3d8", "speed": 0, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 1, "dex": 1, "con": 10, "int": 1, "wis": 3, "cha": 1},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": ["blinded", "deafened", "frightened"],
+  "senses": "blindsight 30 ft. (blind beyond this radius), passive Perception 6", "languages": "—",
+  "traits": [{"name": "False Appearance", "desc": "While it stays still it looks like an ordinary fungus.", "tag": "false_appearance"}],
+  "actions": [],
+  "reactions": [{"name": "Shriek", "kind": "special", "desc": "When bright light or a creature is within 30 feet, it lets out a shriek audible within 300 feet, until the disturbance moves away and for 1d4 of its turns after."}],
+  "bonus_actions": [], "legendary_actions": [], "token_color": "#9a6aa0"
+ },
+ {
+  "id": "pink_toad", "name": "Pink Toad", "size": "tiny", "type": "beast", "alignment": "unaligned", "cr": 0, "xp": 0,
+  "ac": 10, "ac_note": "", "hp": 1, "hit_dice": "1d4-1", "speed": 20, "fly": 0, "swim": 20, "climb": 0,
+  "scores": {"str": 1, "dex": 12, "con": 8, "int": 1, "wis": 8, "cha": 3},
+  "prof": 2, "saves": {}, "skills": {}, "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 9", "languages": "—",
+  "traits": [{"name": "Bean Toad", "desc": "Sprung from a magic bean. Whenever it is touched, it turns into a Large or smaller monster for 1 minute, then vanishes in a puff of pink smoke."}],
+  "actions": [],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#ff8ac8"
+ },
+ {
+  "id": "efreeti", "name": "Efreeti", "size": "large", "type": "elemental", "alignment": "lawful evil", "cr": 11, "xp": 7200,
+  "ac": 17, "ac_note": "natural armor", "hp": 200, "hit_dice": "16d10+112", "speed": 40, "fly": 60, "swim": 0, "climb": 0,
+  "scores": {"str": 22, "dex": 12, "con": 24, "int": 16, "wis": 15, "cha": 16},
+  "prof": 4, "saves": {"int": 7, "wis": 6, "cha": 7}, "skills": {}, "resist": [], "immune": ["fire"], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 120 ft., passive Perception 12", "languages": "Ignan",
+  "traits": [
+   {"name": "Elemental Demise", "desc": "If the efreeti dies, its body disintegrates in a flash of fire and puff of smoke, leaving only equipment it was wearing or carrying."},
+   {"name": "Innate Spellcasting", "desc": "Charisma (DC 15). At will: detect magic. 3/day each: enlarge/reduce, tongues. 1/day each: conjure elemental (fire elemental only), gaseous form, invisibility, major image, plane shift, wall of fire."}
+  ],
+  "actions": [
+   {"name": "Multiattack", "kind": "multiattack", "sequence": ["Scimitar", "Scimitar"], "desc": "Two scimitar attacks, or two Hurl Flame attacks."},
+   {"name": "Scimitar", "kind": "melee", "to_hit": 10, "reach": 5, "damage": [{"dice": "2d6+6", "type": "slashing"}, {"dice": "2d6", "type": "fire"}]},
+   {"name": "Hurl Flame", "kind": "ranged", "to_hit": 7, "range": 120, "damage": [{"dice": "5d6", "type": "fire"}]}
+  ],
+  "spellcasting": {"ability": "cha", "dc": 15, "attack": 7, "slots": [], "at_will": ["detect_magic"], "spells": ["enlarge_reduce", "invisibility", "wall_of_fire"]},
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#c8401a"
+ },
+ {
+  "id": "mummy_lord", "name": "Mummy Lord", "size": "medium", "type": "undead", "alignment": "lawful evil", "cr": 15, "xp": 13000,
+  "ac": 17, "ac_note": "natural armor", "hp": 97, "hit_dice": "13d8+39", "speed": 20, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 18, "dex": 10, "con": 17, "int": 11, "wis": 18, "cha": 16},
+  "prof": 5, "saves": {"con": 8, "int": 5, "wis": 9, "cha": 8}, "skills": {"history": 5, "religion": 5},
+  "resist": [], "immune": ["necrotic", "poison", "bludgeoning", "piercing", "slashing"], "vulnerable": ["fire"],
+  "condition_immune": ["charmed", "exhaustion", "frightened", "paralyzed", "poisoned"],
+  "immune_note": "bludgeoning, piercing and slashing from nonmagical attacks",
+  "senses": "darkvision 60 ft., passive Perception 14", "languages": "the languages it knew in life",
+  "traits": [
+   {"name": "Magic Resistance", "desc": "Advantage on saving throws against spells and other magical effects.", "tag": "magic_resistance"},
+   {"name": "Rejuvenation", "desc": "A destroyed mummy lord gains a new body in 24 hours if its heart is intact, regaining all its hit points. The new body appears within 5 feet of the heart."},
+   {"name": "Legendary Resistance (3/Day)", "tag": "legendary_resistance", "value": 3, "desc": "If it fails a saving throw, it can choose to succeed instead."}
+  ],
+  "actions": [
+   {"name": "Multiattack", "kind": "multiattack", "sequence": ["Dreadful Glare", "Rotting Fist"], "desc": "It can use its Dreadful Glare and makes one attack with its rotting fist."},
+   {"name": "Rotting Fist", "kind": "melee", "to_hit": 9, "reach": 5, "damage": [{"dice": "3d6+4", "type": "bludgeoning"}, {"dice": "6d6", "type": "necrotic"}], "desc": "Cursed with mummy rot: it can't regain hit points, and its hit point maximum drops by 3d6 every 24 hours (the DM tracks it) until the curse is lifted."},
+   {"name": "Dreadful Glare", "kind": "save", "save": "wis", "dc": 16, "range": 60, "condition": "frightened", "duration_rounds": 1, "desc": "One creature it can see within 60 feet: a DC 16 Wisdom save or frightened until the end of the mummy lord's next turn."}
+  ],
+  "spellcasting": {"ability": "wis", "dc": 17, "attack": 9, "slots": [4, 3, 3, 3, 2, 1], "at_will": ["sacred_flame", "thaumaturgy"],
+   "spells": ["command", "guiding_bolt", "shield_of_faith", "hold_person", "silence", "spiritual_weapon", "animate_dead", "dispel_magic", "guardian_of_faith", "insect_plague", "harm"]},
+  "bonus_actions": [], "reactions": [],
+  "legendary_actions": [
+   {"name": "Attack", "cost": 1, "kind": "use", "action": "Rotting Fist"},
+   {"name": "Blinding Dust", "cost": 1, "kind": "special", "desc": "Each creature within 5 feet: a DC 16 Constitution save or blinded until the end of its next turn."},
+   {"name": "Blasphemous Word", "cost": 2, "kind": "special", "desc": "Each non-undead creature within 10 feet that can hear: a DC 16 Constitution save or stunned until the end of the mummy lord's next turn."}
+  ],
+  "token_color": "#8a7a4a"
+ }
+]

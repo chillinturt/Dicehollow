@@ -949,8 +949,8 @@
   "concentration": false,
   "ritual": false,
   "duration_rounds": 0,
-  "summary": "Shape a 5-ft cube of loose earth within 30 ft: excavate it, make it difficult terrain, or draw shapes in it.",
-  "combat": null
+  "summary": "Shape a 5-ft cube of loose earth within 30 ft: dig it out (a trench, or 5 ft deeper), pour it back into a hole, or make it difficult terrain (or smooth it) for 1 hour. The holes stay.",
+  "combat": {"target": "point", "special": "earthwork"}
  },
  {
   "id": "primal_savagery",
@@ -997,8 +997,8 @@
   "concentration": false,
   "ritual": false,
   "duration_rounds": 0,
-  "summary": "Manipulate a 5-ft cube of water within 30 ft: move it, change its colour, freeze it, or shape it for 1 hour.",
-  "combat": null
+  "summary": "Freeze a 5-ft cube of water within 30 ft for 1 hour: ice you can walk across (difficult terrain); cast it again for the next square. (Moving, colouring or shaping water is left to the DM.)",
+  "combat": {"target": "point", "special": "earthwork"}
  },
  {
   "id": "thunderclap",
@@ -1369,7 +1369,7 @@
   "ritual": true,
   "duration_rounds": 4800,
   "summary": "Ward a door, window or 20-ft cube within 30 ft for 8 hours; you get a mental or audible alert when a creature enters.",
-  "combat": null
+  "combat": {"target": "point", "special": "alarm"}
  },
  {
   "id": "animal_friendship",
@@ -2497,8 +2497,8 @@
   "concentration": false,
   "ritual": true,
   "duration_rounds": 0,
-  "summary": "Learn a touched magic item's properties and how to use it, or the spells affecting a creature or object.",
-  "combat": null
+  "summary": "Learn a touched magic item's properties and how to use it (pick one of yours or an ally's within 5 ft): what it is, its charges, whether it needs attunement. It sees through an illusion hiding what an item is.",
+  "combat": {"target": "self", "special": "identify"}
  },
  {
   "id": "illusory_script",
@@ -3011,7 +3011,7 @@
   "ritual": true,
   "duration_rounds": 600,
   "summary": "A 3-ft floating disk that carries up to 500 lb follows you for 1 hour.",
-  "combat": null
+  "combat": {"target": "point", "special": "floating_disk"}
  },
  {
   "id": "thunderous_smite",

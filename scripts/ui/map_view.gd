@@ -448,6 +448,21 @@ func _draw() -> void:
 				draw_circle(dr.get_center(), CELL * 0.38, dcol)
 				draw_arc(dr.get_center(), CELL * 0.38, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.8), 2)
 				draw_string(ThemeDB.fallback_font, dr.position + Vector2(3, CELL - 5), "Duplicate", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
+	# Armory chat 13: a crystal ball's invisible sensor, beside the creature it follows. Drawn for the DM and the
+	# scryer, and as a luminous orb for those whose creatures see invisible things.
+	var me := Session.my_peer()
+	var see_inv := false
+	for cc in state.get("combatants", {}).values():
+		if int(cc.get("owner", 1)) == me and Inventory.WM.sees_invisible(cc):
+			see_inv = true
+	for sn in Inventory.WM.sensors(state):
+		var sp: Vector2i = sn.pos
+		if not (me == 1 or int(sn.owner) == me or (see_inv and _shown(sp))):
+			continue
+		var sc := cell_rect(sp).get_center() + Vector2(CELL * 0.32, -CELL * 0.32)
+		draw_circle(sc, 7.0, Color(0.8, 0.9, 1.0, 0.35))
+		draw_circle(sc, 4.0, Color(0.95, 0.98, 1.0, 0.85))
+		draw_arc(sc, 9.0, 0, TAU, 20, Color(0.7, 0.85, 1.0, 0.6), 1.5)
 	# Manifest Mind (Order of Scribes): the spellbook's spectral mind, a pale glowing shape in its space.
 	for cc in state.get("combatants", {}).values():
 		for e in cc.get("effects", []):

@@ -83,6 +83,7 @@ func _builder() -> void:
 			ce.ch.skills.append(s)
 	ce._rebuild()
 	var lim := Progression.expertise_limit(ce.ch)
+	ce.ch.alignment = "ng"   # the alignment picker is required too (alignment_test covers it)
 	ce._save()
 	check(lim > 0 or CharacterStore.list_characters().size() == before + 1, "builder saves a complete sheet")
 	if str(ce.ch.get("id", "")) != "":

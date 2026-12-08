@@ -336,6 +336,50 @@
   "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#c8a86a"
  },
  {
+  "id": "draft_horse", "name": "Draft Horse", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.25, "xp": 50,
+  "ac": 10, "ac_note": "", "hp": 19, "hit_dice": "3d10+3", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 18, "dex": 10, "con": 12, "int": 2, "wis": 11, "cha": 7},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Hooves", "kind": "melee", "to_hit": 6, "reach": 5, "damage": [{"dice": "2d4+4", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#7a6248"
+ },
+ {
+  "id": "elephant", "name": "Elephant", "size": "huge", "type": "beast", "alignment": "unaligned", "cr": 4, "xp": 1100,
+  "ac": 12, "ac_note": "natural armor", "hp": 76, "hit_dice": "8d12+24", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 22, "dex": 9, "con": 17, "int": 3, "wis": 11, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 10", "languages": "—",
+  "traits": [
+   {"name": "Trampling Charge", "desc": "If it moves at least 20 ft straight toward a creature and then hits it with a gore attack on the same turn, the target makes a DC 12 STR save or is knocked prone. If the target is prone, the elephant can make one stomp attack against it as a bonus action. (The DM applies it.)"}
+  ],
+  "actions": [
+   {"name": "Gore", "kind": "melee", "to_hit": 8, "reach": 5, "damage": [{"dice": "3d8+6", "type": "piercing"}]},
+   {"name": "Stomp", "kind": "melee", "to_hit": 8, "reach": 5, "damage": [{"dice": "3d10+6", "type": "bludgeoning"}], "note": "One prone creature only."}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a8a8a"
+ },
+ {
+  "id": "rhinoceros", "name": "Rhinoceros", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 2, "xp": 450,
+  "ac": 11, "ac_note": "natural armor", "hp": 45, "hit_dice": "6d10+12", "speed": 40, "fly": 0, "swim": 0, "climb": 0,
+  "scores": {"str": 21, "dex": 8, "con": 15, "int": 2, "wis": 12, "cha": 6},
+  "prof": 2, "saves": {}, "skills": {},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 11", "languages": "—",
+  "traits": [
+   {"name": "Charge", "desc": "If it moves at least 20 ft straight toward a target and then hits it with a gore attack on the same turn, the target takes an extra 2d8 bludgeoning damage and makes a DC 15 STR save or is knocked prone. (The DM applies it.)"}
+  ],
+  "actions": [
+   {"name": "Gore", "kind": "melee", "to_hit": 7, "reach": 5, "damage": [{"dice": "2d8+5", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8d8478"
+ },
+ {
   "id": "elk", "name": "Elk", "size": "large", "type": "beast", "alignment": "unaligned", "cr": 0.25, "xp": 50,
   "ac": 10, "ac_note": "", "hp": 13, "hit_dice": "2d10+2", "speed": 50, "fly": 0, "swim": 0, "climb": 0,
   "scores": {"str": 16, "dex": 10, "con": 12, "int": 2, "wis": 10, "cha": 6},
@@ -350,5 +394,50 @@
    {"name": "Hooves", "kind": "melee", "to_hit": 5, "reach": 5, "damage": [{"dice": "2d4+3", "type": "bludgeoning"}], "desc": "Against a prone creature only."}
   ],
   "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a6a3a"
+ },
+ {
+  "id": "quaal_roc", "name": "Feather Token Roc", "size": "gargantuan", "type": "monstrosity", "alignment": "unaligned", "cr": 0, "xp": 0,
+  "ac": 15, "ac_note": "natural armor", "hp": 248, "hit_dice": "16d20+80", "speed": 20, "fly": 120, "swim": 0, "climb": 0,
+  "scores": {"str": 28, "dex": 10, "con": 20, "int": 3, "wis": 10, "cha": 9},
+  "prof": 4, "saves": {"dex": 4, "con": 9, "wis": 4, "cha": 3}, "skills": {"perception": 4},
+  "resist": [], "immune": [], "vulnerable": [], "condition_immune": [],
+  "senses": "passive Perception 14", "languages": "—",
+  "traits": [
+   {"name": "Feather Token", "desc": "Made by Quaal's Feather Token (Bird): it has a roc's statistics, obeys simple commands and can't attack. It carries up to 500 lb at full speed (1,000 lb at half) and disappears after a day or at 0 hit points."},
+   {"name": "Keen Sight", "desc": "Advantage on Perception checks that rely on sight.", "tag": "keen_senses"}
+  ],
+  "actions": [],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#d86fb0"
+ },
+ {
+  "id": "djinni", "name": "Djinni", "size": "large", "type": "elemental", "alignment": "chaotic good", "cr": 11, "xp": 7200,
+  "ac": 17, "ac_note": "natural armor", "hp": 161, "hit_dice": "14d10+84", "speed": 30, "fly": 90, "swim": 0, "climb": 0, "hover": true,
+  "scores": {"str": 21, "dex": 15, "con": 22, "int": 15, "wis": 16, "cha": 20},
+  "prof": 4, "saves": {"dex": 6, "wis": 7, "cha": 9}, "skills": {},
+  "resist": [], "immune": ["lightning", "thunder"], "vulnerable": [], "condition_immune": [],
+  "senses": "darkvision 120 ft., passive Perception 13", "languages": "Auran, Common",
+  "traits": [
+   {"name": "Elemental Demise", "desc": "If the djinni dies, its body disintegrates into a warm breeze, leaving only equipment it was wearing or carrying."}
+  ],
+  "actions": [
+   {"name": "Multiattack", "kind": "multiattack", "sequence": ["Scimitar", "Scimitar", "Scimitar"], "desc": "Three scimitar attacks."},
+   {"name": "Scimitar", "kind": "melee", "to_hit": 9, "reach": 5, "damage": [{"dice": "2d6+5", "type": "slashing"}, {"dice": "1d6", "type": "lightning"}]},
+   {"name": "Create Whirlwind", "kind": "save", "save": "str", "dc": 18, "area": {"shape": "emanation", "size": 5}, "damage": [{"dice": "3d8", "type": "bludgeoning"}], "half_on_save": true, "recharge": 5, "condition": "prone", "desc": "A whirlwind of air: each creature within 5 ft takes bludgeoning damage and is knocked prone on a failure; half damage on a success."}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#6fc6e8"
+ },
+ {
+  "id": "apparatus_of_kwalish", "name": "Apparatus of Kwalish", "size": "large", "type": "construct", "alignment": "unaligned", "cr": 5, "xp": 1800,
+  "ac": 20, "ac_note": "", "hp": 200, "hit_dice": "16d10+112", "speed": 30, "fly": 0, "swim": 30, "climb": 0,
+  "scores": {"str": 20, "dex": 10, "con": 16, "int": 1, "wis": 10, "cha": 1},
+  "prof": 3, "saves": {}, "skills": {},
+  "resist": [], "immune": ["poison", "psychic"], "vulnerable": [], "condition_immune": ["blinded", "charmed", "deafened", "frightened", "paralyzed", "petrified", "poisoned", "stunned"],
+  "senses": "blindsight 120 ft, passive Perception 10", "languages": "—",
+  "traits": [],
+  "actions": [
+   {"name": "Multiattack", "kind": "multiattack", "sequence": ["Claw", "Claw"], "desc": "Two claw attacks."},
+   {"name": "Claw", "kind": "melee", "to_hit": 7, "reach": 5, "damage": [{"dice": "2d6+5", "type": "bludgeoning"}]}
+  ],
+  "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#8a8f98"
  }
 ]

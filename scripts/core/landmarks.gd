@@ -80,6 +80,10 @@ static func in_cell(st: Dictionary, gc: Vector2i) -> Dictionary:
 
 static func _place(st: Dictionary, gc: Vector2i) -> Dictionary:
 	var sd := Adventure._seed(st)
+	# Armory chat 21: a landmark the DM placed (World Painter) is this cell's one.
+	var pl := PlacePaint.landmark_in_cell(st, gc)
+	if not pl.is_empty():
+		return _painted(st, gc, pl)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([sd, gc.x, gc.y, "landmark"])
 	if rng.randf() >= CHANCE:
@@ -117,6 +121,37 @@ static func _place(st: Dictionary, gc: Vector2i) -> Dictionary:
 		return out
 	return {}
 
+## The landmark the DM placed in cell gc (PlacePaint record pl), centred on the click inside its region; {} where it can't
+## stand (a town's region, the first map: the warnings say so). "painted": the record's id.
+static func _painted(st: Dictionary, gc: Vector2i, pl: Dictionary) -> Dictionary:
+	var R := Adventure.REGION
+	var w: Vector2 = pl.w
+	var r := Adventure._region_of(Adventure._chunk_of(w))
+	if Adventure.region_town(st, r) != Adventure.NO_TOWN or r == Adventure._region_of(Adventure.first_town(st)):
+		return {}
+	var ck := Adventure._chunk_of(w) - Vector2i(N / 2, N / 2)
+	ck.x = clampi(ck.x, r.x * R, r.x * R + R - N)
+	ck.y = clampi(ck.y, r.y * R, r.y * R + R - N)
+	for dy in N:
+		for dx in N:
+			var c := ck + Vector2i(dx, dy)
+			if Adventure._over_first(st, c) or Adventure._start_site(st, c) != "":
+				return {}
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Adventure._seed(st), gc.x, gc.y, "landmark", str(pl.id)])
+	var rect := Rect2i(ck * CHUNK, Vector2i(N, N) * CHUNK)
+	var kind := str(pl.kind)
+	var out := {"key": "%d,%d" % [gc.x, gc.y], "kind": kind, "ck": [ck.x, ck.y], "n": N, "rect": rect, "region": [r.x, r.y],
+		"height": int(KINDS[kind].height), "foot": [N * CHUNK, N * CHUNK], "biome": Adventure.biome_at(st, Vector2(rect.get_center())), "painted": str(pl.id)}
+	out.name = _name(kind, rng)
+	if str(pl.get("name", "")) != "":
+		out.name = str(pl.name)
+	var sides: Array = [ck + Vector2i(-1, rng.randi_range(0, N - 1)), ck + Vector2i(N, rng.randi_range(0, N - 1)),
+		ck + Vector2i(rng.randi_range(0, N - 1), -1), ck + Vector2i(rng.randi_range(0, N - 1), N)]
+	StructureBuilder.shuffle(sides, rng)
+	out.companions = sides.map(func(c): return [c.x, c.y])
+	return out
+
 static func _name(kind: String, rng: RandomNumberGenerator) -> String:
 	match kind:
 		"giant_tree": return str(NameGen.pick(rng, TREE_NAMES))
@@ -130,6 +165,10 @@ static func _name(kind: String, rng: RandomNumberGenerator) -> String:
 static func _region_free(st: Dictionary, r: Vector2i) -> bool:
 	if r == Adventure._region_of(Adventure._chunk_of(Adventure._home(st))) or r == Adventure._region_of(Adventure.first_town(st)):
 		return false
+	if WorldSpec.quiet_region(st, r):
+		return false
+	if PlacePaint.blocks(st, r, "landmark"):
+		return false   # (armory chat 21: a painted town, lair or mine holds it)
 	if Adventure.region_town(st, r) != Adventure.NO_TOWN:
 		return false
 	var lrng := RandomNumberGenerator.new()

@@ -1,5 +1,16 @@
 class_name Inventory
 extends RefCounted
+
+const RR := preload("res://scripts/core/rings_rods.gd")   # armory chat 9: rings and rods
+const WS := preload("res://scripts/core/wands_staffs.gd")   # armory chat 10: wands and staffs
+const WW := preload("res://scripts/core/wondrous_worn.gd")   # armory chat 11: worn wondrous items, manuals, ioun stones
+const WT := preload("res://scripts/core/wondrous_tools.gd")   # armory chat 12: wondrous travel and tools
+const TC := preload("res://scripts/core/tasha_items.gd")   # armory chat 16: Tasha items (focuses, shards, tattoos, artifacts)
+const XG := preload("res://scripts/core/xgte_items.gd")   # armory chat 15: Xanathar common magic items
+const WM := preload("res://scripts/core/wondrous_summons.gd")   # armory chat 13: wondrous summons and spellwork
+const CS := preload("res://scripts/core/cursed_sentient.gd")   # armory chat 14: curses, sentient items, the Bag of Devouring
+const AF := preload("res://scripts/core/artifacts.gd")   # armory chat 14: talismans, the sphere, the Deck of Many Things, artifacts
+const FN := preload("res://scripts/core/final_items.gd")   # armory chat 17: the last DMG and TCoE items the audit found
 ## Characters' belongings under the 2014 rules: coins, gear, equipped weapons and armor, magic items and
 ## attunement, carrying capacity and encumbrance, shops, and the items a character can use in a fight.
 ##
@@ -35,9 +46,9 @@ const TINKER := {"light": "sheds dim light 5 ft", "message": "plays a recorded m
 ## Armor Modifications (Armorer 9th): infusions the arcane armor's special weapon (gauntlets or launcher) can carry.
 const PART_INFUSIONS := ["enhanced_weapon", "radiant_weapon", "repeating_shot"]
 ## DMG p.141: one cloak, pair of boots, gloves or bracers, headwear, amulet, belt and pair of eyewear; two rings.
-const SLOT_MAX := {"ring": 2, "cloak": 1, "hands": 1, "head": 1, "neck": 1, "belt": 1, "boots": 1, "eyes": 1}
-const SLOT_NAMES := {"ring": "rings", "cloak": "a cloak", "hands": "gloves or bracers", "head": "headwear", "neck": "an amulet",
-	"belt": "a belt", "boots": "boots", "eyes": "eyewear"}
+const SLOT_MAX := {"ring": 2, "cloak": 1, "arms": 1, "robe": 1, "hands": 1, "head": 1, "neck": 1, "belt": 1, "boots": 1, "eyes": 1}
+const SLOT_NAMES := {"rod": "a rod", "ring": "rings", "cloak": "a cloak", "hands": "gloves or bracers", "head": "headwear", "neck": "an amulet",
+	"belt": "a belt", "boots": "boots", "eyes": "eyewear", "arms": "bracers", "robe": "a robe"}
 const RARITIES := ["common", "uncommon", "rare", "very_rare", "legendary"]
 const RARITY_COLORS := {"common": "#d8d0bd", "uncommon": "#5cc892", "rare": "#4aa3ff", "very_rare": "#b07cff", "legendary": "#ff9c40"}
 ## PHB p.143: starting wealth by class, [d4s, multiplier]. Artificer: Tasha's Cauldron.
@@ -86,6 +97,11 @@ const SHOPS := {
 	"alchemist": {"name": "Alchemist & Apothecary", "blurb": "Potions of healing, acid, alchemist's fire, antitoxin, holy water, healer's kits."},
 	"magic": {"name": "Magic Shop", "blurb": "Magic items up to the rarity you allow."},
 	"everything": {"name": "Grand Bazaar", "blurb": "Every mundane item in the Player's Handbook."},
+	# Armory chat 5: animals, tack, barding and drawn vehicles (a town stable), and boats and ships (a coastal town's docks).
+	"stable": {"name": "Stable", "blurb": "Mounts and draft animals, tack, barding, carts and wagons (PHB p.157)."},
+	"docks": {"name": "Shipwright", "blurb": "Rowboats, keelboats and ships, crewed and ready at the pier (PHB p.157)."},
+	# Armory chat 29: siege engines (DMG p.255-256), rolled out beside the buyer (cannons only with firearms on).
+	"siege": {"name": "Siege Works", "blurb": "Ballistas, mangonels, trebuchets, rams, cauldrons and siege towers (DMG p.255)."},
 }
 const DAMAGE_CHOICES := ["acid", "cold", "fire", "force", "lightning", "necrotic", "poison", "psychic", "radiant", "thunder"]
 
@@ -97,8 +113,153 @@ static func def(entry: Dictionary) -> Dictionary:
 static func base_def(entry: Dictionary) -> Dictionary:
 	return Data.item(str(entry.get("base", "")))
 
+## DMG optional firearms and explosives (armory chat 6). Off unless the DM ticks "Firearms and gunpowder"
+## (state.firearms; Session keeps this flag in step): off, none are sold, found as loot or crafted.
+static var firearms_on := false
+
+## Armory chat 19 (poll): maps of the land round a town, sold in Adventure towns' general stores (and lizardfolk
+## traders) unless the DM turns "Maps for sale" off (state.shop_maps, on unless off; Session keeps this in step).
+## Reading one marks its land on the 🌍 Map (PlanetView.read_map).
+static var maps_on := true
+const MAP_IDS := ["map_local", "map_region", "map_land"]
+
+## Pistols, muskets, their bullets, bombs and gunpowder (data/items_firearms.json).
+static func is_firearm(d: Dictionary) -> bool:
+	return bool(d.get("firearm", false))
+
 static func is_magic(d: Dictionary) -> bool:
 	return str(d.get("kind", "")) == "magic"
+
+# ================================================================ identifying magic items (DMG p.136)
+# Armory chat 8. A magic item found as loot is unknown ("unid": true on its entry) until a character learns what
+# it is: a sip tells what a potion or oil does, a short rest spent handling the item (one item per character per
+# rest, the same focus attunement takes), or the identify spell. Bought, crafted, given and starting items are
+# known. Spell scrolls and spellbooks are read, so they are never unknown. The DM's "Found magic items are
+# unknown" switch (state.unknown_items, on unless the DM turns it off) is mirrored here like firearms_on.
+# Disguised items carry "looks_like" ids in their data: the Potion of Poison passes for a healing (or other
+# helpful) potion until an identify spell shows it ("revealed" on the entry); Dust of Sneezing and Choking
+# ("fools_identify") passes for Dust of Disappearance even then.
+static var identify_on := true
+
+## The colour a not-yet-identified magic item shows in (its rarity is part of what isn't known yet).
+const UNKNOWN_COLOR := "#c9b8e8"
+## What an unknown worn item looks like, by its slot.
+const SLOT_LOOK := {"cloak": "cloak", "boots": "pair of boots", "hands": "pair of gloves", "head": "circlet", "neck": "amulet", "belt": "belt", "eyes": "pair of lenses", "ring": "ring", "arms": "pair of bracers", "robe": "robe"}
+
+## Whether the party doesn't know yet what magic item `entry` is.
+static func unknown(entry: Dictionary) -> bool:
+	return identify_on and bool(entry.get("unid", false))
+
+## A magic item that can be found unknown: not a spell scroll, a spellbook or a fey charm.
+static func identifiable(d: Dictionary) -> bool:
+	return is_magic(d) and not d.has("scroll") and str(d.get("rarity", "")) != "charm"
+
+## Mark a loot entry (a loose dictionary) as found: unknown until identified, and a disguised item picks the
+## look it wears (`rng` given: the disguise is rolled; else the first look). Returns the entry.
+static func found(entry: Dictionary, rng: RandomNumberGenerator = null) -> Dictionary:
+	var d := def(entry)
+	if not identifiable(d) or entry.has("book"):
+		return entry
+	entry.unid = true
+	var looks = d.get("looks_like", [])
+	if looks is Array and not looks.is_empty() and not entry.has("disguise"):
+		entry.disguise = str(looks[rng.randi() % looks.size()]) if rng != null else str(looks[0])
+	return entry
+
+## The item id `entry` passes for: a disguised item's look until it is seen through, else its own id.
+static func seen_id(entry: Dictionary) -> String:
+	var d := def(entry)
+	var looks = d.get("looks_like", [])
+	if looks is Array and not looks.is_empty() and not entry.get("revealed", false):
+		var dg := str(entry.get("disguise", looks[0]))
+		if not Data.item(dg).is_empty():
+			return dg
+	return str(entry.get("id", ""))
+
+## The entry as it appears (a disguised item shown as what it passes for).
+static func _seen_copy(entry: Dictionary) -> Dictionary:
+	var cp := entry.duplicate()
+	cp.id = seen_id(entry)
+	cp.erase("disguise")
+	return cp
+
+## "Unknown potion", "Longsword (unknown magic)", "Unknown packet of dust"...
+static func unknown_name(entry: Dictionary) -> String:
+	var d := def(_seen_copy(entry))
+	var t := str(d.get("type", "wondrous"))
+	match t:
+		"potion": return "Unknown potion"
+		"oil": return "Unknown oil"
+		"ring": return "Unknown ring"
+		"wand": return "Unknown wand"
+		"rod": return "Unknown rod"
+		"staff": return "Unknown staff"
+		"shield": return "Shield (unknown magic)"
+		"weapon", "armor", "ammunition":
+			var b := base_def(entry)
+			if b.is_empty():
+				var ids = d.get("base_ids", [])
+				b = Data.item(str(ids[0])) if ids is Array and not ids.is_empty() else {}
+			if not b.is_empty():
+				return "%s (unknown magic)" % str(b.get("name", "Item"))
+			return "Unknown magic %s" % ("armor" if t == "armor" else "weapon")
+	var look := str(d.get("look", SLOT_LOOK.get(str(d.get("slot", "")), "trinket")))
+	return "Unknown " + look
+
+## How an unknown item can be learned.
+static func identify_hint(entry: Dictionary) -> String:
+	var t := str(def(_seen_copy(entry)).get("type", ""))
+	if t in ["potion", "oil"]:
+		return "A little taste tells you what it does (Taste: an object interaction), or study it over a short rest, or cast identify."
+	return "Spend a short rest handling it (Study: one item per rest, as attuning takes) or cast identify to learn what it is and how to use it. Until then you can carry, wear or wield it, but not use its powers."
+
+## Learn what `e` (an entry `h` carries) is. how: "taste", "study" or "identify" (only identify sees through a
+## Potion of Poison's disguise; nothing but using it shows Dust of Sneezing for what it is). A stack joins
+## the like stack it now matches. Returns the entry it ends up in.
+static func identify_entry(h: Dictionary, e: Dictionary, how := "study") -> Dictionary:
+	e.erase("unid")
+	e.erase("study")
+	var d := def(e)
+	if how == "identify" and d.has("looks_like") and not d.get("fools_identify", false):
+		e.revealed = true
+	if stackable(e):
+		for o in list(h):
+			if o != e and _same_stack(o, e):
+				o.qty = int(o.get("qty", 1)) + int(e.get("qty", 1))
+				list(h).erase(e)
+				return o
+	return e
+
+## The unknown items `h` carries, in pack order.
+static func unknown_items(h: Dictionary) -> Array:
+	return list(h).filter(func(e): return unknown(e))
+
+## A rest's focus, when no attunement change took it (DMG p.136): the item queued with Study, else the first
+## unknown item that isn't a potion or oil (those are learned by a taste), else any unknown item. Returns a line
+## for the log ("" if nothing was studied).
+static func rest_study(h: Dictionary) -> String:
+	var pick: Dictionary = {}
+	var unk := unknown_items(h)
+	for e in unk:
+		if e.get("study", false):
+			pick = e
+			break
+	if pick.is_empty():
+		for e in unk:
+			if not str(def(e).get("type", "")) in ["potion", "oil"]:
+				pick = e
+				break
+	if pick.is_empty() and not unk.is_empty():
+		pick = unk[0]
+	if pick.is_empty():
+		return ""
+	var was := display_name(pick)
+	var got := identify_entry(h, pick, "study")
+	return "studies the %s: it is %s" % [was.to_lower().trim_prefix("unknown "), _a(display_name(got))]
+
+## Whether a magic item is one the random loot, rewards and treasure tables can hand out.
+static func lootable(d: Dictionary) -> bool:
+	return is_magic(d) and not d.get("no_loot", false) and str(d.get("rarity", "")) != "charm" and str(d.get("rarity", "")) != "artifact" and not d.get("artifact", false)
 
 ## "weapon", "armor", "shield", "gear", or a magic item's type ("potion", "wondrous", "ring", "wand"...).
 static func type_of(entry: Dictionary) -> String:
@@ -137,13 +298,17 @@ static func is_shield(entry: Dictionary) -> bool:
 
 static func effects(entry: Dictionary) -> Dictionary:
 	var e = def(entry).get("effects", {})
+	if entry.get("drained", false) and e is Dictionary:
+		return {"bonus": int(e.get("bonus", 0))}   # a Staff of Power whose last charge rolled a 1: only its +2 is left
 	return e if e is Dictionary else {}
 
 static func rarity(entry: Dictionary) -> String:
 	return str(def(entry).get("rarity", ""))
 
 static func rarity_color(entry: Dictionary) -> String:
-	return str(RARITY_COLORS.get(rarity(entry), "#ece6d8"))
+	if unknown(entry):
+		return UNKNOWN_COLOR
+	return str(RARITY_COLORS.get(str(Data.item(seen_id(entry)).get("rarity", rarity(entry))), "#ece6d8"))
 
 static func needs_attunement(entry: Dictionary) -> bool:
 	var a = def(entry).get("attune", false)
@@ -158,10 +323,16 @@ static func equippable(entry: Dictionary) -> bool:
 		return false   # lit with the Light action, not equipped
 	return str(d.get("slot", "")) != ""
 
-static func display_name(entry: Dictionary) -> String:
+## truth: the item's real name even when the party doesn't know it (the DM's view, the log of what it was).
+static func display_name(entry: Dictionary, truth := false) -> String:
 	var d := def(entry)
 	if d.is_empty():
 		return Data.pretty(str(entry.get("id", "?")))
+	if not truth:
+		if unknown(entry):
+			return unknown_name(entry)
+		if seen_id(entry) != str(entry.get("id", "")):
+			return display_name(_seen_copy(entry), true)
 	var nm := str(d.get("name", entry.id))
 	# A quest item (Quests): its own name.
 	if str(entry.get("label", "")) != "":
@@ -172,6 +343,7 @@ static func display_name(entry: Dictionary) -> String:
 		nm = ("Scrivener's Scroll of %s" if str(entry.get("scriv", "")) != "" else "Scroll of %s") % str(Data.spell(str(entry.spell)).get("name", entry.spell))
 	if str(entry.get("dtype", "")) != "":
 		nm += " (%s)" % str(entry.dtype)
+	nm += FN.name_suffix(entry)   # a Scroll of Protection's kind of creature
 	if entry.get("book", null) is Array:
 		nm = ("%s's spellbook" % str(entry.owner) if str(entry.get("owner", "")) != "" else "Spellbook") + " (%d spell%s)" % [entry.book.size(), "" if entry.book.size() == 1 else "s"]
 	# Minor Conjuration (Conjuration wizard): visibly magical, gone within the hour.
@@ -228,13 +400,13 @@ static func stackable(entry: Dictionary) -> bool:
 	if d.has("charges") or entry.has("charges") or entry.has("book") or not armor_def(entry).is_empty() or is_shield(entry):
 		return false
 	if is_magic(d):
-		return str(d.get("type", "")) in ["potion", "scroll", "ammunition"]
+		return str(d.get("type", "")) in ["potion", "scroll", "ammunition"] or d.get("stack", false)
 	if d.has("effects") and d.effects.has("container"):
 		return false
 	return true
 
 static func _same_stack(a: Dictionary, b: Dictionary) -> bool:
-	for k in ["id", "base", "spell", "dtype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts", "venom", "court"]:
+	for k in ["id", "base", "spell", "dtype", "ctype", "in", "coat", "infused", "scriv", "label", "quest", "conj", "elixir", "elixir_by", "tinker", "ssi", "parts", "venom", "court", "unid", "disguise", "revealed", "drained", "map_at"]:
 		if str(a.get(k, "")) != str(b.get(k, "")):
 			return false
 	return bool(a.get("eq", false)) == bool(b.get("eq", false)) and bool(a.get("alt", false)) == bool(b.get("alt", false)) \
@@ -275,13 +447,21 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 	var e := {"id": id, "qty": qty}
 	for k in extra:
 		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest", "conj", "until", "creation",
-				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool", "venom", "price", "court"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
+				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool", "venom", "price", "court", "unid", "disguise", "revealed", "study", "drained", "strike", "map_at", "map_read",
+				"cursed", "curse", "curse_seen", "sentient", "art", "art_known", "book_ab", "siege_hp"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
+	# A magic weapon with only one possible base (the Staff of Power is a quarterstaff) fights as that weapon.
+	if not e.has("base") and d.get("base_ids", null) is Array and d.base_ids.size() == 1:
+		e.base = str(d.base_ids[0])
 	if d.has("charges") and not e.has("charges"):
 		e.charges = int(d.charges)
 		# A Necklace of Fireballs comes with 1d6 + 3 beads.
 		if str(d.get("charges_roll", "")) != "":
 			e.charges = int(Dice.roll(str(d.charges_roll)).total)
+	TC.init_entry(e, d)   # armory chat 16: a chronicle's spells, an absorbing tattoo's colour, a shard's element
+	WW.init_entry(e, d)
+	WM.init_entry(e, d)
+	AF.init_entry(e, d)   # armory chat 14: an artifact's random properties, a Deck of Many Things' cards
 	if bundle_of(d) > 1:
 		e.pcs = true   # counted in pieces (see ensure: older sheets counted bundles)
 	if bool(d.get("choose_dtype", false)) and not e.has("dtype"):
@@ -308,10 +488,17 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price", "court"]:
+	for k in ["siege_hp", "base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price", "court", "unid", "disguise", "revealed", "study", "drained", "strike", "map_at", "map_read"]:
 		if src.has(k):
 			extra[k] = src[k]
-	return add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
+	var got := add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
+	# One of a kind (not a stack): everything the entry carries comes along (cards left in a deck, beads, a curse,
+	# an artifact's properties...), but not where it was or who was attuned.
+	if not got.is_empty() and not stackable(got):
+		for k in src:
+			if not str(k) in ["uid", "qty", "eq", "att", "in", "alt", "pend", "pend_n", "att_by", "touched", "lit", "reading", "sulk", "conflict_fight_done"]:
+				got[k] = src[k].duplicate(true) if (src[k] is Dictionary or src[k] is Array) else src[k]
+	return got
 
 ## Take `qty` from the entry `uid` (the whole stack when qty <= 0). Returns what was taken, as a loose entry.
 static func take(h: Dictionary, uid: String, qty := 0) -> Dictionary:
@@ -374,7 +561,7 @@ static func transfer_coins(from: Dictionary, to: Dictionary, amt: Dictionary) ->
 static func count(h: Dictionary, id: String) -> int:
 	var n := 0
 	for e in list(h):
-		if str(e.get("id", "")) == id and str(e.get("in", "")) == "":
+		if str(e.get("id", "")) == id and (str(e.get("in", "")) == "" or WT.in_quiver(h, e)):
 			n += int(e.get("qty", 1))
 	return n
 
@@ -385,7 +572,7 @@ static func consume(h: Dictionary, id: String, qty := 1) -> bool:
 	for e in list(h).duplicate():
 		if qty <= 0:
 			break
-		if str(e.get("id", "")) != id or str(e.get("in", "")) != "":
+		if str(e.get("id", "")) != id or (str(e.get("in", "")) != "" and not WT.in_quiver(h, e)):
 			continue
 		var n := mini(qty, int(e.get("qty", 1)))
 		take(h, str(e.uid), n)
@@ -542,7 +729,8 @@ static func equipment_of(ch: Dictionary) -> Dictionary:
 		return old
 	var eq := {"armor": "", "armor_bonus": 0, "armor_name": "", "shield": false, "shield_bonus": 0, "weapons": [],
 		"weapon_bonus": 0, "weapon_bonuses": {}, "weapon_extra": {}, "weapon_magic": {}, "weapon_names": {}, "no_str_req": false, "no_stealth_dis": false,
-		"weapon_items": {}, "weapon_silver": {}, "weapon_dtype": {}, "weapon_finesse": {}, "weapon_prof_as": {}, "weapon_infused": {}}
+		"weapon_items": {}, "weapon_silver": {}, "weapon_dtype": {}, "weapon_finesse": {}, "weapon_prof_as": {}, "weapon_infused": {},
+		"weapon_thrown": {}, "weapon_speed": {}}
 	for e in ch.inventory:
 		if not e.get("eq", false) or str(e.get("in", "")) != "":
 			continue
@@ -583,6 +771,11 @@ static func equipment_of(ch: Dictionary) -> Dictionary:
 						eq.weapon_dtype[wid] = str(fx.dtype)
 					if fx.get("finesse", false):
 						eq.weapon_finesse[wid] = true
+					# A Dwarven Thrower can be thrown; a Scimitar of Speed attacks again as a bonus action.
+					if fx.get("thrown", null) is Dictionary:
+						eq.weapon_thrown[wid] = fx.thrown.duplicate()
+					if fx.get("bonus_attack", false):
+						eq.weapon_speed[wid] = true
 					if fx.get("prof_as", []) is Array and not fx.get("prof_as", []).is_empty():
 						eq.weapon_prof_as[wid] = fx.prof_as.duplicate()
 			continue
@@ -596,6 +789,7 @@ static func equipment_of(ch: Dictionary) -> Dictionary:
 				eq.armor_bonus = int(fx.get("bonus", 0))
 				eq.no_str_req = bool(fx.get("no_str_req", false))
 				eq.no_stealth_dis = bool(fx.get("no_stealth_dis", false))
+				eq.armor_prof_grant = bool(fx.get("prof_armor", false))
 			continue
 		if is_shield(e):
 			eq.shield = true
@@ -618,6 +812,10 @@ static func active(entry: Dictionary) -> bool:
 		return false
 	if equippable(entry) and not entry.get("eq", false):
 		return false
+	# Armory chat 11: an ioun stone only works orbiting its owner's head; a Helm of Brilliance with no gems is plain metal.
+	var d0 := def(entry)
+	if (d0.get("ioun", false) or d0.get("gems", false)) and not WW.works(entry, d0):
+		return false
 	return true
 
 ## Everything the active magic items add to a character, merged:
@@ -625,7 +823,7 @@ static func active(entry: Dictionary) -> bool:
 ##   set_score {ability: score}, resist [types], tags [names], init_adv.
 static func magic_mods(ch: Dictionary) -> Dictionary:
 	var out := {"ac": 0, "ac_unarmored": 0, "saves": 0, "checks": 0, "passive": 0, "darkvision": 0, "speed_min": 0,
-		"spell_attack": 0, "spell_dc_warlock": 0, "set_score": {}, "resist": [], "tags": [], "init_adv": false, "items": []}
+		"spell_attack": 0, "spell_dc": 0, "spell_dc_warlock": 0, "set_score": {}, "resist": [], "immune": [], "vulnerable": [], "tags": [], "init_adv": false, "items": [], "hp_level": 0}
 	if not ch.get("inventory", null) is Array:
 		return out
 	for e in ch.inventory:
@@ -633,11 +831,39 @@ static func magic_mods(ch: Dictionary) -> Dictionary:
 		if not is_magic(d) or not active(e):
 			continue
 		var fx := effects(e)
+		CS.collect(e, out)   # armory chat 14: a curse woken on attunement, an artifact's properties
 		if fx.is_empty():
 			continue
 		out.items.append(display_name(e))
-		for k in ["ac", "ac_unarmored", "saves", "checks", "passive", "spell_attack", "spell_dc_warlock"]:
+		# A Talisman of Pure Good or Ultimate Evil: a holy symbol giving +2 to spell attacks for a cleric or paladin.
+		var sac = fx.get("spell_attack_cls", null)
+		if sac is Dictionary:
+			for cid in str(sac.get("cls", "")).split("|"):
+				if Rules.class_level(ch, cid) > 0 or int(ch.get("class_levels", {}).get(cid, 0)) > 0:
+					out.spell_attack = int(out.spell_attack) + int(sac.get("n", 2))
+					break
+		WW.collect(e, fx, out)   # armory chat 11: add20 scores, proficiency, climbing, gems, absorbing stones
+		WT.collect(e, fx, out)   # armory chat 12: gloves that swim
+		TC.collect(e, fx, out)   # armory chat 16: ki save DC bonus, implanted teeth
+		for k in ["ac", "ac_unarmored", "saves", "checks", "passive", "spell_attack", "spell_dc", "spell_dc_warlock"]:
 			out[k] = int(out[k]) + int(fx.get(k, 0))
+		out.hp_level = int(out.hp_level) + int(fx.get("hp_level", 0))   # a Berserker Axe: +1 hit point per level
+		# Rings: a swimming or flying speed, and what a ring of elemental command gives once its bearer helped slay an elemental.
+		out.swim = maxi(int(out.get("swim", 0)), int(fx.get("swim", 0)))
+		out.fly = maxi(int(out.get("fly", 0)), int(fx.get("fly", 0)))
+		var sl = fx.get("slain", null)
+		if sl is Dictionary and e.get("slain", false):
+			out.swim = maxi(int(out.swim), int(sl.get("swim", 0)))
+			out.fly = maxi(int(out.fly), int(sl.get("fly", 0)))
+			for r in sl.get("resist", []):
+				if not r in out.resist:
+					out.resist.append(r)
+			for r in sl.get("immune", []):
+				if not r in out.immune:
+					out.immune.append(r)
+			for t in sl.get("tags", []):
+				if not t in out.tags:
+					out.tags.append(t)
 		out.darkvision = maxi(int(out.darkvision), int(fx.get("darkvision", 0)))
 		out.speed_min = maxi(int(out.speed_min), int(fx.get("speed_min", 0)))
 		if fx.get("init_adv", false):
@@ -649,6 +875,12 @@ static func magic_mods(ch: Dictionary) -> Dictionary:
 		for r in fx.get("resist", []):
 			if not r in out.resist:
 				out.resist.append(r)
+		for r in fx.get("immune", []):
+			if not r in out.immune:
+				out.immune.append(r)
+		for r in fx.get("vulnerable", []):
+			if not r in out.vulnerable:
+				out.vulnerable.append(r)
 		if fx.get("resist_choice", false) and str(e.get("dtype", "")) != "" and not str(e.dtype) in out.resist:
 			out.resist.append(str(e.dtype))
 		for t in fx.get("tags", []):
@@ -656,7 +888,55 @@ static func magic_mods(ch: Dictionary) -> Dictionary:
 				out.tags.append(t)
 		if int(fx.get("speed_min", 0)) > 0 and not "striding" in out.tags:
 			out.tags.append("striding")
+	# A Hammer of Thunderbolts is only at full power while its wielder also wears a Belt of Giant Strength and
+	# Gauntlets of Ogre Power (both attuned): Strength +4 (30 at most) and the "giants_bane" tag.
+	var hammer: Dictionary = {}
+	var belt := false
+	var gauntlets := false
+	for e in ch.inventory:
+		if not active(e) or not e.get("att", false):
+			continue
+		var did := str(def(e).get("id", ""))
+		if effects(e).has("giants_bane") and e.get("eq", false):
+			hammer = effects(e).giants_bane
+		elif did.begins_with("belt_of_") and did.ends_with("giant_strength"):
+			belt = true
+		elif did == "gauntlets_of_ogre_power":
+			gauntlets = true
+	if not hammer.is_empty() and belt and gauntlets:
+		if not out.has("add_score"):
+			out.add_score = {}
+		out.add_score["str"] = int(out.add_score.get("str", 0)) + int(hammer.get("str", 4))
+		out.tags.append("giants_bane")
 	return out
+
+## Armory chat 14: why `op` can't be done to a cursed item its owner is attuned to, or to a grafted artifact ("" when
+## it can). A weapon can still be sheathed; armor, a shield or a worn thing can't come off; nothing can be dropped,
+## sold, given, packed or let go of. Remove Curse (break_curses) ends the attunement and the lock with it.
+static func lock_problem(h: Dictionary, op: Dictionary) -> String:
+	var kind := str(op.get("op", ""))
+	var e := find(h, str(op.get("uid", "")))
+	if kind == "equip" and op.get("on", true) and not e.is_empty():
+		# Putting on other armor or another shield would take the locked one off.
+		for o in list(h):
+			if o != e and o.get("eq", false) and CS.lock_reason(o) != "" and ((not armor_def(e).is_empty() and not armor_def(o).is_empty()) or (is_shield(e) and is_shield(o))):
+				return CS.lock_reason(o)
+		return ""
+	if e.is_empty():
+		return ""
+	var why := CS.lock_reason(e)
+	if why == "":
+		return ""
+	match kind:
+		"equip":
+			if not op.get("on", true) and weapon_def(e).is_empty() and type_of(e) != "weapon":
+				return why
+		"attune":
+			if not op.get("on", true):
+				return why
+		"drop", "move", "sell", "wset", "give", "stash":
+			return why
+	return ""
 
 static func attuned_count(h: Dictionary) -> int:
 	return list(h).filter(func(e): return e.get("att", false)).size()
@@ -717,10 +997,15 @@ static func rest_attune(h: Dictionary, info := {}) -> String:
 
 ## Why `who` (a sheet or a combatant) can't attune to `entry` ("" if it can). info: {"casting": bool, "class_levels": {}}.
 static func attune_problem(h: Dictionary, entry: Dictionary, info: Dictionary) -> String:
+	if unknown(entry):
+		return "You don't know what it is yet: study it over a short rest, or cast identify."
 	if not needs_attunement(entry):
 		return "It doesn't need attunement."
 	if entry.get("att", false):
 		return ""
+	# Armory chat 14: a Book of Exalted Deeds or Vile Darkness is attuned by 80 hours of study, not a rest.
+	if def(entry).get("art", {}) is Dictionary and def(entry).get("art", {}).has("book") and not info.get("book", false):
+		return "Attuning to it takes 80 hours of study over no more than 10 days: use Study the Book."
 	# Changes already queued for the next rests count as made.
 	var pending := 0
 	for o in queued(h):
@@ -732,12 +1017,49 @@ static func attune_problem(h: Dictionary, entry: Dictionary, info: Dictionary) -
 	# Use Magic Device (Thief 13th): no class, race or level requirement stops the thief.
 	if req is String and info.get("umd", false):
 		return ""
+	# Armory chat 13: "a|b;align:x,y" — a class from the list and one of the alignments (Robe of the Archmagi).
+	if req is String and ";" in req:
+		for part in str(req).split(";"):
+			var why := _attune_req(str(part), info)
+			if why != "":
+				return why
+		return ""
+	if req is String and req.begins_with("align:") and "," in req:
+		return _attune_req(str(req), info)
+	# A Sword of Answering ("align:lg"): only a creature of the sword's alignment (Rules alignment codes).
+	if req is String and req.begins_with("align:"):
+		var want: String = str(req).substr(6)
+		if str(info.get("alignment", "")) != want:
+			return "Only a %s creature can attune to it." % Rules.alignment_name(want).to_lower()
+		return ""
+	if req is String and "|" in req:
+		# "cleric|druid|paladin": any one of these classes.
+		for cid in req.split("|"):
+			if int(info.get("class_levels", {}).get(cid, 0)) > 0:
+				return ""
+		return "Only a %s can attune to it." % req.replace("|", ", ")
 	if req is String:
 		if req == "spellcaster" and not info.get("casting", false):
 			return "Only a spellcaster can attune to it."
 		if req != "spellcaster" and int(info.get("class_levels", {}).get(req, 0)) <= 0:
 			return "Only a %s can attune to it." % req
 	return ""
+
+## One part of a compound attunement requirement: "align:lg,ng,cg" (any of these alignments) or "a|b|c" (any of
+## these classes). "" when `info` meets it.
+static func _attune_req(req: String, info: Dictionary) -> String:
+	if req.begins_with("align:"):
+		var want: Array = Array(req.substr(6).split(","))
+		if not Rules.alignment_code(info.get("alignment", "")) in want:
+			var names: Array = []
+			for w in want:
+				names.append(Rules.alignment_name(w).to_lower())
+			return "Only a %s creature can attune to it." % " or ".join(names)
+		return ""
+	for cid in req.split("|"):
+		if int(info.get("class_levels", {}).get(cid, 0)) > 0:
+			return ""
+	return "Only a %s can attune to it." % req.replace("|", ", ")
 
 ## The tools a character is proficient with (item ids, and vehicles): class, background and race grants with the
 ## player's picks, plus any extras the sheet lists in "tools". See Crafting.tool_profs.
@@ -752,7 +1074,8 @@ static func has_item(c: Dictionary, id: String) -> bool:
 static func combatant_info(c: Dictionary) -> Dictionary:
 	# Magic Item Savant (artificer 14th) ignores every class, race, spell and level requirement, like Use Magic Device.
 	return {"casting": not c.get("casting", []).is_empty() and c.get("casting", []).any(func(e): return str(e.get("class", "")) != "race"),
-		"class_levels": c.get("class_levels", {}), "umd": c.get("features", {}).has("use_magic_device") or c.get("features", {}).has("magic_item_savant")}
+		"class_levels": c.get("class_levels", {}), "alignment": str(c.get("alignment", "")),
+		"umd": c.get("features", {}).has("use_magic_device") or c.get("features", {}).has("magic_item_savant")}
 
 ## Called by the engine after a short or long rest: each PC's next queued attunement change happens.
 static func rest_attunements(eng: CombatEngine) -> void:
@@ -763,8 +1086,15 @@ static func rest_attunements(eng: CombatEngine) -> void:
 		if line != "":
 			eng.log_line("[color=#c8a0ff]✦ During the rest %s %s.[/color]" % [eng.nm(c), line])
 			c.gear_dirty = true
+			CS.sync_attune(eng, c)   # armory chat 14: curses wake, artifacts graft, sentient items speak
 			if not queued(c).is_empty():
 				eng.log_line("[color=#a59cb5]  (%d more attunement change%s wait for the next rest.)[/color]" % [queued(c).size(), "" if queued(c).size() == 1 else "s"])
+		else:
+			# Armory chat 8: a rest not spent on attunement is spent handling an unknown magic item (DMG p.136).
+			var learn := rest_study(c)
+			if learn != "":
+				eng.log_line("[color=#c8a0ff]✦ During the rest %s %s.[/color]" % [eng.nm(c), learn])
+				c.gear_dirty = true
 
 ## The information attune_problem needs, for a character sheet.
 static func sheet_info(ch: Dictionary) -> Dictionary:
@@ -780,7 +1110,7 @@ static func sheet_info(ch: Dictionary) -> Dictionary:
 			umd = true
 		if str(c.id) == "artificer" and int(c.level) >= 14:
 			umd = true   # Magic Item Savant
-	return {"casting": casting, "class_levels": cl, "umd": umd}
+	return {"casting": casting, "class_levels": cl, "umd": umd, "alignment": Rules.alignment_code(ch.get("alignment", ""))}
 
 ## Why `entry` can't be equipped right now ("" if it can). Equipping armor or a shield swaps out the old one.
 static func equip_problem(h: Dictionary, entry: Dictionary, in_combat: bool) -> String:
@@ -803,6 +1133,8 @@ static func equip_problem(h: Dictionary, entry: Dictionary, in_combat: bool) -> 
 ## weapon 2, and a stack of two or more light weapons 2 (one in each hand). Anything else 0.
 static func hands_of(e: Dictionary) -> int:
 	if is_shield(e):
+		if e.get("anim", false):
+			return 0   # an Animated Shield hovers beside you
 		return 1
 	var w := weapon_def(e)
 	if w.is_empty():
@@ -1010,6 +1342,10 @@ static func fix_hands(h: Dictionary) -> bool:
 static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 	var in_combat: bool = ctx.get("in_combat", false)
 	var free: bool = ctx.get("free", false)
+	if not free:
+		var locked := lock_problem(h, op)
+		if locked != "":
+			return locked
 	match str(op.get("op", "")):
 		"equip":
 			var e := find(h, str(op.get("uid", "")))
@@ -1036,6 +1372,30 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 				e.erase("alt")
 				make_room(h, e, false)
 			e.eq = true
+			return ""
+		"taste":
+			# Armory chat 8 (DMG p.136): a little taste tells what a potion (or oil) does.
+			var e := find(h, str(op.get("uid", "")))
+			if e.is_empty():
+				return "That item is gone."
+			if not str(def(_seen_copy(e)).get("type", "")) in ["potion", "oil"]:
+				return "Only a potion or an oil can be tasted."
+			if not unknown(e):
+				return "You already know what it is."
+			identify_entry(h, e, "taste")
+			return ""
+		"study":
+			# Queue (or call off) the unknown item the next rest is spent handling.
+			var e := find(h, str(op.get("uid", "")))
+			if e.is_empty():
+				return "That item is gone."
+			if not unknown(e):
+				return "You already know what it is."
+			var on: bool = op.get("on", true)
+			for o in list(h):
+				o.erase("study")
+			if on:
+				e.study = true
 			return ""
 		"wset":
 			var e := find(h, str(op.get("uid", "")))
@@ -1124,13 +1484,27 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 			var bag := find(h, into)
 			if bag.is_empty() or container_cap(bag) <= 0 or bag == e:
 				return "That isn't a container."
+			if bool(effects(bag).get("quiver", false)) and not WT.quiver_takes(e):
+				return "The quiver holds only arrows and the like, javelins and long weapons."
 			if container_cap(e) > 0:
-				return "Putting a bag of holding inside another extradimensional space tears both open (DMG). Don't."
+				# Armory chat 12 (DMG): one extradimensional space inside another tears both open.
+				h.rift = {"a": display_name(e), "b": display_name(bag)}
+				for gone in [e, bag]:
+					for inner in list(h).duplicate():
+						if str(inner.get("in", "")) == str(gone.uid):
+							take(h, str(inner.uid), int(inner.get("qty", 1)))
+				take(h, str(e.uid), int(e.get("qty", 1)))
+				take(h, str(bag.uid), 1)
+				return ""
 			if contents_lb(h, into) + unit_lb(e) * int(e.get("qty", 1)) > container_cap(bag):
 				return "It won't fit: the %s holds %d lb." % [display_name(bag), container_cap(bag)]
 			e.erase("eq")
 			e.erase("alt")
 			e["in"] = into
+			# Armory chat 14: a Bag of Devouring eats animal and vegetable matter put inside it.
+			if CS.is_devouring(bag) and CS.organic(e):
+				h.bag_ate = display_name(e)
+				take(h, str(e.uid), int(e.get("qty", 1)))
 			return ""
 		"buy":
 			var shop: Dictionary = ctx.get("shop", {})
@@ -1163,7 +1537,10 @@ static func apply_op(h: Dictionary, op: Dictionary, ctx := {}) -> String:
 			if not pay(h, each * qty):
 				return "Not enough money: %s costs %s." % [display_name(probe), fmt_cp(each * qty)]
 			# Ammunition is sold by the bundle (qty bundles of 20 arrows) and carried by the piece.
-			_receive(h, id, qty * bundle_of(d), {"base": probe.base, "spell": sp_id, "dtype": str(op.get("dtype", ""))})
+			var got := {"base": probe.base, "spell": sp_id, "dtype": str(op.get("dtype", ""))}
+			if d.has("reveal") and shop.get("map_at", null) is Array:
+				got.map_at = shop.map_at.duplicate()   # (a map shows the land round the town that sold it)
+			_receive(h, id, qty * bundle_of(d), got)
 			# Limited stock counts down for whoever buys (the DM in a solo game too).
 			if listed:
 				var left := int(shop.scrolls.get(sp_id, 0)) - qty
@@ -1294,11 +1671,21 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 		var k := str(d.get("kind", ""))
 		var cat := str(d.get("cat", ""))
 		var ok := false
+		# Firearms and gunpowder (DMG optional): only a gunsmith and a gnome tinker's workshop sell them, and only
+		# with the DM's switch on; no other shop (not even the grand bazaar) stocks them.
+		if is_firearm(d) and not (firearms_on and kind in ["gunsmith", "tinker"]):
+			continue
+		# Armory chat 8: no shop sells a cursed item, a disguised one (the Potion of Poison) or a made one (a pellet
+		# of dried water).
+		if is_magic(d) and (d.get("no_shop", false) or d.get("cursed", false) or d.get("no_loot", false)):
+			continue
 		match kind:
+			"gunsmith":
+				ok = is_firearm(d)
 			"general":
 				ok = k == "gear" and cat in ["adventuring", "food", "light", "clothing", "ammo", "pack", "tool", "focus", "component"] or id in ["oil", "healers_kit"]
 			"smith":
-				ok = k in ["weapon", "armor", "shield", "special"] or cat == "ammo" or id == "net"
+				ok = k in ["weapon", "armor", "shield", "special"] or cat in ["ammo", "barding"] or id == "net"
 			"alchemist":
 				ok = id in ["acid_vial", "alchemists_fire", "antitoxin", "holy_water", "healers_kit", "oil", "vial", "bottle_glass",
 					"herbalism_kit", "alchemists_supplies", "poisoners_kit", "potion_healing", "potion_greater_healing", "poison_basic"]
@@ -1315,7 +1702,7 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 					and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0)
 			"tinker":
 				# A gnome tinker (Adventure towns, world generation 6): every artisan's tool and kit, and gadgets.
-				ok = (cat == "tool" and str(d.get("tool", "")) in ["artisan", "kit"]) or id in TINKER_GOODS
+				ok = (cat == "tool" and str(d.get("tool", "")) in ["artisan", "kit"]) or id in TINKER_GOODS or is_firearm(d)
 			"trophy":
 				# An orc trophy trader: hunting gear and hides (it buys venom dear: see buy_rate).
 				ok = id in TROPHY_GOODS
@@ -1325,8 +1712,14 @@ static func shop_stock(kind: String, magic_max := "uncommon") -> Array:
 			"night":
 				# A tiefling night market: magic (no blank scrolls) and the DMG's poisons, sold nowhere else.
 				ok = (k == "magic" and not d.has("scroll") and RARITIES.find(str(d.get("rarity", "common"))) <= top and RARITIES.find(str(d.get("rarity", ""))) >= 0) 					or id in NIGHT_POISONS
+			"stable":
+				ok = cat in ["mount", "vehicle", "tack", "barding"]
+			"docks":
+				ok = cat == "ship"
+			"siege":
+				ok = cat == "siege" and (str(d.get("siege", "")) != "cannon" or firearms_on)
 			"everything":
-				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest", "elixir"]) or id == "potion_healing"
+				ok = (k in ["weapon", "armor", "shield", "gear", "special"] and not cat in ["treasure", "quest", "elixir", "mount", "vehicle", "ship", "tack", "siege"]) or id == "potion_healing"
 		if ok:
 			out.append(id)
 	out.sort_custom(func(a, b): return [_cat_rank(Data.item(a)), str(Data.item(a).name)] < [_cat_rank(Data.item(b)), str(Data.item(b).name)])
@@ -1487,26 +1880,189 @@ static func roll_starting_gold(class_id: String, rng: RandomNumberGenerator) -> 
 
 # ================================================================ loot
 
-## Random magic items for a chest at tier `tier` (0: levels 1-4, 1: 5-10, 2: 11+): mostly potions and
-## scrolls, sometimes a permanent item (after the DMG's Magic Item Tables A to F).
+## A magic item, now and then, for an ordinary chest or crate at tier `tier` (0: levels 1-4, 1: 5-10, 2: 11-16,
+## 3: 17+). Armory chat 17: it is rolled on the DMG's Magic Item Tables A to I, the table picked with the odds
+## that tier's treasure hoard table gives each one (hoard_letter), so a chest's magic follows the DMG.
 static func roll_magic(rng: RandomNumberGenerator, tier: int, rich := true) -> Array:
 	var out: Array = []
-	var chance: float = [0.35, 0.55, 0.75][tier] if rich else [0.08, 0.15, 0.25][tier]
+	var t := clampi(tier, 0, 3)
+	var chance: float = [0.35, 0.55, 0.75, 0.85][t] if rich else [0.08, 0.15, 0.25, 0.3][t]
 	if rng.randf() >= chance:
 		return out
-	var want := _pick_rarity(rng, tier)
-	# Healing potions come with every chest anyway (MapObjects.roll_loot).
-	var pool: Array = Data.items.values().filter(func(d): return is_magic(d) and str(d.get("rarity", "")) == want and not str(d.id).ends_with("_healing"))
-	# Permanent items are rarer than consumables.
-	if rng.randf() < 0.6:
-		var cons := pool.filter(func(d): return str(d.get("type", "")) in ["potion", "scroll"])
-		if not cons.is_empty():
-			pool = cons
-	if pool.is_empty():
-		return out
-	pool.sort_custom(func(a, b): return str(a.id) < str(b.id))
-	var d: Dictionary = pool[rng.randi() % pool.size()]
-	out.append(make_magic(rng, str(d.id)))
+	# Three draws from the map's stream, as before; the table roll itself runs on its own stream.
+	var mr := RandomNumberGenerator.new()
+	mr.seed = hash([rng.randf(), rng.randf(), rng.randi()])
+	out.append(roll_table(mr, hoard_letter(mr, t)))
+	return out
+
+# ================================================================ DMG magic item tables (armory chat 17)
+
+static var _tables := {}
+
+## data/magic_tables.json: {"tables": {letter: rows}, "hoards": [...]}, read once.
+static func magic_tables() -> Dictionary:
+	if _tables.is_empty():
+		var f := FileAccess.open("res://data/magic_tables.json", FileAccess.READ)
+		if f != null:
+			var j = JSON.parse_string(f.get_as_text())
+			if j is Dictionary:
+				_tables = j
+	return _tables
+
+## The pick on table `letter`'s row for d100 roll `roll` (1-100).
+static func table_pick(letter: String, roll: int):
+	for row in magic_tables().get("tables", {}).get(letter, []):
+		if roll <= int(row[0]):
+			return row[1]
+	return null
+
+## A pick from a table row made concrete: {"id"} or {"id", "base"}.
+static func _resolve_pick(rng: RandomNumberGenerator, pick) -> Dictionary:
+	if pick is String:
+		return {"id": pick}
+	if not pick is Dictionary:
+		return {}
+	if pick.has("id"):
+		return {"id": str(pick.id), "base": str(pick.base)} if pick.has("base") else {"id": str(pick.id)}
+	if pick.has("any"):
+		var fam: Array = []
+		for id in Data.items:
+			if str(id).begins_with(str(pick.any)) and lootable(Data.items[id]):
+				fam.append(str(id))
+		fam.sort()
+		return {"id": fam[rng.randi() % fam.size()]} if not fam.is_empty() else {}
+	if pick.has("w"):
+		var tot := 0
+		for w in pick.w:
+			tot += int(w[1])
+		var r := rng.randi_range(1, maxi(1, tot))
+		for w in pick.w:
+			r -= int(w[1])
+			if r <= 0:
+				return _resolve_pick(rng, w[0])
+	return {}
+
+## Tables A to E hold minor items (consumables and commons), F to I major ones; each table's own rarity.
+const TABLE_RARITY := {"A": "common", "B": "uncommon", "C": "rare", "D": "very_rare", "E": "legendary",
+	"F": "uncommon", "G": "rare", "H": "very_rare", "I": "legendary"}
+
+## A minor item in XGtE's sense: any common item, and consumables (potions, scrolls, oils, ammunition, dusts,
+## a spellwrought tattoo).
+static func minor_item(d: Dictionary) -> bool:
+	return str(d.get("rarity", "")) == "common" or str(d.get("type", "")) in ["potion", "scroll", "oil", "ammunition"] or d.has("use") or str(d.get("id", "")).begins_with("spellwrought_tattoo")
+
+static var _book_pools := {}
+
+## Xanathar's and Tasha's items that can stand in for a roll on table `letter`: lootable, of the table's rarity
+## and kind (minor for A to E, major for F to I). Sorted ids.
+static func book_pool(letter: String) -> Array:
+	if _book_pools.has(letter) and int(_book_pools.get("_n", -1)) == Data.items.size():
+		return _book_pools[letter]
+	if int(_book_pools.get("_n", -1)) != Data.items.size():
+		_book_pools = {"_n": Data.items.size()}
+	var minor: bool = letter in ["A", "B", "C", "D", "E"]
+	var out: Array = []
+	for d in Data.items.values():
+		if str(d.get("src", "")) in ["xgte", "tcoe"] and lootable(d) and str(d.get("rarity", "")) == str(TABLE_RARITY.get(letter, "")) and minor_item(d) == minor:
+			out.append(str(d.id))
+	out.sort()
+	_book_pools[letter] = out
+	return out
+
+## The chance a roll on table `letter` becomes a Xanathar's or Tasha's item instead: each such item counts as one
+## more d100 row on the table (the poll: swapped in by their share, the DMG's totals per rarity kept).
+static func book_share(letter: String) -> float:
+	var n := book_pool(letter).size()
+	return float(n) / (100.0 + float(n))
+
+## One magic item from DMG Magic Item Table `letter` (A to I), as a loose entry (make_magic). A row the game
+## keeps out of loot (the Sphere of Annihilation) is rolled again. is_found: unknown until identified.
+static func roll_table(rng: RandomNumberGenerator, letter: String, is_found := true) -> Dictionary:
+	for tries in 40:
+		var res := _resolve_pick(rng, table_pick(letter, rng.randi_range(1, 100)))
+		var d := Data.item(str(res.get("id", "")))
+		if d.is_empty() or not lootable(d):
+			continue
+		var pool := book_pool(letter)
+		if not pool.is_empty() and rng.randf() < book_share(letter):
+			res = {"id": pool[rng.randi() % pool.size()]}
+		var e := make_magic(rng, str(res.id), is_found)
+		if res.has("base") and not Data.item(str(res.base)).is_empty():
+			e.base = str(res.base)
+		e.table = letter
+		return e
+	return make_magic(rng, "potion_healing", is_found)
+
+static var _letter_w := {}
+
+## A table letter drawn with the odds the DMG's treasure hoard for `band` (0: CR 0-4, 1: 5-10, 2: 11-16, 3: 17+)
+## gives its rolls: each row's width times the average number of rolls it makes on each table.
+static func hoard_letter(rng: RandomNumberGenerator, band: int) -> String:
+	var b := clampi(band, 0, 3)
+	if not _letter_w.has(b):
+		var w := {}
+		var prev := 0
+		for row in magic_tables().get("hoards", [])[b].rows:
+			var width := int(row[0]) - prev
+			prev = int(row[0])
+			for m in row[2]:
+				w[str(m[1])] = float(w.get(str(m[1]), 0.0)) + width * _avg_dice(str(m[0]))
+		_letter_w[b] = w
+	var lw: Dictionary = _letter_w[b]
+	var tot := 0.0
+	var keys: Array = lw.keys()
+	keys.sort()
+	for k in keys:
+		tot += float(lw[k])
+	var r := rng.randf() * tot
+	for k in keys:
+		r -= float(lw[k])
+		if r <= 0.0:
+			return str(k)
+	return str(keys[-1]) if not keys.is_empty() else "A"
+
+static func _avg_dice(expr: String) -> float:
+	if not "d" in expr:
+		return float(int(expr))
+	return float(maxi(1, int(expr.get_slice("d", 0)))) * (float(int(expr.get_slice("d", 1))) + 1.0) / 2.0
+
+## The DMG treasure hoard band for challenge rating (or danger level) `cr`.
+static func hoard_band(cr: float) -> int:
+	return 0 if cr <= 4 else (1 if cr <= 10 else (2 if cr <= 16 else 3))
+
+## A DMG treasure hoard (DMG p.137-139) for challenge rating `cr`: its coins, gems or art objects, and magic
+## items rolled on Tables A to I. Returns loot in chest form: {"cp", "sp", "gp", "pp", "gear": [entries]}.
+static func roll_hoard(rng: RandomNumberGenerator, cr: float, is_found := true) -> Dictionary:
+	var h: Dictionary = magic_tables().get("hoards", [])[hoard_band(cr)]
+	var out := {}
+	for k in h.coins:
+		out[k] = _rng_dice(rng, str(h.coins[k][0])) * int(h.coins[k][1])
+	var r := rng.randi_range(1, 100)
+	var gear: Array = []
+	for row in h.rows:
+		if r > int(row[0]):
+			continue
+		if row[1] is Array:
+			var n := _rng_dice(rng, str(row[1][0]))
+			var gid := str(row[1][1])
+			if gid == "gem_100":
+				# The DMG's 100 gp gems are one of ten kinds, pearls among them (Identify's component).
+				var pearls := 0
+				for i in n:
+					if rng.randi() % 10 == 0:
+						pearls += 1
+				if pearls > 0:
+					gear.append({"id": "pearl_100", "qty": pearls})
+				if n > pearls:
+					gear.append({"id": gid, "qty": n - pearls})
+			else:
+				gear.append({"id": gid, "qty": n})
+		for m in row[2]:
+			for i in _rng_dice(rng, str(m[0])) if "d" in str(m[0]) else int(m[0]):
+				gear.append(roll_table(rng, str(m[1]), is_found))
+		break
+	if not gear.is_empty():
+		out.gear = gear
 	return out
 
 static func _pick_rarity(rng: RandomNumberGenerator, tier: int) -> String:
@@ -1518,11 +2074,12 @@ static func _pick_rarity(rng: RandomNumberGenerator, tier: int) -> String:
 	return "uncommon" if r < 0.25 else ("rare" if r < 0.72 else ("very_rare" if r < 0.96 else "legendary"))
 
 ## A loose entry for magic item `id`, with a base weapon or armor, damage type or scroll spell chosen at random.
-static func make_magic(rng: RandomNumberGenerator, id: String) -> Dictionary:
+## is_found: treasure found in the world, unknown until identified (armory chat 8); false for a reward handed over.
+static func make_magic(rng: RandomNumberGenerator, id: String, is_found := true) -> Dictionary:
 	var d := Data.item(id)
 	var e := {"id": id, "qty": 1}
 	if str(d.get("base_kind", "")) != "":
-		var bases := bases_for(d).filter(func(b): return str(b.id) != "lance" and not "ammunition" in b.get("props", []) or str(d.base_kind) != "weapon")
+		var bases := bases_for(d).filter(func(b): return (str(b.id) != "lance" and not "ammunition" in b.get("props", []) or str(d.base_kind) != "weapon") and not is_firearm(b))
 		if not bases.is_empty():
 			e.base = str(bases[rng.randi() % bases.size()].id)
 	if str(d.get("type", "")) == "ammunition":
@@ -1533,7 +2090,36 @@ static func make_magic(rng: RandomNumberGenerator, id: String) -> Dictionary:
 		e.spell = random_scroll_spell(rng, int(d.scroll.level))
 	if d.has("charges"):
 		e.charges = int(d.charges)
+		# Dust of Dryness, Keoghtom's Ointment, Sovereign Glue: how much is left in it is rolled when found.
+		if str(d.get("charges_roll", "")) != "":
+			e.charges = _rng_dice(rng, str(d.charges_roll))
+	WW.init_entry(e, d, rng)   # a Helm of Brilliance's gems
+	WM.init_entry(e, d, rng)   # a deck missing cards, a flask with something in it
+	AF.init_entry(e, d, rng)   # armory chat 14: an artifact's random properties
+	FN.init_entry(e, d, rng)   # armory chat 17: a Scroll of Protection's kind of creature
+	if is_found:
+		CS.maybe_curse(e, d, rng)   # the DM's switch: now and then a found item is secretly cursed
+	# Beads of force turn up several together (1d4 + 4).
+	var lq = d.get("loot_qty", null)
+	if lq is Array and lq.size() == 2:
+		e.qty = rng.randi_range(int(lq[0]), int(lq[1]))
+	if is_found:
+		found(e, rng)
 	return e
+
+## "1d6+4" rolled with `rng` (so loot stays the same for a seed).
+static func _rng_dice(rng: RandomNumberGenerator, expr: String) -> int:
+	var m := expr.replace(" ", "")
+	var add := 0
+	if "+" in m:
+		add = int(m.get_slice("+", 1))
+		m = m.get_slice("+", 0)
+	var n := maxi(1, int(m.get_slice("d", 0)))
+	var faces := maxi(1, int(m.get_slice("d", 1)))
+	var t := add
+	for i in n:
+		t += rng.randi_range(1, faces)
+	return t
 
 ## A spell of `level` for a scroll (any spell of that level: see is_scroll_spell).
 static func random_scroll_spell(rng: RandomNumberGenerator, level: int) -> String:
@@ -1665,6 +2251,12 @@ static func scroll_fit(h: Dictionary, sid: String) -> Dictionary:
 		return {"ok": true, "copy": copy, "text": "On your spell list (%s)%s." % [lists, ": a wizard can also copy it into the spellbook" if copy else ""]}
 	return {"ok": false, "text": "Not on your class's spell list (it's a %s spell): you couldn't read it. You could still sell it." % lists}
 
+## How often a stable or the docks has each of these in (armory chat 5); anything not listed is always there
+## (barding: half the time).
+const STABLE_ODDS := {"mount_camel": 0.5, "mount_mastiff": 0.7, "mount_warhorse": 0.5, "mount_elephant": 0.25, "vehicle_carriage": 0.6,
+	"vehicle_chariot": 0.4, "ship_keelboat": 0.8, "ship_longship": 0.5, "ship_sailing_ship": 0.5, "ship_galley": 0.3, "ship_warship": 0.3,
+	"siege_trebuchet": 0.5, "siege_tower": 0.5, "siege_cannon": 0.6}
+
 ## A town shop's goods: the shop's kind, with some of it missing and a few of the rest in short supply, so
 ## each town is worth a look. Cheap basics (up to 5 gp) are always there; the rest is there about 3 times in 5.
 ## Magic items come in ones and twos; given the town's `magic_max`, its rarest kinds turn up most often, and a
@@ -1683,6 +2275,20 @@ static func vary_stock(stock: Array, rng: RandomNumberGenerator, kind: String, m
 	var fav_ids: Array = mods.get("favour", [])
 	var fav_rar: Array = mods.get("favour_rarities", [])
 	var magic_shop := kind in ["magic", "runesmith", "night"]
+	# Armory chat 5: a stable keeps its tack and plain animals and vehicles in; rarer beasts, carriages and barding
+	# only sometimes, a few head each. The docks always have rowboats; bigger hulls now and then, one each.
+	if kind in ["stable", "docks", "siege"]:
+		for id in stock:
+			var d := Data.item(str(id))
+			var ch: float = float(STABLE_ODDS.get(str(id), 0.5 if str(d.get("cat", "")) == "barding" else 1.0))
+			if rng.randf() < ch:
+				out.append(id)
+				match str(d.get("cat", "")):
+					"mount": qty[id] = rng.randi_range(1, 2) if str(id) in ["mount_warhorse", "mount_elephant", "mount_camel"] else rng.randi_range(2, 4)
+					"vehicle", "barding": qty[id] = rng.randi_range(1, 2)
+					"ship": qty[id] = rng.randi_range(2, 3) if str(id) == "ship_rowboat" else 1
+					"siege": qty[id] = 1
+		return {"stock": out, "qty": qty}
 	for id in stock:
 		var d := Data.item(str(id))
 		var basic := (int(d.get("price", 0)) <= 500 and not is_magic(d)) or str(id) in ["potion_healing", "healers_kit", "spellbook", "component_pouch"]
@@ -1872,7 +2478,15 @@ static func split_coins(holders: Array) -> Dictionary:
 
 # ================================================================ describing
 
-static func describe(entry: Dictionary) -> String:
+## dm: also say what an unknown or disguised item really is (the DM's view).
+static func describe(entry: Dictionary, dm := false) -> String:
+	# Armory chat 8: an unknown item tells only that it is magic; a disguised one describes what it passes for.
+	var real := "\n[color=#888](DM: it is really %s.)[/color]" % display_name(entry, true) if dm else ""
+	if unknown(entry):
+		return "[b][color=%s]%s[/color][/b]\n[color=#a59cb5]Magic item, not identified[/color]\n%s lb\nHandling it, you sense that it is something extraordinary. %s%s" % [UNKNOWN_COLOR,
+			display_name(entry).replace("[", "[lb]"), _lb_txt(unit_lb(entry)), identify_hint(entry), real]
+	if seen_id(entry) != str(entry.get("id", "")):
+		return describe(_seen_copy(entry)) + real
 	var d := def(entry)
 	var col := rarity_color(entry)
 	var txt := "[b][color=%s]%s[/color][/b]" % [col, display_name(entry).replace("[", "[lb]")]
@@ -1881,7 +2495,10 @@ static func describe(entry: Dictionary) -> String:
 		bits.append("%s %s" % [str(d.get("rarity", "")).replace("_", " ").capitalize(), str(d.get("type", "")).replace("_", " ")])
 		if needs_attunement(entry):
 			var req = d.get("attune", true)
-			bits.append("requires attunement%s" % ((" by a " + str(req)) if req is String else ""))
+			if req is String and req.begins_with("align:"):
+				bits.append("requires attunement by a %s creature" % Rules.alignment_name(req.substr(6)).to_lower())
+			else:
+				bits.append("requires attunement%s" % ((" by a " + str(req)) if req is String else ""))
 	else:
 		var w := weapon_def(entry)
 		var a := armor_def(entry)
@@ -1926,6 +2543,16 @@ static func describe(entry: Dictionary) -> String:
 		txt += "\nA wizard can copy these into their own spellbook: 2 hours and 50 gp per spell level (PHB p.114; 2 minutes per level with an Order of Scribes wizard's Wizardly Quill). The book is kept."
 	if str(d.get("desc", "")) != "":
 		txt += "\n" + str(d.desc).replace("[", "[lb]")
+	# Armory chat 14: a sentient item's mind, a curse once it has shown itself (or to the DM), an artifact's powers.
+	var sent := CS.describe(entry)
+	if sent != "":
+		txt += "\n[color=#c8b0ff]%s[/color]" % sent.replace("[", "[lb]")
+	if CS.cursed(entry) and (dm or entry.get("curse_seen", false)):
+		var ct := CS.curse_text(entry.get("curse", null))
+		txt += "\n[color=#ff9c8f]Cursed%s.[/color]" % ((": " + ct) if ct != "" else "")
+	var arts := AF.describe(entry, dm)
+	if arts != "":
+		txt += "\n[color=#ffd166]%s[/color]" % arts.replace("[", "[lb]")
 	return txt
 
 ## BBCode from describe() as plain text, for a tooltip.
@@ -1945,9 +2572,24 @@ static func _lb_txt(lb: float) -> String:
 ## Disruption's damage against its foes, a Sun Blade's radiance against undead, a Vicious Weapon's crit.
 static func hit_extra(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary) -> Array:
 	var out: Array = []
-	var d := Data.item(str(atk.get("item", "")))
-	if d.is_empty() or atk.get("spell_attack", false):
+	if atk.get("spell_attack", false):
 		return out
+	for d in _hit_sources(atk):
+		out.append_array(_hit_extra_of(d, t, atk, res, c))
+	out.append_array(CS.hit_dice(c, t, atk, res))   # armory chat 14: the Hand of Vecna's cold, an artifact's strike
+	return out
+
+## The magic items behind a weapon hit: the weapon, and the special ammunition shot from it.
+static func _hit_sources(atk: Dictionary) -> Array:
+	var out: Array = []
+	for key in ["item", "ammo_item"]:
+		var d := Data.item(str(atk.get(key, "")))
+		if not d.is_empty():
+			out.append(d)
+	return out
+
+static func _hit_extra_of(d: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary, c := {}) -> Array:
+	var out: Array = []
 	var fx: Dictionary = d.get("effects", {})
 	var wtype := str(atk.get("damage", [{}])[0].get("type", "slashing")) if not atk.get("damage", []).is_empty() else "slashing"
 	var ttype := str(t.get("type", "")).to_lower()
@@ -1957,8 +2599,34 @@ static func hit_extra(c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictio
 			if res.get("crit", false):
 				dice = Dice.add(dice, dice)
 			out.append({"amount": int(Dice.roll(dice).total), "type": wtype if str(v.type) == "weapon" else str(v.type)})
-	if str(fx.get("crit_extra", "")) != "" and res.get("crit", false) and int(res.get("nat", 0)) == 20:
-		out.append({"amount": int(Dice.roll(str(fx.crit_extra)).total), "type": wtype})
+	# A Mace of Smiting's +3 against constructs (its +1 is already in the attack).
+	for v in fx.get("bonus_vs", []):
+		if v.get("types", []).any(func(x): return ttype.begins_with(str(x))):
+			out.append({"amount": int(v.get("bonus", 0)), "type": wtype})
+	# Natural 20s: a Vicious Weapon's 2d6, Life Stealing's 10 necrotic, Sharpness's 4d6, the Mace of Smiting's 7 (14 on a construct).
+	var nat20: bool = res.get("crit", false) and int(res.get("nat", 0)) == 20
+	if str(fx.get("crit_extra", "")) != "" and nat20 and not fx.get("crit_not", []).any(func(x): return ttype.begins_with(str(x))):
+		var amt := int(Dice.roll(str(fx.crit_extra)).total)
+		for v in fx.get("crit_extra_vs", []):
+			if v.get("types", []).any(func(x): return ttype.begins_with(str(x))):
+				amt = int(v.get("amount", amt))
+		out.append({"amount": amt, "type": str(fx.get("crit_type", wtype))})
+	# An Oathbow: 3d6 more piercing damage against the wielder's sworn enemy.
+	var ob = fx.get("oathbow", null)
+	if ob is Dictionary and str(c.get("sworn", "")) == str(t.get("id", "")) and not str(t.get("id", "")) == "":
+		var odice := str(ob.get("dice", "3d6"))
+		if res.get("crit", false):
+			odice = Dice.add(odice, odice)
+		out.append({"amount": int(Dice.roll(odice).total), "type": "piercing"})
+	# A Dwarven Thrower thrown: 1d8 more (2d8 against a giant).
+	if atk.get("thrown", false) and str(fx.get("thrown_extra", "")) != "":
+		var tdice := str(fx.thrown_extra)
+		for v in fx.get("thrown_vs", []):
+			if v.get("types", []).any(func(x): return ttype.begins_with(str(x))):
+				tdice = str(v.dice)
+		if res.get("crit", false):
+			tdice = Dice.add(tdice, tdice)
+		out.append({"amount": int(Dice.roll(tdice).total), "type": wtype})
 	return out
 
 ## Riders after a weapon hit lands: a coat of poison (basic poison, Dagger of Venom), a Giant Slayer knocking a
@@ -1968,6 +2636,7 @@ static func on_weapon_hit(eng: CombatEngine, c: Dictionary, t: Dictionary, atk: 
 		return
 	var wtype := str(atk.get("damage", [{}])[0].get("type", "")) if not atk.get("damage", []).is_empty() else ""
 	var shot := ammo_for(c, atk) != ""
+	WW.on_weapon_hit(eng, c, t, atk)   # a Helm of Brilliance's blazing weapon
 	# Poison on the blade (or on three pieces of ammunition): the next hit with it (or each of three shots).
 	for e in c.get("effects", []).duplicate():
 		var coat = e.get("coat", null)
@@ -1993,11 +2662,167 @@ static func on_weapon_hit(eng: CombatEngine, c: Dictionary, t: Dictionary, atk: 
 		if int(coat.hits) <= 0:
 			c.effects.erase(e)
 		break
-	var d := Data.item(str(atk.get("item", "")))
-	if d.is_empty() or not eng.alive(t):
+	for d in _hit_sources(atk):
+		if not eng.alive(t):
+			return
+		_item_riders(eng, c, t, atk, res, d)
+
+## Is the sword behind `atk` in the air (a Dancing Sword that has been tossed and has not come back)?
+static func sword_airborne(c: Dictionary, atk: Dictionary) -> bool:
+	var uid := str(atk.get("item_uid", ""))
+	if uid == "" or str(atk.get("item", "")) != "dancing_sword":
+		return false
+	return int(find(c, uid).get("dance", 0)) > 0
+
+## A Luck Blade's wish is cast: its charge is spent and the wish is used up (the spell was copied, nothing else).
+static func spend_wish(eng: CombatEngine, c: Dictionary) -> void:
+	var e := find(c, str(c.get("wish_src", "")))
+	if not e.is_empty() and str(e.get("id", "")) == "moon_wishes":
+		AF.wish_spent(eng, c, e)   # the Moon card's wishes (armory chat 14)
+	elif not e.is_empty() and effects(e).has("wm"):
+		WM.wish_spent(eng, c, e)   # an Efreeti Bottle's wishes (armory chat 13)
+	elif not e.is_empty():
+		e.charges = maxi(0, int(e.get("charges", 0)) - 1)
+		eng.log_line("  The wish is granted (%d charge%s left in the %s)." % [int(e.charges), "" if int(e.charges) == 1 else "s", display_name(e)])
+		if int(e.charges) <= 0 and bool(effects(e).get("power", {}).get("crumble", false)):
+			eng.log_line("  [color=#ff9c8f]The last wish is spent: the ring loses its magic and is only a band of metal.[/color]")
+			take(c, str(e.uid), 1)
+		elif int(e.charges) <= 0:
+			eng.log_line("  The Luck Blade has no wishes left, but it is still lucky.")
+	c.erase("wish_spell")
+	c.erase("wish_src")
+
+## The damage type of an attack's first damage entry ("" when it has none).
+static func wtype_of(atk: Dictionary) -> String:
+	return str(atk.get("damage", [{}])[0].get("type", "")) if not atk.get("damage", []).is_empty() else ""
+
+## What a weapon's magic lets its hits ignore: a Vorpal Sword cuts through resistance to slashing damage.
+static func ignores_resist(atk: Dictionary) -> String:
+	for d in _hit_sources(atk):
+		if str(d.get("effects", {}).get("ignore_resist", "")) != "":
+			return str(d.effects.ignore_resist)
+	return ""
+
+## Vorpal Sword on a natural 20: a creature with a head loses it. A creature that is immune to slashing, has no head
+## (oozes, elementals), has legendary actions or is gargantuan takes 6d8 slashing damage instead (that is dealt here and
+## the normal riders go on: returns false). Returns true when the head came off.
+static func _vorpal(eng: CombatEngine, c: Dictionary, t: Dictionary, d: Dictionary) -> bool:
+	var ttype := str(t.get("type", "")).to_lower()
+	var immune: Array = t.get("immune", []) + eng.mod_list(t, "immune")
+	var spared: bool = "slashing" in immune or ttype.begins_with("ooze") or ttype.begins_with("elemental") \
+		or t.get("legendary", null) is Dictionary or not t.get("legendary_acts", []).is_empty() or str(t.get("size", "medium")) == "gargantuan"
+	if spared:
+		eng.log_line("  [color=#ffd166]The %s bites deep (6d8 extra slashing damage).[/color]" % str(d.name))
+		eng.apply_damage(t, [{"amount": int(Dice.roll("6d8").total), "type": "slashing"}], c, {"magic": true, "ignore_resist": "slashing"})
+		return false
+	eng.log_line("  [color=#ffd166]Snicker-snack! The vorpal blade takes off the head of %s![/color]" % eng.nm(t))
+	eng.apply_damage(t, [{"amount": int(t.hp) + int(t.get("temp_hp", 0)) + 999, "type": "slashing"}], c, {"magic": true, "ignore_resist": "slashing"})
+	return true
+
+## Hammer of Thunderbolts: a thrown hit spends a charge on a thunderclap. The target and every creature within 30 ft of
+## it make a Constitution save or are stunned until the end of the wielder's next turn.
+static func _thunderclap(eng: CombatEngine, c: Dictionary, t: Dictionary, atk: Dictionary, dc: int) -> void:
+	var uid := str(atk.get("item_uid", ""))
+	var ent := find(c, uid) if uid != "" else {}
+	if ent.is_empty() or int(ent.get("charges", 0)) <= 0:
 		return
+	ent.charges = int(ent.charges) - 1
+	eng.log_line("  [color=#9fd8ff]The hammer booms: a thunderclap rolls out (%d charge%s left).[/color]" % [int(ent.charges), "" if int(ent.charges) == 1 else "s"])
+	eng.fx("burst", t.pos, t.pos, "#9fd8ff", [], "lightning")
+	for o in eng.all_combatants():
+		if not eng.alive(o) or not o.has("pos") or int(o.hp) <= 0 or eng.dist(t, o) > 30:
+			continue
+		if eng.saving_throw(o, "con", dc, c, {"magic": true, "cond": "stunned", "dmg_type": "thunder"}):
+			continue
+		eng.add_effect(o, {"name": "Stunned (Hammer of Thunderbolts)", "cond": "stunned", "src": c.id, "rounds": 2, "tick_cid": c.id, "tick_on": "end"})
+		eng.log_line("  %s is stunned by the thunderclap." % eng.nm(o))
+
+## What one magic item (the weapon, or the ammunition shot from it) does to a creature it has just hit.
+static func _item_riders(eng: CombatEngine, c: Dictionary, t: Dictionary, atk: Dictionary, res: Dictionary, d: Dictionary) -> void:
 	var fx: Dictionary = d.get("effects", {})
 	var ttype := str(t.get("type", "")).to_lower()
+	var nat20: bool = res.get("crit", false) and int(res.get("nat", 0)) == 20
+	# Armory chat 10: a staff's hit power (Power Strike, Striking, Withering, Thunder and Lightning).
+	if fx.get("ws_hit", null) is Dictionary:
+		WS.on_hit(eng, c, t, atk, res, d)
+		if not eng.alive(t):
+			return
+	# Sword of Life Stealing: a 20 against a living creature leaves the wielder with 10 temporary hit points.
+	if int(fx.get("crit_heal", 0)) > 0 and nat20 and not fx.get("crit_not", []).any(func(x): return ttype.begins_with(str(x))):
+		eng.grant_temp_hp(c, int(fx.crit_heal), str(d.name))
+	# Vorpal Sword: a natural 20 against a creature with a head takes it off (or 6d8 more when it can't be beheaded).
+	if fx.get("vorpal", false) and nat20 and wtype_of(atk) == "slashing":
+		if _vorpal(eng, c, t, d):
+			return
+	# Nine Lives Stealer: a 20 against a creature under 100 hit points that isn't a construct or undead is slain
+	# unless a DC 15 Constitution save holds; each death costs a charge.
+	var nl = fx.get("nine_lives", null)
+	if nl is Dictionary and nat20 and not ttype.begins_with("construct") and not ttype.begins_with("undead") and int(t.hp) < int(nl.get("hp", 100)):
+		var uid := str(atk.get("item_uid", ""))
+		var ent := find(c, uid) if uid != "" else {}
+		if not ent.is_empty() and int(ent.get("charges", 0)) > 0:
+			if eng.saving_throw(t, "con", int(nl.get("dc", 15)), c, {"magic": true}):
+				eng.log_line("  %s clings to life as the sword tears at it." % eng.nm(t))
+			else:
+				eng.log_line("  [color=#ffd166]The %s tears the life from %s![/color]" % [str(d.name), eng.nm(t)])
+				ent.charges = int(ent.charges) - 1
+				eng.apply_damage(t, [{"amount": int(t.hp) + int(t.get("temp_hp", 0)) + 999, "type": "necrotic"}], c, {"magic": true, "ignore_resist": "necrotic"})
+				return
+	# Hammer of Thunderbolts at full power (Belt of Giant Strength + Gauntlets of Ogre Power worn): a 20 against a
+	# giant must make a DC 17 Constitution save or die, and a thrown hit can spend a charge for a thunderclap.
+	var gb = fx.get("giants_bane", null)
+	if gb is Dictionary and c.get("tags", {}).has("giants_bane"):
+		if nat20 and ttype.begins_with("giant") and eng.alive(t):
+			if eng.saving_throw(t, "con", int(gb.get("dc", 17)), c, {"magic": true}):
+				eng.log_line("  %s staggers but stays on its feet." % eng.nm(t))
+			else:
+				eng.log_line("  [color=#ffd166]Giant's Bane! %s falls dead.[/color]" % eng.nm(t))
+				eng.apply_damage(t, [{"amount": int(t.hp) + int(t.get("temp_hp", 0)) + 999, "type": "bludgeoning"}], c, {"magic": true, "ignore_resist": "bludgeoning"})
+				return
+		if atk.get("thrown", false):
+			_thunderclap(eng, c, t, atk, int(gb.get("dc", 17)))
+	# Mace of Smiting: a construct left with 25 hit points or fewer after a 20 is destroyed.
+	var sm = fx.get("smash_construct", null)
+	if sm is Dictionary and nat20 and ttype.begins_with("construct") and int(t.hp) <= int(sm.get("hp", 25)):
+		eng.log_line("  [color=#ffd166]%s shatters under the mace![/color]" % eng.nm(t))
+		eng.apply_damage(t, [{"amount": int(t.hp) + int(t.get("temp_hp", 0)) + 999, "type": "bludgeoning"}], c, {"magic": true, "ignore_resist": "bludgeoning"})
+		return
+	# Sword of Wounding: once a turn a hit wounds; each wound costs 1d4 necrotic at the start of the creature's turns
+	# until a DC 15 Constitution save at the end of one of them closes them all.
+	var wd = fx.get("wound", null)
+	if wd is Dictionary and not ttype.begins_with("construct") and not ttype.begins_with("undead") and eng._once_per_turn_free(c, "sword_wound"):
+		eng._use_once_per_turn(c, "sword_wound")
+		var old: Dictionary = {}
+		for e in t.effects:
+			if str(e.get("tag", "")) == "wounded" and str(e.get("src", "")) == str(c.id):
+				old = e
+		var n := int(old.get("wounds", 0)) + 1
+		var tick := {"dice": "%dd4" % n, "type": "necrotic", "when": "start"}
+		if old.is_empty():
+			eng.add_effect(t, {"name": "Wounded (%s)" % str(d.name), "tag": "wounded", "wounds": 1, "src": c.id, "rounds": 100, "tick_cid": "none", "dc": int(wd.get("dc", 15)),
+				"tick_damage": tick, "save_ends": {"ability": "con", "dc": int(wd.get("dc", 15))}})
+		else:
+			old.wounds = n
+			old.tick_damage = tick
+		eng.log_line("  %s is wounded (%d): %s necrotic damage at the start of each of their turns." % [eng.nm(t), n, tick.dice])
+	# Walloping Ammunition: a DC 10 Strength save or prone.
+	var wl = fx.get("wallop", null)
+	if wl is Dictionary and not eng.has_cond(t, "prone") and str(t.get("size", "medium")) != "gargantuan":
+		if not eng.saving_throw(t, "str", int(wl.get("dc", 10)), c, {"cond": "prone", "magic": true}):
+			eng.add_effect(t, {"name": "Prone", "cond": "prone", "src": c.id, "rounds": 9999, "tick_cid": "none"})
+			eng.log_line("  The shot wallops %s onto their back!" % eng.nm(t))
+	# An Arrow of Slaying: its quarry makes a DC 17 Constitution save, or takes 6d10 more (half on a save).
+	var sl = fx.get("slay", null)
+	if sl is Dictionary and sl.get("types", []).any(func(x): return ttype.begins_with(str(x))) and eng.alive(t):
+		var sdice := str(sl.get("dice", "6d10"))
+		if res.get("crit", false):
+			sdice = Dice.add(sdice, sdice)
+		var sdmg := int(Dice.roll(sdice).total)
+		var saved: bool = eng.saving_throw(t, "con", int(sl.get("dc", 17)), c, {"dmg_type": "piercing", "magic": true})
+		eng.log_line("  [color=#ffd166]The %s finds its mark![/color]" % str(d.name))
+		eng.apply_damage(t, [{"amount": sdmg / 2 if saved else sdmg, "type": "piercing"}], c, {"magic": true})
+		if not eng.alive(t):
+			return
 	var sp = fx.get("slayer_prone", null)
 	if sp is Dictionary and sp.get("types", []).any(func(x): return ttype.begins_with(str(x))) and not eng.has_cond(t, "prone"):
 		if not eng.saving_throw(t, "str", int(sp.get("dc", 15)), c, {"cond": "prone"}):
@@ -2179,6 +3004,9 @@ static func copy_problem(sheet: Dictionary, h: Dictionary, e: Dictionary, in_com
 		return "Only a wizard keeps a spellbook to copy spells into."
 	if in_combat:
 		return "Copying a spell takes hours: not during a fight."
+	var rb := WW.reading_block(h)
+	if rb != "":
+		return rb
 	var sp := Data.spell(sid)
 	var lv := int(sp.get("level", 0))
 	if lv <= 0:
@@ -2450,6 +3278,7 @@ static func special_ammo(c: Dictionary, ammo: String) -> Array:
 static func ammo_attack(atk: Dictionary, e: Dictionary) -> Dictionary:
 	var a: Dictionary = atk.duplicate(true)
 	var fx := effects(e)
+	a.ammo_item = str(def(e).get("id", ""))   # its riders (slaying, walloping) run on a hit (hit_extra / on_weapon_hit)
 	var b := int(fx.get("bonus", 0))
 	if b != 0:
 		a.to_hit = int(a.get("to_hit", 0)) + b
@@ -2509,7 +3338,7 @@ static func spend_ammo(c: Dictionary, a: Dictionary) -> Dictionary:
 		var got := take(c, uid, 1)
 		return got if not got.is_empty() else {"none": true}
 	for e in list(c):
-		if str(e.get("id", "")) == ammo and str(e.get("base", "")) == "" and str(e.get("in", "")) == "":
+		if str(e.get("id", "")) == ammo and str(e.get("base", "")) == "" and (str(e.get("in", "")) == "" or WT.in_quiver(c, e)):
 			return take(c, str(e.uid), 1)
 	return {"none": true}
 
@@ -2519,13 +3348,19 @@ static func note_spent(c: Dictionary, piece: Dictionary, hit: bool) -> void:
 	if piece.is_empty() or piece.get("none", false):
 		return
 	var p := {"id": str(piece.id), "qty": 1}
+	var pfx := effects(piece)
+	# Walloping Ammunition is destroyed by the hit it makes.
+	if hit and pfx.get("spent_on_hit", false):
+		return
 	if str(piece.get("base", "")) != "":
 		p.base = str(piece.base)
-		if hit and is_magic(def(piece)):
+		if pfx.get("unbreakable", false):
+			p.all = true   # an Unbreakable Arrow keeps its magic and every one can be gathered up
+		elif hit and is_magic(def(piece)):
 			p = {"id": str(piece.base), "qty": 1}
 	var spent: Array = c.get("ammo_spent", [])
 	for s in spent:
-		if str(s.id) == str(p.id) and str(s.get("base", "")) == str(p.get("base", "")):
+		if str(s.id) == str(p.id) and str(s.get("base", "")) == str(p.get("base", "")) and bool(s.get("all", false)) == bool(p.get("all", false)):
 			s.qty = int(s.qty) + 1
 			c.ammo_spent = spent
 			return
@@ -2540,9 +3375,10 @@ static func combat_over(eng: CombatEngine) -> void:
 		c.erase("ammo_spent")
 		var back: Array = []
 		for s in spent:
-			var n := int(s.qty) / 2
+			var n := int(s.qty) if s.get("all", false) else int(s.qty) / 2
 			if n > 0:
 				var e: Dictionary = s.duplicate()
+				e.erase("all")
 				e.qty = n
 				back.append(e)
 		if back.is_empty():
@@ -2563,6 +3399,9 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 	var out: Array = []
 	if c.get("kind", "") != "pc" or not c.get("inventory", null) is Array:
 		return out
+	WW.global_actions(eng, c, out)   # armory chat 11: snatching an ioun stone
+	WM.global_actions(eng, c, out)   # armory chat 13: pink toads, illusions, a hung mirror, the Well
+	AF.global_actions(eng, c, out)   # armory chat 14: steering a Sphere of Annihilation, pulling someone out of a bag
 	var t: Dictionary = c.get("turn", {})
 	var interact := "free" if not eng.s.in_combat or not t.get("obj_used", false) else "action"
 	# After a fight: gather up the arrows and bolts that can still be used (a minute's search).
@@ -2593,8 +3432,20 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		var nm := display_name(e)
 		var n := int(e.get("qty", 1))
 		var cnt := (" (%d)" % n) if n > 1 else ""
+		# Armory chat 8: an unknown item. A potion or an oil can be tasted (or simply drunk); a dust can be thrown;
+		# anything else waits until someone learns how it is used (DMG p.136). A disguised item reads as what it
+		# passes for.
+		var unk := unknown(e)
+		var sd := def(_seen_copy(e))
+		var ut := str(sd.get("type", ""))
+		var dsc := identify_hint(e) if unk else str(sd.get("desc", ""))
+		if unk and ut in ["potion", "oil"]:
+			out.append(eng._act("inv:taste:" + uid, "Taste %s%s" % [nm, cnt], "object", interact, "self", 0, "A little taste tells you what it does (DMG p.136): an object interaction.", {"cat": "basic", "uid": uid}))
+		var use0 = d.get("use", null)
+		if unk and not d.has("potion") and ut != "oil" and not (use0 is Dictionary and str(use0.get("type", "")) == "dust"):
+			continue
 		if d.has("potion"):
-			out.append(eng._act("inv:drink:" + uid, "%s%s" % [nm, cnt], "object", "action", "ally", 5, "Drink it, or give it to a creature within 5 ft (an action). %s" % str(d.get("desc", "")), {"cat": "basic", "uid": uid}))
+			out.append(eng._act("inv:drink:" + uid, "%s%s" % [nm, cnt], "object", "action", "ally", 5, "Drink it, or give it to a creature within 5 ft (an action). %s" % dsc, {"cat": "basic", "uid": uid}))
 			continue
 		var use = d.get("use", null)
 		if use is Dictionary:
@@ -2613,15 +3464,93 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 					# Caltrops and ball bearings: scattered on the ground next to you.
 					out.append(eng._act("inv:zone:" + uid, "Scatter %s%s" % [nm, cnt], "object", "action", "point", 5, str(d.get("desc", "")),
 						{"cat": "basic", "uid": uid, "area": ZONES[str(use.zone)].area}))
+				"burst":
+					# Bombs and gunpowder (DMG): an explosion at a point, a Dexterity save for half.
+					out.append(eng._act("inv:burst:" + uid, ("Light %s" if str(d.id) != "bomb" else "Throw %s") % nm + cnt, "object", "action", "point", int(use.get("range", 20)), str(d.get("desc", "")),
+						{"cat": "basic", "uid": uid, "area": {"shape": "sphere", "size": int(use.get("radius", 5))}}))
 				"net":
 					out.append(eng._act("inv:net:" + uid, "Throw Net%s" % cnt, "object", "action", "enemy", int(use.get("long_range", 15)),
 						"%s (Ranged attack %s.)" % [str(d.get("desc", "")), Rules.fmt_mod(_net_to_hit(c))], {"cat": "basic", "uid": uid}))
+				"dose":
+					# Armory chat 17: the DMG's inhaled and ingested poisons, given straight to a creature within 5 feet.
+					var how := str(use.get("how", "ingested"))
+					var dz := eng._act("inv:dose:" + uid, "%s %s%s" % ["Release" if how == "inhaled" else "Give", nm.trim_suffix(" (vial)"), cnt], "object", "action", "creature", 5, str(d.get("desc", "")), {"cat": "basic", "uid": uid})
+					if use.get("at_midnight", false) and eng.s.in_combat:
+						dz.enabled = false
+						dz.reason = "Slipped into food or drink: not in a fight"
+					out.append(dz)
 				"coat":
 					var pdesc := str(d.get("desc", "")) if not e.get("venom", null) is Dictionary else venom_text(e)
 					var plabel := "Poison Weapon" if str(d.id) == "poison_basic" else "Poison Weapon: " + nm.trim_suffix(" (vial)")
 					out.append(eng._act("inv:coat:" + uid, "%s%s" % [plabel, cnt], "object", "action", "self", 0, pdesc, {"cat": "basic", "uid": uid}))
 					if held(c).any(func(o): return not str(weapon_def(o).get("ammo", "")).is_empty()):
 						out.append(eng._act("inv:coatammo:" + uid, "Poison 3 Arrows%s" % cnt, "object", "action", "self", 0, "Coat three pieces of ammunition instead: each of the next three shots that hits carries the poison.", {"cat": "basic", "uid": uid}))
+				"apply":
+					# Oils of Etherealness and Slipperiness: 10 minutes to rub on a creature within reach.
+					var ap := eng._act("inv:apply:" + uid, "Apply %s%s" % [nm, cnt], "object", "free", "ally", 5, dsc + " (Applying it takes 10 minutes.)", {"cat": "basic", "uid": uid})
+					if eng.s.in_combat:
+						ap.enabled = false
+						ap.reason = "Takes 10 minutes: not in a fight"
+					out.append(ap)
+					if use.get("pour", false) and not unk:
+						out.append(eng._act("inv:pour:" + uid, "Pour Out %s" % nm, "object", "action", "point", 5, "Pour it on the ground: a 10-ft square as slick as the grease spell for 8 hours (DC 13 Dexterity save or fall prone).",
+							{"cat": "basic", "uid": uid, "area": {"shape": "cube", "size": 10}}))
+				"dust":
+					out.append(eng._act("inv:dust:" + uid, "Throw %s%s" % [nm, cnt], "object", "action", "self", 0, dsc, {"cat": "basic", "uid": uid}))
+				"dryness":
+					var dl := int(e.get("charges", 0))
+					var da := eng._act("inv:dry:" + uid, "Dry Up Water (%d)" % dl, "object", "action", "point", int(use.get("range", 20)), "Sprinkle a pinch over water: up to a 15-ft cube of it shrinks into a marble you keep.",
+						{"cat": "basic", "uid": uid, "area": {"shape": "cube", "size": 15}})
+					var dt := eng._act("inv:drythrow:" + uid, "Throw Dust of Dryness (%d)" % dl, "object", "action", "enemy", int(use.get("range", 20)), "Throw a pinch at a creature formed mostly of water (a water elemental, a water weird): DC %d Constitution save, %s necrotic damage, half on a success." % [int(use.get("dc", 13)), str(use.get("dice", "10d6"))],
+						{"cat": "attack", "uid": uid})
+					if dl <= 0:
+						da.enabled = false
+						da.reason = "Empty"
+						dt.enabled = false
+						dt.reason = "Empty"
+					out.append(da)
+					out.append(dt)
+				"pellet":
+					out.append(eng._act("inv:pellet:" + uid, "Smash %s" % nm, "object", "action", "point", int(use.get("range", 20)), str(d.get("desc", "")), {"cat": "basic", "uid": uid, "area": {"shape": "cube", "size": 15}}))
+				"ointment":
+					var om := eng._act("inv:ointment:" + uid, "%s (%d)" % [nm, int(e.get("charges", 0))], "object", "action", "ally", 5, dsc, {"cat": "basic", "uid": uid})
+					if int(e.get("charges", 0)) <= 0:
+						om.enabled = false
+						om.reason = "Empty"
+					out.append(om)
+				"bead":
+					out.append(eng._act("inv:bead:" + uid, "Throw %s%s" % [nm, cnt], "object", "action", "point", int(use.get("range", 60)), dsc,
+						{"cat": "attack", "uid": uid, "area": {"shape": "sphere", "size": int(use.get("radius", 10))}}))
+				"pigments":
+					var left := int(e.get("charges", 0))
+					var pa0 := eng._act("inv:paint:" + uid, "Paint with %s (%d sq ft left)" % [nm, left], "object", "free", "point", 5, dsc, {"cat": "basic", "uid": uid})
+					pa0.choices = PIGMENT_SHAPES.keys().map(func(k): return [k, "%s (%d sq ft, %d minutes)" % [str(PIGMENT_SHAPES[k].name), int(PIGMENT_SHAPES[k].sqft), int(PIGMENT_SHAPES[k].sqft) / 10]])
+					pa0.choice_key = "shape"
+					pa0.choice_title = "Nolzur's Marvelous Pigments: paint what?"
+					var pi0 := eng._act("inv:paintitem:" + uid, "Paint an Object (%d sq ft)" % PIGMENT_ITEM_SQFT, "object", "free", "self", 0, "Paint an ordinary object worth no more than 25 gp: it becomes real when you finish.", {"cat": "basic", "uid": uid})
+					pi0.choices = pigment_items().map(func(it): return [str(it.id), "%s (%s)" % [str(it.name), fmt_cp(int(it.get("price", 0)))]])
+					pi0.choice_key = "item"
+					pi0.choice_title = "Paint which object (25 gp or less)?"
+					for pa1 in [pa0, pi0]:
+						if eng.s.in_combat:
+							pa1.enabled = false
+							pa1.reason = "Painting takes minutes: not in a fight"
+						elif left < PIGMENT_ITEM_SQFT:
+							pa1.enabled = false
+							pa1.reason = "The pot is empty"
+						out.append(pa1)
+				"glue":
+					out.append(eng._act("inv:glue:" + uid, "Glue a Door Shut (%d oz)" % int(e.get("charges", 0)), "object", "action", "point", 5, dsc, {"cat": "basic", "uid": uid}))
+				"solvent":
+					out.append(eng._act("inv:solvent:" + uid, "Pour %s" % nm, "object", "action", "point", 5, dsc, {"cat": "basic", "uid": uid}))
+				"token":
+					var tk := str(use.get("kind", ""))
+					var ttgt := "point" if tk == "tree" else "self"
+					var ta0 := eng._act("inv:token:" + uid, "Use %s" % nm, "object", "action", ttgt, int(use.get("range", 5)) if ttgt == "point" else 0, dsc, {"cat": "basic", "uid": uid})
+					if tk in ["anchor", "fan"] and Hauling.aboard(eng, c).is_empty():
+						ta0.enabled = false
+						ta0.reason = "Stand aboard a boat or ship"
+					out.append(ta0)
 				"oil":
 					var oa := eng._act("inv:oil:" + uid, "Apply %s" % nm, "object", "free", "self", 0, str(d.get("desc", "")), {"cat": "basic", "uid": uid})
 					if eng.s.in_combat:
@@ -2643,10 +3572,40 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 			out.append(a)
 			continue
 		var fx := effects(e)
+		# Armory chat 11: ioun stones, manuals, the Helm of Brilliance's gems, the Cloak of the Bat, the Gem of Seeing.
+		WW.actions(eng, c, e, fx, out)
+		# Armory chat 12: flying, boats, the fortress, cubes, tools and pipes (WT.actions).
+		if fx.has("wt") and (e.get("eq", false) or not equippable(e)) and active(e):
+			WT.actions(eng, c, e, fx, out)
+		# Armory chat 13: figurines, horns, bags, elementals, candles, beans, crystal balls, robes, the mirror (WM.actions).
+		if fx.has("wm") and (e.get("eq", false) or not equippable(e)) and active(e):
+			WM.actions(eng, c, e, fx, out)
+		# Armory chat 16: Tasha items (TC.actions).
+		if (fx.has("tc") or fx.has("tc_sw") or fx.has("tc_shard") or e.has("teeth_in")) and (e.get("eq", false) or not equippable(e)) and active(e) and str(e.get("in", "")) == "":
+			TC.actions(eng, c, e, fx, out)
+		# Armory chat 17: the last DMG and TCoE items (FN.actions).
+		if fx.has("fn") and (e.get("eq", false) or not equippable(e)) and (active(e) or not needs_attunement(e)) and str(e.get("in", "")) == "":
+			FN.actions(eng, c, e, fx, out)
+		# Armory chat 15: Xanathar common items (XG.actions).
+		if fx.has("xg") and (e.get("eq", false) or not equippable(e)) and active(e) and str(e.get("in", "")) == "":
+			XG.actions(eng, c, e, fx, out)
+		# Armory chat 14: talismans, the sphere, the deck, an artifact's powers and once-a-dawn spells (AF.actions).
+		if (fx.has("af") or fx.has("daily") or e.get("art", null) is Dictionary) and (e.get("eq", false) or not equippable(e)) and str(e.get("in", "")) == "":
+			AF.actions(eng, c, e, fx, out)
+		# Armory chat 9: rings and rods with powers of their own (RR.actions) and spells with no combat automation.
+		if (fx.has("acts") or fx.has("casts")) and (e.get("eq", false) or not equippable(e)) and active(e):
+			RR.actions(eng, c, e, fx, out)
+		# Armory chat 10: a wand's or staff's own powers (WS.actions).
+		if fx.has("ws") and active(e):
+			WS.actions(eng, c, e, fx, out)
 		# Switched-on powers of what's worn or wielded: Flame Tongue's fire, a Sun Blade's blade, Boots of Speed.
 		if not ignite_of(e).is_empty() and e.get("eq", false) and active(e):
 			var on: bool = e.get("lit", false)
-			out.append(eng._act("inv:ignite:" + uid, ("Quench " if on else "Ignite ") + nm, "object", "bonus", "self", 0,
+			var ig0 := ignite_of(e)
+			var ig_label := ("Quench " if on else "Ignite ") + nm
+			if str(ig0.get("verb", "")) != "":
+				ig_label = str(ig0.get("off", "Put it away")) if on else str(ig0.verb)
+			out.append(eng._act("inv:ignite:" + uid, ig_label, "object", "bonus", "self", 0,
 				str(d.get("desc", "")), {"cat": "basic", "uid": uid}))
 		if fx.has("toggle") and e.get("eq", false) and active(e):
 			var on2 := not _toggle_effect(c, uid).is_empty()
@@ -2662,6 +3621,46 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 				ba.enabled = false
 				ba.reason = "Used: recharges at dawn"
 			out.append(ba)
+		# Armor and shield powers: Armor of Invulnerability, Etherealness, an Animated Shield, Dragon Scale Mail's dragon sense.
+		if fx.get("power", null) is Dictionary and e.get("eq", false) and active(e):
+			var pw: Dictionary = fx.power
+			var pk := str(pw.get("kind", ""))
+			var pname := ("Stop: " if pk == "animate" and e.get("anim", false) else "") + str(pw.get("name", nm))
+			var pa := eng._act("inv:power:" + uid, pname, "object", str(pw.get("cost", "action")), "self", 0, str(d.get("desc", "")), {"cat": "basic", "uid": uid})
+			if pk != "animate" and pk != "defender" and int(e.get("charges", 0)) <= 0:
+				pa.enabled = false
+				pa.reason = "No wishes left" if pk == "wish" else "Used: recharges at dawn"
+			# Defender: how much of the +3 goes to AC this turn, before the first attack with the sword.
+			if pk == "defender":
+				var cur := 0
+				for x in c.get("effects", []):
+					if str(x.get("tag", "")) == "defender":
+						cur = int(x.get("shift", 0))
+				pa.choices = [["0", "Keep it all on attack and damage (+3)"], ["1", "Shift 1 to AC (+2 attack, +1 AC)"], ["2", "Shift 2 to AC (+1 attack, +2 AC)"], ["3", "Shift all 3 to AC (+0 attack, +3 AC)"]]
+				pa.choice_key = "shift"
+				pa.choice_title = "Defender: how much of the bonus goes to your AC? (now %d)" % cur
+				if c.get("turn", {}).get("def_locked", false) and eng.s.in_combat:
+					pa.enabled = false
+					pa.reason = "You've already attacked with it this turn"
+			# Luck Blade: pick the spell Wish copies (8th level or lower), then cast it (a free choice first, then the spell's own action).
+			if pk == "wish":
+				pa.choices = eng.wish_choices(int(pw.get("level", 8)))
+				pa.choice_key = "spell"
+				pa.choice_title = str(pw.get("title", "Luck Blade: which spell does the wish copy?"))
+				if str(c.get("wish_spell", "")) != "":
+					pa.enabled = false
+					pa.reason = "A wish is already spoken: cast the spell"
+			out.append(pa)
+		# Dancing Sword: toss it (a bonus action), then each later turn a bonus action sends it at another creature;
+		# after its fourth attack it flies back to the wielder's hand.
+		if fx.get("dancing", null) is Dictionary and e.get("eq", false) and active(e):
+			var dn: Dictionary = fx.dancing
+			var flying := int(e.get("dance", 0)) > 0
+			var da := eng._act("inv:dance:" + uid, "Dancing Sword: strike (%d of %d)" % [int(e.get("dance", 0)) + 1, int(dn.get("attacks", 4))] if flying else "Toss the Dancing Sword",
+				"object", "bonus", "enemy", int(dn.get("reach", 35)), str(d.get("desc", "")), {"cat": "attack", "uid": uid})
+			out.append(da)
+			if flying:
+				out.append(eng._act("inv:catch:" + uid, "Catch the Dancing Sword", "object", "free", "self", 0, "Grasp the sword out of the air: it stops dancing.", {"cat": "basic", "uid": uid}))
 		if fx.has("venom") and e.get("eq", false):
 			var va := eng._act("inv:venom:" + uid, "Coat %s with Venom" % nm, "object", "action", "self", 0, str(d.get("desc", "")), {"cat": "basic", "uid": uid})
 			if int(e.get("charges", 0)) <= 0:
@@ -2673,7 +3672,12 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 				var sp := Data.spell(str(cs.spell))
 				if sp.is_empty() or not sp.get("combat", null) is Dictionary:
 					continue
-				var a := _cast_action(eng, c, e, str(cs.spell), int(sp.get("level", 1)), {"cost": int(cs.cost), "multi": true})
+				var cinfo := {"cost": int(cs.cost), "multi": true, "dc": int(cs.get("dc", 0)) if int(cs.get("dc", 0)) > 0 else null, "label": str(cs.get("label", "staff")),
+					"act": str(cs.get("act", "")), "dim": bool(cs.get("dim", false)), "level": int(cs.get("level", 0)), "per_level": bool(cs.get("per_level", false)),
+					"max_level": int(cs.get("max_level", 0))}
+				if cs.has("attack"):
+					cinfo.attack = int(cs.attack)   # a Circlet of Blasting's +5
+				var a := _cast_action(eng, c, e, str(cs.spell), int(sp.get("level", 1)), cinfo)
 				if not a.is_empty():
 					out.append(a)
 		# Spell-Storing Item (artificer 11th): whoever holds it casts the stored spell with the artificer's numbers.
@@ -2707,6 +3711,16 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 				a.enabled = false
 				a.reason = "No spent spell slot of level %d or lower" % int(fx.pearl)
 			out.append(a)
+	# Armory chat 8: a potion's at-will spell (Animal Friendship), and effects that can be ended early (Gaseous Form:
+	# a bonus action; the feather token's whip: an action).
+	for fe in c.get("effects", []):
+		var gc = fe.get("grant_cast", null)
+		if gc is Dictionary:
+			var ga := _fx_cast_action(eng, c, fe, gc)
+			if not ga.is_empty():
+				out.append(ga)
+		if str(fe.get("dismiss", "")) != "":
+			out.append(eng._act("inv:dismiss:" + str(fe.get("eid", "x")), "End %s" % str(fe.get("name", "it")), "object", str(fe.dismiss), "self", 0, "End the effect now.", {"cat": "basic"}))
 	# A Potion of Fire Breath still working: breathe fire as a bonus action.
 	for fe in c.get("effects", []):
 		var br = fe.get("breath", null)
@@ -2718,7 +3732,81 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 		if o.id != c.id and eng.alive(o) and eng.dist(c, o) <= 5 and not _net_effect(o).is_empty():
 			out.append(eng._act("inv:freenet:" + str(o.id), "Free %s from the Net" % str(o.name), "object", "action", "ally_other", 5,
 				"Cut the net (an attack against AC 10 with a slashing weapon; 5 slashing damage destroys it) or pull it away (a DC 10 Strength check).", {"cat": "basic"}))
+	# Armory chat 14: a sentient item that won the last clash of wills, and was refused, sulks until dawn: it lends
+	# none of its powers (its spells and charges included).
+	for x in list(c):
+		if not x.get("sulk", false):
+			continue
+		var u := str(x.get("uid", ""))
+		for a in out:
+			var aid := str(a.get("id", ""))
+			if str(a.get("uid", "")) == u or aid.contains(":%s:" % u) or aid.ends_with(":" + u):
+				a.enabled = false
+				a.reason = "%s refuses you until dawn" % CS._cap(CS.item_name(x))
 	return out
+
+## A spell an effect lets its bearer cast at will (a Potion of Animal Friendship: effect "grant_cast" {spell, dc}).
+static func _fx_cast_action(eng: CombatEngine, c: Dictionary, fe: Dictionary, gc: Dictionary) -> Dictionary:
+	var sid := str(gc.get("spell", ""))
+	var sp := Data.spell(sid)
+	if sp.is_empty():
+		return {}
+	var lv := int(sp.get("level", 0))
+	var entry := {"class": "item", "name": str(fe.get("name", "")), "ability": "wis", "mod": 0, "dc": int(gc.get("dc", 13)), "attack": int(gc.get("attack", 5)),
+		"spells": [sid], "bonus_spells": [], "pact": false, "max_level": lv}
+	var a: Dictionary = eng._spell_action(c, entry, sid)
+	a.id = "inv:fxcast:" + str(fe.get("eid", "x"))
+	a["class"] = "item"
+	a.fx_cast = str(fe.get("eid", ""))
+	a.slots = [lv]
+	a.innate = false
+	a.name = "%s (at will)" % str(sp.name)
+	a.desc = "%s: at will, save DC %d. %s" % [str(fe.get("name", "")), int(gc.get("dc", 13)), str(sp.get("summary", ""))]
+	if str(a.get("reason", "")) == "No spell slots":
+		a.enabled = true
+		a.reason = ""
+	return a
+
+## Nolzur's Marvelous Pigments (DMG p.183): what the menu paints, in square feet of paint (10 minutes per 100).
+const PIGMENT_SHAPES := {
+	"door": {"name": "A door in a wall", "sqft": 40},
+	"wall": {"name": "A 10-ft stretch of wall", "sqft": 100},
+	"bridge": {"name": "A 10-ft bridge over water or a pit", "sqft": 100},
+	"ladder": {"name": "A ladder down into a pit", "sqft": 40},
+	"pit": {"name": "A 10-ft-deep pit", "sqft": 100},
+}
+const PIGMENT_ITEM_SQFT := 25
+
+## Ordinary objects the pigments can paint: mundane gear, weapons, armor and shields worth 25 gp or less.
+static func pigment_items() -> Array:
+	var out: Array = Data.items.values().filter(func(it): return str(it.get("kind", "")) in ["gear", "weapon", "armor", "shield"] and int(it.get("price", 0)) > 0 and int(it.get("price", 0)) <= 2500 \
+		and not str(it.get("cat", "")) in ["treasure", "quest", "elixir", "mount", "vehicle", "ship", "tack", "material", "pack", "siege"] and not (is_firearm(it) and not firearms_on) and not it.has("contents"))
+	out.sort_custom(func(a, b): return str(a.name) < str(b.name))
+	return out
+
+## Dust of Sneezing and Choking (or a dust trap) catches `t`: a Constitution save or it can't breathe, sneezing
+## uncontrollably (incapacitated and suffocating), repeating the save at the end of each of its turns.
+static func sneeze(eng: CombatEngine, t: Dictionary, dc: int, src_id := "") -> bool:
+	if str(t.get("type", "")) in ["undead", "construct"] or "no_breath" in t.get("tags", {}):
+		return false
+	if eng.saving_throw(t, "con", dc, eng.C(src_id), {"magic": true, "cond": "incapacitated"}):
+		return false
+	eng.add_effect(t, {"name": "Sneezing and choking", "cond": "incapacitated", "tag": "sneezing", "src": src_id if src_id != "" else str(t.id), "rounds": 100,
+		"tick_cid": t.id, "tick_on": "end", "save_ends": {"ability": "con", "dc": dc}})
+	eng.log_line("  %s can't stop sneezing and can't draw breath!" % eng.nm(t))
+	return true
+
+## Whether `t` is formed mostly of water (what Dust of Dryness can harm).
+static func watery(t: Dictionary) -> bool:
+	var mid := str(t.get("monster_id", t.get("mid", ""))) + " " + str(t.get("name", "")).to_lower()
+	return "water_elemental" in mid or "water elemental" in mid or "water weird" in mid or "water_weird" in mid or "watery" in mid
+
+## The ground code for a map cell, when the map keeps one.
+static func _set_ground(eng: CombatEngine, q: Vector2i, g: int) -> void:
+	var gr = eng.s.get("ground", null)
+	if gr is PackedByteArray and gr.size() == int(eng.s.w) * int(eng.s.h):
+		gr[q.y * int(eng.s.w) + q.x] = g
+		eng.s.ground = gr
 
 ## Item zones: caltrops (5-foot square) and ball bearings (10-foot square), PHB p.151-152.
 const ZONES := {
@@ -2768,7 +3856,7 @@ static func _cast_action(eng: CombatEngine, c: Dictionary, e: Dictionary, sid: S
 	if sp.is_empty():
 		return {}
 	var mine: Dictionary = eng.caster_entry(c, "") if not c.get("casting", []).is_empty() else {}
-	var dc := int(info.get("dc", mine.get("dc", 13)))
+	var dc := int(info.get("dc", mine.get("dc", 13))) if info.get("dc", null) != null else int(mine.get("dc", 13))
 	var atk := int(info.get("attack", mine.get("attack", 5)))
 	var entry := {"class": "item", "name": display_name(e), "ability": str(mine.get("ability", "int")), "mod": int(info.get("mod", mine.get("mod", 0))),
 		"dc": dc, "attack": atk, "spells": [sid], "bonus_spells": [], "pact": false, "max_level": level}
@@ -2813,10 +3901,28 @@ static func _cast_action(eng: CombatEngine, c: Dictionary, e: Dictionary, sid: S
 		# A staff spends a fixed number of charges per spell, cast at its own level.
 		var chg := int(e.get("charges", 0))
 		a.item_cost = int(info.cost)
-		a.slots = [level]
+		a.slots = [maxi(level, int(info.get("level", 0)))]
 		a.innate = false
-		a.name = "%s (staff, %d)" % [str(sp.name), int(info.cost)]
-		a.desc = "%s: %d charge%s (%d left). %s" % [display_name(e), int(info.cost), "" if int(info.cost) == 1 else "s", chg, str(a.get("desc", ""))]
+		a.name = "%s (%s, %d)" % [str(sp.name), str(info.get("label", "staff")), int(info.cost)] if int(info.cost) > 0 else "%s (%s)" % [str(sp.name), str(info.get("label", "item"))]
+		if int(info.get("level", 0)) > level:
+			a.name = "%s (%s, %d, level %d)" % [str(sp.name), str(info.get("label", "staff")), int(info.cost), int(info.level)]
+		if info.get("per_level", false) and int(info.cost) > 0:
+			# Staff of Healing: cure wounds costs a charge per spell level, up to its cap.
+			a.item_per_level = true
+			var cap := int(info.get("max_level", 0)) if int(info.get("max_level", 0)) > 0 else 9
+			var top := mini(cap, chg / int(info.cost))
+			var sl: Array = []
+			for L in range(level, maxi(level, top) + 1):
+				sl.append(L)
+			a.slots = sl
+			a.name = "%s (%s, %d a level)" % [str(sp.name), str(info.get("label", "staff")), int(info.cost)]
+		a.desc = "%s: %d charge%s (%d left). %s" % [display_name(e), int(info.cost), "" if int(info.cost) == 1 else "s", chg, str(a.get("desc", ""))] if int(info.cost) > 0 else "%s: at will. %s" % [display_name(e), str(a.get("desc", ""))]
+		if str(info.get("act", "")) != "":
+			a.cost = str(info.act)
+		if bool(info.get("dim", false)) and str(eng.s.get("light", "bright")) in ["bright", "daylight"]:
+			a.enabled = false
+			a.reason = "Only in dim light or darkness"
+			return a
 		if chg < int(info.cost):
 			a.enabled = false
 			a.reason = "Not enough charges"
@@ -2897,11 +4003,25 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 		e.stored = stored
 		eng.log_line("%s releases a spell stored in the %s." % [eng.nm(c), display_name(e)])
 		return true
+	if a.has("wm_bead"):
+		return WM.spend_bead(eng, c, e, a)   # a prayer bead is spent until dawn
+	if a.has("tc_cast"):
+		return TC.spend_cast(eng, c, e, a)   # a tattoo's spell, a tooth's once-a-dawn spell
+	if a.has("af_daily"):
+		return AF.spend_daily(eng, c, e, a)   # an artifact's once-a-dawn spell
+	if a.has("fn_tome"):
+		return FN.spend_cast(eng, c, e, a)   # the Tome of the Stilled Tongue's once-a-dawn spell
+	if a.has("gem"):
+		return WW.spend_gem(eng, c, e, a)   # the Helm of Brilliance uses up a gem
 	var need := 1 + maxi(0, slot - int(Data.spell(str(a.get("spell", ""))).get("level", 1)))
 	if effects(e).get("cast", {}).get("fixed", false):
 		need = 1
 	if a.has("item_cost"):
 		need = int(a.item_cost)   # a staff's fixed price per spell
+		if a.get("item_per_level", false):
+			need = int(a.item_cost) * maxi(1, slot)   # Staff of Healing: per spell level
+		if need == 0:
+			return true   # at will (a ring's jump, a rod's detect spells)
 	if int(e.get("charges", 0)) < need:
 		return false
 	e.charges = maxi(0, int(e.get("charges", 0)) - need)
@@ -2918,11 +4038,8 @@ static func spend_for_cast(eng: CombatEngine, c: Dictionary, a: Dictionary, slot
 		take(c, str(e.uid), 1)
 		return true
 	if int(e.charges) <= 0 and not d.has("charges_roll"):
-		# DMG: a wand whose last charge is spent crumbles to ash on a d20 roll of 1.
-		var r := Dice.d(20)
-		if r == 1:
-			eng.log_line("[color=#ff9c8f]The %s's last charge is spent and it crumbles to ash.[/color]" % display_name(e))
-			take(c, str(e.uid), 1)
+		# DMG: the last charge's d20 (a wand crumbles to ash on a 1; staffs as their data says: WS.last_charge).
+		WS.last_charge(eng, c, e)
 	return true
 
 ## `c` reads scroll `e` (used up either way). A scroll of a higher level than the reader can cast needs a check
@@ -3015,6 +4132,24 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 	if parts.size() < 3:
 		return false
 	var what := parts[1]
+	if what == "rx":
+		return RR.execute(eng, c, a, targets, cell, parts)
+	if what == "ws":
+		return WS.execute(eng, c, a, targets, cell, parts)
+	if what == "ww":
+		return WW.execute(eng, c, a, targets, cell, parts)
+	if what == "wm":
+		return WM.execute(eng, c, a, targets, cell, parts)
+	if what == "af":
+		return AF.execute(eng, c, a, targets, cell, parts)
+	if what == "wt":
+		return WT.execute(eng, c, a, targets, cell, parts)
+	if what == "xg":
+		return XG.execute(eng, c, a, targets, cell, parts)
+	if what == "tc":
+		return TC.execute(eng, c, a, targets, cell, parts)
+	if what == "fn":
+		return FN.execute(eng, c, a, targets, cell, parts)
 	if what == "douse":
 		var lit := _light_effect(c, parts[2])
 		if lit.is_empty():
@@ -3046,6 +4181,16 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		if int(br.uses) <= 0:
 			c.effects.erase(fe)
 		return true
+	if what == "dismiss":
+		for x in c.effects.duplicate():
+			if str(x.get("eid", "")) == parts[2]:
+				if eng.s.in_combat:
+					eng.pay(c, str(a.get("cost", "action")))
+				eng.remove_effect(c, str(x.eid))
+				eng.sync_move(c)
+				eng.log_line("%s ends %s." % [eng.nm(c), str(x.get("name", "it"))])
+				return true
+		return false
 	if what == "freenet":
 		var o: Dictionary = targets[0] if not targets.is_empty() else eng.C(parts[2])
 		var ne := _net_effect(o)
@@ -3109,19 +4254,181 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 		return false
 	var d := def(e)
 	match what:
+		"taste":
+			if eng.s.in_combat:
+				if str(a.cost) == "free":
+					c.turn.obj_used = true
+				else:
+					eng.pay(c, "action")
+			var was := display_name(e).to_lower()
+			var got := identify_entry(c, e, "taste")
+			eng.log_line("%s tastes the %s: it is %s." % [eng.nm(c), was.trim_prefix("unknown "), _a(display_name(got))])
+			c.gear_dirty = true
 		"drink":
 			var t: Dictionary = targets[0] if not targets.is_empty() else c
 			if t.get("dead", false) or t.get("death", {}).get("dead", false):
 				eng.log_line("[color=#888]A potion can't help the dead.[/color]")
 				return false
 			eng.pay(c, "action")
+			# Armory chat 8: an unknown or disguised potion shows what it really was once it works.
+			var hid := unknown(e) or seen_id(e) != str(e.get("id", ""))
+			var truth := display_name(e, true)
 			take(c, str(e.uid), 1)
 			if t.id == c.id:
 				eng.log_line("%s drinks %s." % [eng.nm(c), _a(display_name(e))])
 			else:
 				eng.log_line("%s gives %s %s." % [eng.nm(c), eng.nm(t), _a(display_name(e))])
 			eng.sfx("potion", t.id)
+			if hid:
+				eng.log_line("  [color=#c8a0ff]It was %s.[/color]" % _a(truth))
 			_drink(eng, c, t, e, d)
+		"apply":
+			var t2: Dictionary = targets[0] if not targets.is_empty() else c
+			if eng.s.in_combat or eng.dist(c, t2) > 5:
+				return false
+			var hid2 := unknown(e)
+			take(c, str(e.uid), 1)
+			eng.pass_time(int(d.use.get("minutes", 10)) * 10)
+			eng.log_line("%s spends ten minutes rubbing %s into %s." % [eng.nm(c), _a(display_name(e, true) if hid2 else display_name(e)), "their own skin" if t2.id == c.id else eng.nm(t2)])
+			_apply_oil(eng, c, t2, d)
+		"pour":
+			take(c, str(e.uid), 1)
+			if eng.s.in_combat:
+				eng.pay(c, "action")
+			var gcells: Array = eng.area_cells(c, {"shape": "cube", "size": 10}, cell, false)
+			eng.s.zones.append({"zid": eng.new_id("z"), "src": c.id, "spell": "", "name": "Slippery oil", "cells": gcells,
+				"data": {"trigger": "start_turn", "save": "dex", "effect": {"name": "Slipped on oil", "condition": "prone", "duration_rounds": 0}, "difficult": true},
+				"dc": 13, "upl": 0, "conc": false, "rounds": int(d.use.get("rounds", 4800)), "color": "#3a3328", "center": cell, "area": {"shape": "cube", "size": 10}, "item": true})
+			eng.log_line("%s pours out the oil of slipperiness: the ground there is slick as grease for 8 hours." % eng.nm(c))
+		"dust":
+			eng.pay(c, "action")
+			var dk := str(d.use.get("kind", ""))
+			var looked := display_name(e)
+			take(c, str(e.uid), 1)
+			eng.log_line("%s throws a handful of %s into the air." % [eng.nm(c), looked.to_lower().trim_prefix("unknown ")])
+			var reach := int(d.use.get("radius", 10)) / 5
+			if dk == "sneeze":
+				if looked != display_name(e, true):
+					eng.log_line("  [color=#ff9c8f]It is no dust of disappearance: it is Dust of Sneezing and Choking![/color]")
+				eng.fx("burst", c.pos, c.pos, "#d8d0b0", [], "")
+				for o in eng.all_combatants():
+					if eng.alive(o) and o.has("pos") and eng.cheb(o.pos, c.pos) <= reach:
+						sneeze(eng, o, int(d.use.get("dc", 15)), str(c.id))
+			else:
+				var mins := int(Dice.roll("2d4").total)
+				eng.fx("burst", c.pos, c.pos, "#e8e4ff", [], "")
+				var gone: PackedStringArray = []
+				for o in eng.all_combatants():
+					if eng.alive(o) and o.has("pos") and eng.cheb(o.pos, c.pos) <= reach:
+						eng.add_effect(o, {"name": "Invisible (dust)", "cond": "invisible", "breaks": true, "src": "dust_" + str(c.id), "rounds": mins * 10, "tick_cid": o.id, "tick_on": "end"})
+						gone.append(eng.nm(o))
+				eng.log_line("  %s vanish%s from sight for %d minutes (until they attack or cast a spell)." % [", ".join(gone), "es" if gone.size() == 1 else "", mins])
+		"dry":
+			var cube: Array = eng.area_cells(c, {"shape": "cube", "size": 15}, cell, false)
+			var wet: Array = cube.filter(func(q): return eng.cell(q) == EngineBase.WATER and Hauling.ship_at(eng.s, q).is_empty())
+			if wet.is_empty() or int(e.get("charges", 0)) <= 0:
+				eng.log_line("[color=#888]There's no open water there to dry up.[/color]")
+				return false
+			eng.pay(c, "action")
+			for q in wet:
+				eng.set_cell(q, EngineBase.FLOOR)
+				_set_ground(eng, q, MapGenerator.G_SAND)
+			add(c, "dryness_pellet", 1)
+			_spend_charge(eng, c, e)
+			eng.fx("burst", c.pos, cell, "#d8c89a", wet, "")
+			eng.log_line("%s sprinkles a pinch of dust over the water: it shrinks to a marble-sized pellet (%d squares dried)." % [eng.nm(c), wet.size()])
+		"drythrow":
+			if targets.is_empty() or int(e.get("charges", 0)) <= 0:
+				return false
+			var t3: Dictionary = targets[0]
+			eng.pay(c, "action")
+			_spend_charge(eng, c, e)
+			eng.fx("bolt", c.pos, t3.pos, "#d8c89a", [], "throw")
+			if not watery(t3):
+				eng.log_line("%s throws a pinch of dust of dryness at %s. Nothing happens." % [eng.nm(c), eng.nm(t3)])
+				return true
+			eng.log_line("%s throws a pinch of dust of dryness at %s!" % [eng.nm(c), eng.nm(t3)])
+			var dsaved: bool = eng.saving_throw(t3, "con", int(d.use.get("dc", 13)), c, {"dmg_type": "necrotic", "magic": true})
+			var damt := int(Dice.roll(str(d.use.get("dice", "10d6"))).total)
+			eng.apply_damage(t3, [{"amount": damt / 2 if dsaved else damt, "type": "necrotic"}], c, {"magic": true})
+		"pellet":
+			var dry: Array = eng.area_cells(c, {"shape": "cube", "size": 15}, cell, false).filter(func(q): return eng.cell(q) in [EngineBase.FLOOR, EngineBase.DIFFICULT] and MapObjects.at(eng.s, q).is_empty())
+			if dry.is_empty():
+				eng.log_line("[color=#888]Nowhere there for the water to go.[/color]")
+				return false
+			eng.pay(c, "action")
+			take(c, str(e.uid), 1)
+			for q in dry:
+				eng.set_cell(q, EngineBase.WATER)
+				_set_ground(eng, q, MapGenerator.G_NONE)
+			for o in eng.all_combatants():
+				if eng.alive(o) and o.has("pos") and o.pos in dry:
+					eng.sync_move(o)
+			eng.log_line("%s smashes the marble: a flood of water bursts out (%d squares)." % [eng.nm(c), dry.size()])
+		"ointment":
+			var t4: Dictionary = targets[0] if not targets.is_empty() else c
+			if int(e.get("charges", 0)) <= 0 or eng.dist(c, t4) > 5:
+				return false
+			eng.pay(c, "action")
+			_spend_charge(eng, c, e)
+			var hr: Dictionary = Dice.roll(str(d.use.get("heal", "2d8+2")))
+			eng.heal_creature(t4, int(hr.total), c, "Keoghtom's Ointment")
+			for x in t4.effects.duplicate():
+				if str(x.get("cond", "")) == "poisoned" or x.get("disease", false):
+					eng.remove_effect(t4, str(x.eid))
+			eng.log_line("  The ointment soothes %s: no longer poisoned or diseased." % eng.nm(t4))
+		"bead":
+			eng.pay(c, "action")
+			take(c, str(e.uid), 1)
+			_bead_of_force(eng, c, d.use, cell)
+		"paint":
+			return _paint(eng, c, e, a, cell)
+		"paintitem":
+			var pid := str(a.get("picked", {}).get("item", ""))
+			var pit := Data.item(pid)
+			if eng.s.in_combat or not pigment_items().any(func(it): return str(it.id) == pid) or int(e.get("charges", 0)) < PIGMENT_ITEM_SQFT:
+				eng.log_line("[color=#888]The pigments can paint an ordinary object worth 25 gp or less, out of a fight.[/color]")
+				return false
+			e.charges = int(e.charges) - PIGMENT_ITEM_SQFT
+			eng.pass_time(PIGMENT_ITEM_SQFT)
+			add(c, pid, 1)
+			eng.log_line("%s paints %s with Nolzur's Marvelous Pigments, and it becomes real (%d sq ft of paint left)." % [eng.nm(c), _a(str(pit.get("name", pid)).to_lower()), int(e.charges)])
+			_empty_pigments(eng, c, e)
+		"glue":
+			var door := MapObjects.door_at(eng.s, cell)
+			if door.is_empty() or eng.cheb(c.pos, cell) > 1 or int(e.get("charges", 0)) <= 0:
+				eng.log_line("[color=#888]Sovereign glue needs a door within 5 ft.[/color]")
+				return false
+			if door.get("open", false):
+				eng.log_line("[color=#888]Close the door first.[/color]")
+				return false
+			eng.pay(c, "action")
+			_spend_charge(eng, c, e)
+			door.glued = true
+			eng.log_line("%s works sovereign glue into the edges of the %s: it is stuck fast in its frame." % [eng.nm(c), MapObjects.name_of(door).to_lower()])
+		"solvent":
+			var sdoor := MapObjects.door_at(eng.s, cell)
+			var held_c: Dictionary = eng.creature_at(cell)
+			var freed2 := false
+			if not sdoor.is_empty() and sdoor.get("glued", false):
+				sdoor.erase("glued")
+				freed2 = true
+				eng.log_line("%s pours universal solvent on the %s: the glue dissolves." % [eng.nm(c), MapObjects.name_of(sdoor).to_lower()])
+			elif not held_c.is_empty() and eng.cheb(c.pos, cell) <= 1:
+				for x in held_c.effects.duplicate():
+					if x.get("net", false) or (str(x.get("cond", "")) == "restrained" and (str(x.get("spell", "")) == "web" or "web" in str(x.get("name", "")).to_lower())):
+						eng.remove_effect(held_c, str(x.eid))
+						freed2 = true
+				if freed2:
+					eng.sync_move(held_c)
+					eng.log_line("%s pours universal solvent over %s: what held them dissolves." % [eng.nm(c), eng.nm(held_c)])
+			if not freed2:
+				eng.log_line("[color=#888]Nothing stuck there for the solvent to dissolve.[/color]")
+				return false
+			eng.pay(c, "action")
+			take(c, str(e.uid), 1)
+		"token":
+			return _feather_token(eng, c, e, d, cell)
 		"throw":
 			if targets.is_empty():
 				return false
@@ -3188,7 +4495,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				take(c, str(e.uid), 1)
 				e = {"uid": "burning_" + str(d.id), "id": d.id}
 			eng.add_effect(c, {"name": "%s (lit)" % str(d.name), "src": c.id, "light_uid": str(e.uid), "light_ft": int(li.get("ft", 20)), "light_bright": int(li.get("bright", int(li.get("ft", 20)) / 2)), "light_id": str(d.id),
-				"rounds": hours * 600, "tick_cid": c.id, "tick_on": "end"})
+				"rounds": hours * 600, "tick_cid": c.id, "tick_on": "end", "mods": ({"see_invisible_ft": int(d.reveals)} if d.has("reveals") else {})})   # Lantern of Revealing
 			eng.log_line("%s lights %s: light out to %d ft." % [eng.nm(c), _a(str(d.name).to_lower()), int(li.get("ft", 20))])
 		"zone":
 			var z0: Dictionary = ZONES.get(str(d.get("use", {}).get("zone", "")), {})
@@ -3201,6 +4508,20 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			eng.s.zones.append({"zid": eng.new_id("z"), "src": c.id, "spell": "", "name": str(z0.name), "cells": cells, "data": z0.data.duplicate(true),
 				"dc": int(z0.dc), "upl": 0, "conc": false, "rounds": 0, "color": str(z0.color), "center": cell, "area": z0.area, "item": true})
 			eng.log_line("%s scatters %s on the ground." % [eng.nm(c), str(z0.name).to_lower()])
+		"burst":
+			var bu: Dictionary = d.get("use", {})
+			if eng.s.in_combat:
+				eng.pay(c, "action")
+			take(c, str(e.uid), 1)
+			var bcells: Array = eng.area_cells(c, {"shape": "sphere", "size": int(bu.get("radius", 5))}, cell, false)
+			eng.log_line("%s %s." % [eng.nm(c), str(bu.get("verb", "sets off an explosive"))])
+			eng.fx("bolt", c.pos, cell, "#ff8a2a", bcells, "fire")
+			for o in eng.all_combatants():
+				if not eng.alive(o) or not o.has("pos") or not eng.occupied_cells(o).any(func(p): return p in bcells):
+					continue
+				var bsaved: bool = eng.saving_throw(o, "dex", int(bu.get("dc", 12)), c, {"dmg_type": str(bu.get("dtype", "fire"))})
+				var bamt := int(Dice.roll(str(bu.get("dice", "3d6"))).total)
+				eng.apply_damage(o, [{"amount": bamt / 2 if bsaved else bamt, "type": str(bu.get("dtype", "fire"))}], c, {})
 		"net":
 			if targets.is_empty():
 				return false
@@ -3226,6 +4547,8 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				"escape_dc": 10, "escape_with": ["str"]})
 			eng.sync_move(t)
 			eng.log_line("  %s is caught in the net! (DC 10 Strength check to break free, or 5 slashing damage to the net)" % eng.nm(t))
+		"dose":
+			return _give_dose(eng, c, e, targets)
 		"coat", "coatammo":
 			if eng.s.in_combat:
 				eng.pay(c, "action")
@@ -3258,7 +4581,10 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				e.lit = true
 			else:
 				e.erase("lit")
-			eng.log_line("%s %s" % [eng.nm(c), ("calls up the %s: it blazes with light." % display_name(e)) if on else ("lets the %s go dark." % display_name(e))])
+			if str(ignite_of(e).get("verb", "")) != "":
+				eng.log_line("%s %s" % [eng.nm(c), ("turns the %s into a longsword." % display_name(e).to_lower()) if on else ("turns the %s back into a cane." % display_name(e).to_lower())])
+			else:
+				eng.log_line("%s %s" % [eng.nm(c), ("calls up the %s: it blazes with light." % display_name(e)) if on else ("lets the %s go dark." % display_name(e))])
 			c.gear_dirty = true   # the attack changes (Session._sync_gear rebuilds it)
 		"toggle":
 			var tg: Dictionary = effects(e).toggle
@@ -3275,6 +4601,12 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			if left <= 0:
 				return false
 			e.charges = 0   # the time left travels with the effect, and comes back when it's switched off
+			if str(tg.kind) == "invis":
+				# Armory chat 11: the Cloak of Invisibility, up for two hours a day in whole rounds; attacking or casting ends it.
+				eng.add_effect(c, {"name": str(tg.name), "tag": "cloak_invis", "cond": "invisible", "breaks": true, "toggle_uid": str(e.uid),
+					"src": c.id, "rounds": left, "tick_cid": c.id, "tick_on": "end"})
+				eng.log_line("%s pulls up the hood and vanishes, with everything worn and carried." % eng.nm(c))
+				return true
 			var mods := {"speed_mult": 2} if str(tg.kind) == "speed" else {"fly": int(c.get("speed", 30))}
 			eng.add_effect(c, {"name": str(tg.name), "tag": "boots_of_speed" if str(tg.kind) == "speed" else "winged_boots", "toggle_uid": str(e.uid),
 				"src": c.id, "rounds": left, "tick_cid": c.id, "tick_on": "end", "mods": mods})
@@ -3316,6 +4648,126 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 					ld = Dice.add(ld, ld)
 				if eng.alive(t):
 					eng.apply_damage(t, [{"amount": int(Dice.roll(ld).total), "type": "lightning"}], c, {"magic": true})
+		"power":
+			var pw2: Dictionary = effects(e).power
+			var pk2 := str(pw2.get("kind", ""))
+			if pk2 != "animate" and pk2 != "defender" and int(e.get("charges", 0)) <= 0:
+				return false
+			if eng.s.in_combat:
+				eng.pay(c, str(pw2.get("cost", "action")))
+			match pk2:
+				"defender":
+					# Defender: move 0-3 of the +3 from attack and damage to AC until the start of the next turn.
+					if eng.s.in_combat and c.get("turn", {}).get("def_locked", false):
+						eng.log_line("[color=#888]%s has already attacked with the sword this turn.[/color]" % c.name)
+						return false
+					var shift := clampi(int(str(a.get("picked", {}).get("shift", "0"))), 0, 3)
+					for x in c.effects.duplicate():
+						if str(x.get("tag", "")) == "defender":
+							c.effects.erase(x)
+					if shift > 0:
+						eng.add_effect(c, {"name": "Defender (+%d AC)" % shift, "tag": "defender", "shift": shift, "src": c.id, "mods": {"ac": shift},
+							"rounds": 1, "tick_cid": c.id, "tick_on": "start"})
+						eng.log_line("%s turns %d of the Defender's bonus into armor: +%d AC, but +%d to attack and damage rolls." % [eng.nm(c), shift, shift, 3 - shift])
+					else:
+						eng.log_line("%s keeps all of the Defender's bonus on the blade (+3 to attack and damage)." % eng.nm(c))
+				"wish":
+					# Luck Blade: the wish names a spell (8th level or lower); it is cast next with no slot and no components.
+					var wsp := str(a.get("picked", {}).get("spell", ""))
+					if wsp == "" or Data.spell(wsp).is_empty() or str(c.get("wish_spell", "")) != "":
+						return false
+					c.wish_spell = wsp
+					c.wish_src = str(e.uid)
+					eng.log_line("%s speaks a wish through the Luck Blade: %s is theirs to cast once, with its action, no slot and no components (the charge is spent when it is cast)." % [eng.nm(c), str(Data.spell(wsp).get("name", wsp))])
+				"invuln":
+					e.charges = 0
+					eng.add_effect(c, {"name": "Invulnerable", "tag": "mundane_imm", "src": c.id, "rounds": 100, "tick_cid": c.id, "tick_on": "end"})
+					eng.log_line("%s: the armor hums, and no nonmagical blow can hurt %s for ten minutes." % [eng.nm(c), eng.nm(c)])
+				"ether":
+					e.charges = 0
+					eng.add_effect(c, {"name": "Ethereal", "tag": "ethereal", "cond": "invisible", "src": c.id, "rounds": 100, "tick_cid": c.id, "tick_on": "end", "mods": {"pass_creatures": true}})
+					eng.log_line("%s steps into the Ethereal Plane (unseen and unhindered by creatures for ten minutes)." % eng.nm(c))
+				"animate":
+					if e.get("anim", false):
+						e.erase("anim")
+						eng.log_line("%s takes hold of the shield again." % eng.nm(c))
+					else:
+						e.anim = true
+						eng.log_line("%s speaks the command word: the shield floats beside %s, leaving both hands free." % [eng.nm(c), eng.nm(c)])
+					c.gear_dirty = true
+				"terror":
+					# Mace of Terror: every enemy within 30 ft that can see it saves (Wisdom) or is frightened for a minute.
+					e.charges = maxi(0, int(e.get("charges", 0)) - 1)
+					eng.log_line("%s raises the Mace of Terror: a dread light spills from it (%d charge%s left)." % [eng.nm(c), int(e.charges), "" if int(e.charges) == 1 else "s"])
+					eng.fx("bolt", c.pos, c.pos, "#9a4dff")
+					for o in eng.all_combatants():
+						if o.id == c.id or not eng.alive(o) or int(o.hp) <= 0 or not eng.hostile(c, o) or not o.has("pos") or eng.dist(c, o) > 30:
+							continue
+						if eng.has_cond(o, "blinded") or not eng.can_see(o, c):
+							continue
+						if not eng.saving_throw(o, "wis", int(pw2.get("dc", 15)), c, {"magic": true, "cond": "frightened"}):
+							eng.add_effect(o, {"name": "Frightened (Mace of Terror)", "cond": "frightened", "src": c.id, "rounds": 10, "tick_cid": o.id, "tick_on": "end",
+								"save_ends": {"ability": "wis", "dc": int(pw2.get("dc", 15))}})
+							eng.log_line("  %s is gripped by terror." % eng.nm(o))
+				"douse":
+					# Frost Brand: nonmagical flames within 30 ft go out (carried lights, burning creatures, lamps and torches).
+					e.charges = 0
+					var snuffed := 0
+					for o in eng.all_combatants():
+						if not o.has("pos") or eng.dist(c, o) > 30:
+							continue
+						for le in o.get("effects", []).duplicate():
+							var lid := str(le.get("light_id", ""))
+							if (str(le.get("light_uid", "")) != "" and not is_magic(Data.item(lid))) or str(le.get("tag", "")) == "burning":
+								o.effects.erase(le)
+								snuffed += 1
+					for ob in MapObjects.list(eng.s):
+						if MapObjects.lamp_lit(ob) and not ob.get("on_picture", false) and ob.has("pos") and maxi(absi(int(ob.pos.x) - int(c.pos.x)), absi(int(ob.pos.y) - int(c.pos.y))) * 5 <= 30:
+							ob.out = true
+							snuffed += 1
+					c.gear_dirty = true
+					eng.log_line("%s draws the Frost Brand: %s." % [eng.nm(c), "%d flame%s gutter out in its chill" % [snuffed, "" if snuffed == 1 else "s"] if snuffed > 0 else "no flames to put out"])
+				"detect":
+					e.charges = 0
+					var col := str(pw2.get("color", ""))
+					var best: Dictionary = {}
+					for o in eng.all_combatants():
+						if o.id != c.id and eng.alive(o) and str(o.get("type", "")) == "dragon" and str(o.get("name", "")).to_lower().contains(col):
+							if best.is_empty() or eng.dist(c, o) < eng.dist(c, best):
+								best = o
+					if best.is_empty():
+						eng.log_line("%s reaches out with the mail: no %s dragon within 30 miles." % [eng.nm(c), col])
+					else:
+						eng.log_line("%s senses a %s dragon %d ft away." % [eng.nm(c), col, eng.dist(c, best)])
+		"dance":
+			if targets.is_empty() or not e.get("eq", false):
+				return false
+			var dn: Dictionary = effects(e).get("dancing", {})
+			var t: Dictionary = targets[0]
+			var swing: Dictionary = {}
+			for atk0 in eng.attacks_of(c):
+				if str(atk0.get("item_uid", "")) == str(e.uid) and atk0.get("melee", true) and not atk0.get("thrown", false) and not str(atk0.id).begins_with("speed_"):
+					swing = atk0
+					break
+			if swing.is_empty():
+				return false
+			eng.pay(c, "bonus")
+			if int(e.get("dance", 0)) <= 0:
+				eng.log_line("%s tosses the %s into the air: it hovers and flies at %s." % [eng.nm(c), display_name(e), eng.nm(t)])
+			swing = swing.duplicate(true)
+			swing.reach = int(dn.get("reach", 35))
+			swing.id = "dance_" + str(e.uid)
+			e.dance = int(e.get("dance", 0)) + 1
+			eng.fx("bolt", c.pos, t.pos, "#c8d0e0", [], "slash")
+			eng._attack_with(c, t, swing, {"opportunity": true, "bonus_attack": true})
+			if int(e.dance) >= int(dn.get("attacks", 4)):
+				e.erase("dance")
+				eng.log_line("  After its fourth blow the sword flies back to %s's hand." % eng.nm(c))
+		"catch":
+			if int(e.get("dance", 0)) <= 0:
+				return false
+			e.erase("dance")
+			eng.log_line("%s snatches the %s out of the air." % [eng.nm(c), display_name(e)])
 		"venom":
 			if int(e.get("charges", 0)) <= 0:
 				return false
@@ -3361,8 +4813,9 @@ static func _drink(eng: CombatEngine, c: Dictionary, t: Dictionary, e: Dictionar
 			eng.add_effect(t, {"name": "Fire Breath (potion)", "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end", "breath": p.breath.duplicate(true)})
 			eng.log_line("  Smoke curls from %s's mouth: fire breath, %d uses (a bonus action each)." % [eng.nm(t), int(p.breath.get("uses", 3))])
 		if int(p.get("set_str", 0)) > 0:
-			eng.add_effect(t, {"name": "Hill Giant Strength (Str %d)" % int(p.set_str), "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end", "set_str": int(p.set_str)})
+			eng.add_effect(t, {"name": "%s (Str %d)" % [str(d.name).trim_prefix("Potion of "), int(p.set_str)], "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end", "set_str": int(p.set_str)})
 			eng.log_line("  %s swells with a giant's strength (Strength %d)." % [eng.nm(t), int(p.set_str)])
+		_drink_more(eng, c, t, d, p, rounds)
 		if p.get("haste", false):
 			eng.add_effect(t, {"name": "Hasted (potion)", "tag": "haste", "src": fx_src, "mods": {"ac": 2, "speed_mult": 2}, "rounds": rounds, "tick_cid": t.id, "tick_on": "end"})
 			eng.sync_move(t)
@@ -3387,6 +4840,268 @@ static func _drink(eng: CombatEngine, c: Dictionary, t: Dictionary, e: Dictionar
 	if use is Dictionary and str(use.get("effect", "")) == "antitoxin":
 		eng.add_effect(t, {"name": "Antitoxin", "src": "antitoxin_" + str(t.id), "mods": {"poison_save_adv": true}, "rounds": 600, "tick_cid": t.id, "tick_on": "end"})
 		eng.log_line("  %s has advantage on saves against poison for an hour." % eng.nm(t))
+
+## Armory chat 8: the DMG potions that came with the consumables chat.
+static func _drink_more(eng: CombatEngine, c: Dictionary, t: Dictionary, d: Dictionary, p: Dictionary, rounds: int) -> void:
+	var fx_src := "potion_" + str(t.id)
+	var gc = p.get("grant_cast", null)
+	if gc is Dictionary:
+		eng.add_effect(t, {"name": str(gc.get("name", d.name)), "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end", "grant_cast": gc.duplicate(true)})
+		eng.log_line("  For an hour %s can cast %s at will (save DC %d)." % [eng.nm(t), str(Data.spell(str(gc.get("spell", ""))).get("name", "the spell")).to_lower(), int(gc.get("dc", 13))])
+	if str(p.get("narrate", "")) != "":
+		eng.add_effect(t, {"name": str(p.narrate), "src": fx_src, "tag": str(p.narrate).to_snake_case(), "rounds": rounds, "tick_cid": t.id, "tick_on": "end"})
+		var ln := str(p.get("line", "")) % eng.nm(t)
+		eng.log_line("  %s" % (ln.substr(0, 1).to_upper() + ln.substr(1)))
+	if str(p.get("size", "")) != "":
+		var hrs := int(Dice.roll(str(p.get("hours_dice", "1d4"))).total)
+		if str(p.size) == "enlarge":
+			eng.add_effect(t, {"name": "Enlarged (potion)", "tag": "potion_growth", "src": fx_src, "rounds": hrs * 600, "tick_cid": t.id, "tick_on": "end",
+				"mods": {"extra_damage": {"dice": "1d4", "type": "bludgeoning"}, "save_adv": ["str"]}})
+			eng.log_line("  %s grows to twice their size for %d hour%s." % [eng.nm(t), hrs, "" if hrs == 1 else "s"])
+		else:
+			eng.add_effect(t, {"name": "Reduced (potion)", "tag": "potion_diminution", "src": fx_src, "rounds": hrs * 600, "tick_cid": t.id, "tick_on": "end",
+				"mods": {"weapon_damage_penalty": "1d4", "save_dis": ["str"]}})
+			eng.log_line("  %s shrinks to half their size for %d hour%s." % [eng.nm(t), hrs, "" if hrs == 1 else "s"])
+	if p.get("fly_walk", false):
+		var walk := maxi(5, int(t.get("speed", 30)))
+		eng.add_effect(t, {"name": "Flying (potion)", "tag": "potion_flying", "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end", "mods": {"fly": walk}})
+		eng.sync_move(t)
+		eng.log_line("  %s rises into the air: fly %d ft (and hover) for an hour." % [eng.nm(t), walk])
+	if p.get("gaseous", false):
+		eng.add_effect(t, {"name": "Gaseous Form (potion)", "tag": "gaseous", "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end", "dismiss": "bonus",
+			"mods": {"fly": 10, "max_speed": 10, "no_spells": true, "save_adv": ["str", "dex", "con"]}})
+		eng.sync_move(t)
+		eng.log_line("  %s turns into a drifting cloud of mist (fly 10 ft, resists nonmagical damage, can't attack or cast spells)." % eng.nm(t))
+	if p.get("longevity", false):
+		# DMG p.188: each later dose has a cumulative 10% chance of ageing the drinker instead.
+		var n := int(t.get("longevity_n", 0))
+		var yrs := int(Dice.roll("1d6+6").total)
+		var older := n > 0 and Dice.d(100) <= n * 10
+		t.longevity_n = n + 1
+		t.age_shift = int(t.get("age_shift", 0)) + (yrs if older else -yrs)
+		t.align_dirty = true
+		eng.log_line("  %s %s %d years%s." % [eng.nm(t), "ages" if older else "grows younger by", yrs, " instead!" if older else " (no younger than 13)"])
+	var pz = p.get("poison", null)
+	if pz is Dictionary:
+		var dn := int(pz.get("dice", 3))
+		var pdc := int(pz.get("dc", 13))
+		eng.apply_damage(t, [{"amount": int(Dice.roll("%dd6" % dn).total), "type": "poison"}], {}, {"magic": true})
+		if eng.alive(t) and not eng.saving_throw(t, "con", pdc, {}, {"cond": "poisoned", "dmg_type": "poison"}):
+			eng.add_effect(t, {"name": "Poisoned (Potion of Poison)", "cond": "poisoned", "src": fx_src, "rounds": 100, "tick_cid": t.id, "tick_on": "end",
+				"tick_damage": {"dice": "%dd6" % dn, "type": "poison", "when": "start"}, "potion_poison": {"n": dn, "dc": pdc}})
+			eng.log_line("  [color=#ff9c8f]%s is poisoned![/color]" % eng.nm(t))
+	if p.get("vitality", false):
+		var cured: PackedStringArray = []
+		for x in t.effects.duplicate():
+			if float(x.get("mods", {}).get("exhaustion", 0)) > 0 or str(x.get("cond", "")) == "poisoned" or x.get("disease", false):
+				cured.append(str(x.get("name", "")))
+				eng.remove_effect(t, str(x.eid))
+		eng.add_effect(t, {"name": "Vitality (potion)", "tag": "vitality", "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end"})
+		eng.log_line("  Warmth floods through %s%s: for 24 hours each Hit Die spent heals its most." % [eng.nm(t), (" (gone: %s)" % ", ".join(cured)) if not cured.is_empty() else ""])
+	if p.get("water_breathing", false):
+		eng.add_effect(t, {"name": "Water Breathing (potion)", "tag": "water_breathing", "src": fx_src, "rounds": rounds, "tick_cid": t.id, "tick_on": "end"})
+		eng.log_line("  %s can breathe underwater for an hour." % eng.nm(t))
+	if p.get("philter", false):
+		# The next creature seen: the nearest one in sight (the giver, if someone fed it to them).
+		var best: Dictionary = {}
+		if c.id != t.id:
+			best = c
+		else:
+			for o in eng.all_combatants():
+				if o.id == t.id or not eng.alive(o) or not o.has("pos") or not eng.can_see(t, o) or not eng.los(t, o):
+					continue
+				if best.is_empty() or eng.dist(t, o) < eng.dist(t, best):
+					best = o
+		if best.is_empty():
+			eng.log_line("  No one is in sight: the philter's magic fades unspent.")
+		else:
+			eng.add_effect(t, {"name": "Charmed by %s (Philter of Love)" % str(best.name), "cond": "charmed", "src": str(best.id), "rounds": 600, "tick_cid": t.id, "tick_on": "end"})
+			eng.log_line("  [color=#ff9cc8]%s gazes at %s with adoring eyes: charmed for an hour.[/color]" % [eng.nm(t), eng.nm(best)])
+
+## Oil of Etherealness / Oil of Slipperiness rubbed into `t`.
+static func _apply_oil(eng: CombatEngine, c: Dictionary, t: Dictionary, d: Dictionary) -> void:
+	var u: Dictionary = d.use
+	match str(u.get("effect", "")):
+		"ethereal":
+			eng.add_effect(t, {"name": "Ethereal (oil)", "tag": "ethereal", "cond": "invisible", "src": str(t.id), "rounds": int(u.get("rounds", 600)), "tick_cid": t.id, "tick_on": "end", "mods": {"pass_creatures": true}})
+			eng.log_line("  %s fades into the Border Ethereal for an hour: unseen, untouchable, moving through creatures." % eng.nm(t))
+		"freedom":
+			eng.add_effect(t, {"name": "Freedom of Movement (oil)", "tag": "freedom", "src": str(t.id), "rounds": int(u.get("rounds", 4800)), "tick_cid": t.id, "tick_on": "end", "mods": {"cond_immune": ["paralyzed", "restrained"]}})
+			eng.log_line("  %s moves freely for 8 hours: nothing can paralyze or restrain them." % eng.nm(t))
+
+## One charge (pinch, dose, ounce) out of `e`; the empty packet, jar or bottle is thrown away.
+static func _spend_charge(eng: CombatEngine, c: Dictionary, e: Dictionary) -> void:
+	e.charges = maxi(0, int(e.get("charges", 0)) - 1)
+	if int(e.charges) <= 0:
+		eng.log_line("  The %s is empty." % display_name(e).to_lower())
+		take(c, str(e.uid), 1)
+
+static func _empty_pigments(eng: CombatEngine, c: Dictionary, e: Dictionary) -> void:
+	if int(e.get("charges", 0)) < PIGMENT_ITEM_SQFT:
+		eng.log_line("  The pot of pigments is used up.")
+		take(c, str(e.uid), 1)
+
+## Bead of Force (DMG p.154): a 10-ft burst at `cell`, DC 15 Dexterity or 5d4 force; those who fail and are wholly
+## inside are shut in a sphere of force for a minute (effect tag "force_sphere", shared "sphere" id: nothing passes
+## its wall, see EngineBase.sphere_of), the rest are pushed out of it.
+static func _bead_of_force(eng: CombatEngine, c: Dictionary, u: Dictionary, cell: Vector2i) -> void:
+	var cells: Array = eng.area_cells(c, {"shape": "sphere", "size": int(u.get("radius", 10))}, cell, false)
+	var sid := eng.new_id("sph")
+	eng.log_line("%s throws a bead of force: it bursts, and a shimmering sphere snaps into place." % eng.nm(c))
+	eng.fx("burst", c.pos, cell, "#b8c8ff", cells, "")
+	var trapped: PackedStringArray = []
+	for o in eng.all_combatants():
+		if not eng.alive(o) or not o.has("pos"):
+			continue
+		var occ: Array = eng.occupied_cells(o)
+		if not occ.any(func(q): return q in cells):
+			continue
+		var saved: bool = eng.saving_throw(o, "dex", int(u.get("dc", 15)), c, {"dmg_type": "force", "magic": true})
+		if not saved:
+			eng.apply_damage(o, [{"amount": int(Dice.roll(str(u.get("dice", "5d4"))).total), "type": "force"}], c, {"magic": true})
+		if not eng.alive(o):
+			continue
+		if not saved and occ.all(func(q): return q in cells):
+			eng.add_effect(o, {"name": "Shut in a sphere of force", "tag": "force_sphere", "sphere": sid, "src": c.id, "rounds": int(u.get("rounds", 10)), "tick_cid": o.id, "tick_on": "end", "mods": {"speed_mult": 0.5}})
+			trapped.append(eng.nm(o))
+			eng.sync_move(o)
+		else:
+			# Pushed out to the nearest open square beyond the sphere.
+			var best := Vector2i(-1, -1)
+			var bd := 999
+			for r in range(1, 6):
+				for dy in range(-r - 2, r + 3):
+					for dx in range(-r - 2, r + 3):
+						var q: Vector2i = cell + Vector2i(dx, dy)
+						if q in cells or not eng.in_bounds(q) or eng.blocks_move(q) or not eng.creature_at(q).is_empty():
+							continue
+						var dd: int = eng.cheb(q, o.pos)
+						if dd < bd:
+							bd = dd
+							best = q
+				if best.x >= 0:
+					break
+			if best.x >= 0 and eng.teleport(o, best):
+				eng.log_line("  %s is shoved out of the sphere." % eng.nm(o))
+	if not trapped.is_empty():
+		eng.log_line("  [color=#b8c8ff]Trapped inside for a minute: %s.[/color]" % ", ".join(trapped))
+
+## Nolzur's Marvelous Pigments: the menu's shapes painted at `cell` (a.picked.shape), out of a fight.
+static func _paint(eng: CombatEngine, c: Dictionary, e: Dictionary, a: Dictionary, cell: Vector2i) -> bool:
+	var shape := str(a.get("picked", {}).get("shape", ""))
+	if not PIGMENT_SHAPES.has(shape) or eng.s.in_combat or not eng.in_bounds(cell):
+		eng.log_line("[color=#888]Pick what to paint (out of a fight).[/color]")
+		return false
+	var cost := int(PIGMENT_SHAPES[shape].sqft)
+	if int(e.get("charges", 0)) < cost:
+		eng.log_line("[color=#888]Not enough paint left for that (%d sq ft).[/color]" % int(e.get("charges", 0)))
+		return false
+	var dir := Vector2i(signi(cell.x - c.pos.x), signi(cell.y - c.pos.y))
+	if dir == Vector2i.ZERO:
+		dir = Vector2i(1, 0)
+	var free := func(q: Vector2i) -> bool: return eng.in_bounds(q) and eng.creature_at(q).is_empty() and MapObjects.at(eng.s, q).is_empty()
+	var done := ""
+	match shape:
+		"door":
+			if eng.cell(cell) != EngineBase.WALL or not MapObjects.at(eng.s, cell).is_empty():
+				eng.log_line("[color=#888]Paint a door on a stretch of wall.[/color]")
+				return false
+			MapObjects.place(eng, MapObjects.make("door", cell, EngineBase.FLOOR, {"open": false, "found": true, "painted": true}))
+			done = "a door in the wall"
+		"wall":
+			var perp := Vector2i(-dir.y, dir.x)
+			var cells2: Array = [cell, cell + perp]
+			cells2 = cells2.filter(func(q): return free.call(q) and eng.cell(q) in [EngineBase.FLOOR, EngineBase.DIFFICULT])
+			if cells2.is_empty():
+				eng.log_line("[color=#888]Paint the wall on open ground nobody stands on.[/color]")
+				return false
+			for q in cells2:
+				eng.set_cell(q, EngineBase.WALL)
+			done = "a stone wall"
+		"bridge":
+			var span: Array = [cell, cell + dir].filter(func(q): return eng.in_bounds(q) and eng.cell(q) in [EngineBase.WATER, EngineBase.PIT] and Hauling.ship_at(eng.s, q).is_empty())
+			if span.is_empty():
+				eng.log_line("[color=#888]Paint the bridge across water or a pit.[/color]")
+				return false
+			var props: Array = eng.s.get("props", [])
+			for q in span:
+				eng.set_cell(q, EngineBase.FLOOR)
+				_set_ground(eng, q, MapGenerator.G_PLANK)
+				props.append({"k": "rail", "x": q.x, "y": q.y})
+			eng.s.props = props
+			done = "a wooden bridge"
+		"ladder":
+			if eng.cell(cell) != EngineBase.PIT:
+				eng.log_line("[color=#888]Paint the ladder down into a pit.[/color]")
+				return false
+			eng.set_cell(cell, EngineBase.DIFFICULT)
+			var props2: Array = eng.s.get("props", [])
+			props2.append({"k": "ladder", "x": cell.x, "y": cell.y})
+			eng.s.props = props2
+			done = "a ladder"
+		"pit":
+			if not free.call(cell) or not eng.cell(cell) in [EngineBase.FLOOR, EngineBase.DIFFICULT]:
+				eng.log_line("[color=#888]Paint the pit on open ground nobody stands on.[/color]")
+				return false
+			eng.set_cell(cell, EngineBase.PIT)
+			done = "a pit 10 ft deep"
+	e.charges = int(e.charges) - cost
+	eng.pass_time(cost)
+	eng.log_line("%s paints %s with Nolzur's Marvelous Pigments, and it becomes real (%d sq ft of paint left)." % [eng.nm(c), done, int(e.charges)])
+	_empty_pigments(eng, c, e)
+	return true
+
+## Quaal's Feather Tokens (DMG p.188), each used once.
+static func _feather_token(eng: CombatEngine, c: Dictionary, e: Dictionary, d: Dictionary, cell: Vector2i) -> bool:
+	var kind := str(d.use.get("kind", ""))
+	var clock := int(eng.s.get("clock", 0))
+	match kind:
+		"anchor", "fan":
+			var ship := Hauling.aboard(eng, c)
+			if ship.is_empty():
+				eng.log_line("[color=#888]Stand aboard a boat or ship to use it.[/color]")
+				return false
+			if kind == "anchor":
+				ship.anchored = clock + 14400
+				eng.log_line("%s touches a feather token to the %s: it is held fast where it floats for 24 hours." % [eng.nm(c), MapObjects.name_of(ship).to_lower()])
+			else:
+				ship.fan_until = clock + 4800
+				eng.log_line("%s tosses a feather token up: a giant fan fills the %s's sails (+5 mph for 8 hours)." % [eng.nm(c), MapObjects.name_of(ship).to_lower()])
+		"swan_boat":
+			var boat: Dictionary = Hauling.place_vehicle(eng, c, "swan_boat", c.pos)
+			if boat.is_empty():
+				return false
+			boat.until = clock + 14400
+			boat.swan = true
+			eng.log_line("[color=#ffd166]A great swan-shaped boat takes the token's place: it lasts 24 hours.[/color]")
+		"tree":
+			var st: Dictionary = eng.s
+			var inside: bool = str(st.get("terrain", "")) in ["dungeon", "indoor", "cave"] or (st.get("stream", null) is Dictionary and Realms.underground(st.stream))
+			if inside or not eng.in_bounds(cell) or eng.cheb(c.pos, cell) > 1 or not eng.cell(cell) in [EngineBase.FLOOR, EngineBase.DIFFICULT] \
+					or not eng.creature_at(cell).is_empty() or not MapObjects.at(eng.s, cell).is_empty():
+				eng.log_line("[color=#888]Touch the token to open ground outdoors, within 5 ft.[/color]")
+				return false
+			eng.set_cell(cell, EngineBase.WALL)
+			var props: Array = st.get("props", [])
+			props.append({"k": "tree", "x": cell.x, "y": cell.y})
+			st.props = props
+			eng.log_line("%s touches a feather token to the ground: a sixty-foot oak springs up." % eng.nm(c))
+		"whip":
+			eng.add_effect(c, {"name": "Feather Token Whip", "tag": "spiritual_weapon", "whip": true, "src": c.id, "attack": 9, "dice": "1d6+5", "rounds": 600,
+				"tick_cid": c.id, "tick_on": "start", "dismiss": "action"})
+			eng.log_line("%s throws a feather token: a floating whip cracks in the air beside them (a bonus action attacks, +9, 1d6 + 5 force)." % eng.nm(c))
+		"bird":
+			var roc: Dictionary = Hauling.buy_animal(eng, c, "quaal_roc")
+			if roc.is_empty():
+				return false
+			roc.quaal_until = clock + 14400
+			roc.no_attack = true
+			eng.log_line("[color=#ffd166]An enormous, many-coloured bird takes the token's place: it obeys %s for a day and carries up to 500 lb in flight.[/color]" % eng.nm(c))
+		_:
+			return false
+	eng.pay(c, "action")
+	take(c, str(e.uid), 1)
+	return true
 
 ## An Experimental Elixir takes effect on `t` (TCoE p.15). Restorative Reagents (9th): 2d6 + INT temporary HP too.
 static func drink_elixir(eng: CombatEngine, t: Dictionary, e: Dictionary) -> void:
@@ -3516,6 +5231,16 @@ static func dawn(c: Dictionary) -> void:
 		if str(e.get("infused", "")) == "mind_sharpener":
 			e.charges = mini(SHARPENER_CHARGES, int(e.get("charges", 0)) + int(Dice.roll("1d4").total))
 			continue
+		RR.dawn(e)
+		WS.dawn(e)
+		WW.dawn(e)
+		WT.dawn(e)
+		XG.dawn(e)
+		TC.dawn(e)
+		FN.dawn(e)
+		WM.dawn(e)
+		AF.dawn(e)
+		CS.dawn_entry(c, e)   # a sulking sentient item comes round; a Bag of Devouring eats what's in it
 		if not d.has("charges") or not d.has("recharge"):
 			continue
 		var mx := int(d.charges)
@@ -3523,6 +5248,67 @@ static func dawn(c: Dictionary) -> void:
 			e.charges = mx
 		else:
 			e.charges = mini(mx, int(e.get("charges", 0)) + int(Dice.roll(str(d.recharge)).total))
+
+## Armory chat 17: a dose of an inhaled or ingested poison (DMG p.257-258) given to the creature within 5 feet.
+## An inhaled one is released in its face; an ingested one is fed to a creature that is incapacitated or willing
+## (in a fight), or to anyone out of a fight (slipped into food or drink). Midnight Tears wait for midnight.
+static func _give_dose(eng: CombatEngine, c: Dictionary, e: Dictionary, targets: Array) -> bool:
+	var d := def(e)
+	var use: Dictionary = d.get("use", {})
+	if targets.is_empty():
+		return false
+	var t: Dictionary = targets[0]
+	if not eng.alive(t) or eng.dist(c, t) > 5:
+		return false
+	var how := str(use.get("how", "ingested"))
+	var combat: bool = eng.s.in_combat
+	if use.get("at_midnight", false) and combat:
+		return false
+	if how == "ingested" and combat and eng.hostile(c, t) and not eng.is_incapacitated(t):
+		eng.log_line("[color=#888]%s won't swallow it: in a fight, only a creature that is incapacitated or willing can be fed a poison.[/color]" % eng.nm(t))
+		return false
+	if combat:
+		eng.pay(c, "action")
+	take(c, str(e.uid), 1)
+	var oh: Dictionary = use.get("oh", {}).duplicate(true)
+	var pname := display_name(e).trim_suffix(" (vial)")
+	var dr = oh.get("duration_rounds", 10)
+	if dr is String and str(dr).ends_with("h"):
+		oh.duration_rounds = int(Dice.roll(str(dr).trim_suffix("h")).total) * 600
+	eng.log_line("%s %s %s." % [eng.nm(c), "releases %s at" % pname if how == "inhaled" else "gives a dose of %s to" % pname, eng.nm(t)])
+	if use.get("at_midnight", false):
+		t.fn_midnight = {"at": FN.next_midnight(eng), "oh": oh, "src": str(c.id)}
+		eng.log_line("  [color=#999](Nothing happens yet. It wakes at midnight.)[/color]")
+		return true
+	if "poisoned" in t.get("cond_immune", []) and "poison" in t.get("immune", []):
+		eng.log_line("  %s is immune to poison." % eng.nm(t))
+		return true
+	var failed := not eng.saving_throw(t, str(oh.get("save", "con")), int(oh.get("dc", 10)), c, {"cond": "poisoned", "dmg_type": "poison", "gas": how == "inhaled"})
+	var parts: Array = []
+	for dd in oh.get("damage", []):
+		var amt := int(Dice.roll(str(dd.dice)).total)
+		if not failed:
+			amt = amt / 2 if oh.get("half_on_save", true) else 0
+		if amt > 0:
+			parts.append({"amount": amt, "type": str(dd.type)})
+	if not parts.is_empty():
+		eng.apply_damage(t, parts, c, {})
+	if not failed or not eng.alive(t) or str(oh.get("condition", "")) == "":
+		return true
+	var rounds := int(oh.get("duration_rounds", 600))
+	var tag := "dose_" + str(d.id)
+	if not "poisoned" in t.get("cond_immune", []):
+		eng.add_effect(t, {"name": "Poisoned (%s)" % pname, "cond": "poisoned", "tag": tag, "src": c.id, "rounds": rounds, "tick_cid": t.id, "tick_on": "start"})
+	if oh.has("sleep_by") and (int(oh.sleep_by) == 0 or int(t.get("last_save_margin", -99)) <= -int(oh.sleep_by)):
+		eng.add_effect(t, {"name": "Drugged sleep (%s)" % pname, "cond": "unconscious", "tag": tag, "src": c.id, "rounds": rounds, "tick_cid": t.id, "tick_on": "start", "end_on_damage": true})
+		eng.log_line("  %s slumps unconscious." % eng.nm(t))
+	if oh.get("blind", false):
+		eng.add_effect(t, {"name": "Blinded (%s)" % pname, "cond": "blinded", "tag": tag, "src": c.id, "rounds": rounds, "tick_cid": t.id, "tick_on": "start"})
+	if oh.get("incapacitated", false):
+		eng.add_effect(t, {"name": "Torpid (%s)" % pname, "cond": "incapacitated", "tag": tag, "src": c.id, "rounds": rounds, "tick_cid": t.id, "tick_on": "start"})
+	if oh.get("truth", false):
+		eng.log_line("  [color=#b0a0ff]%s can't knowingly speak a lie while the serum lasts.[/color]" % eng.nm(t))
+	return true
 
 ## Loot (coins, potions, magic items, gear) into `c`'s pack. Returns a summary.
 static func receive_loot(eng: CombatEngine, c: Dictionary, loot: Dictionary) -> String:
@@ -3536,11 +5322,11 @@ static func receive_loot(eng: CombatEngine, c: Dictionary, loot: Dictionary) -> 
 	if not got_c.is_empty():
 		give_coins(c, got_c)
 		eng.float_text(c.id, "+" + fmt_coins(got_c), "#ffd166")
-	# Old map files list potions by id with a count.
+	# Old map files list potions by id with a count (found, so unknown until tasted: armory chat 8).
 	for pid in ["potion_healing", "potion_greater_healing", "potion_superior_healing", "potion_supreme_healing"]:
 		var n := int(loot.get(pid, 0))
 		if n > 0:
-			add(c, pid, n)
+			add(c, pid, n, {"unid": true})
 			bits.append("%d %s%s" % [n, str(Data.item(pid).name).to_lower(), "" if n == 1 else "s"])
 	for g in loot.get("gear", []):
 		if g is Dictionary and not Data.item(str(g.get("id", ""))).is_empty():

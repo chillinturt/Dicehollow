@@ -57,9 +57,48 @@ func _ready() -> void:
 		DirAccess.remove_absolute(CharacterStore.PORTRAIT_DIR + "/" + k + ".png")
 	ed.queue_free()
 
+	print("== class icon by default")
+	var d := Rules.new_character()
+	d.classes = [{"id": "wizard", "level": 1, "subclass": ""}]
+	d.color = "#c0392b"
+	check(PortraitTemplates.apply_default(d), "a sheet with no portrait gets one")
+	check(d.portrait == "tpl_hat_c0392b" and d.portrait_template == "hat" and d.portrait_auto == true, "it is the class icon on the token colour (%s)" % d.portrait)
+	check(not PortraitTemplates.apply_default(d), "applying again changes nothing")
+	d.classes = [{"id": "cleric", "level": 1, "subclass": "life"}]
+	d.color = "#2e8b57"
+	PortraitTemplates.apply_default(d)
+	check(d.portrait == "tpl_sun_2e8b57", "the automatic icon follows class and colour (%s)" % d.portrait)
+	var own := {"classes": [{"id": "rogue", "level": 1}], "color": "#7a5cff", "portrait": "abc123", "portrait_template": ""}
+	check(not PortraitTemplates.apply_default(own) and own.portrait == "abc123", "a player's own portrait is left alone")
+	var picked := {"classes": [{"id": "rogue", "level": 1}], "color": "#7a5cff", "portrait": "tpl_crown_7a5cff", "portrait_template": "crown"}
+	check(not PortraitTemplates.apply_default(picked) and picked.portrait == "tpl_crown_7a5cff", "a picked icon is left alone")
+	var none := {"classes": [], "color": "#7a5cff", "portrait": ""}
+	check(not PortraitTemplates.apply_default(none) and none.portrait == "", "no class, no icon (initials stay)")
+	DirAccess.remove_absolute(CharacterStore.PORTRAIT_DIR + "/tpl_sun_2e8b57.png")
+	CharacterStore.portrait_bytes.erase("tpl_sun_2e8b57")
+	check(not CharacterStore.get_portrait_bytes("tpl_sun_2e8b57").is_empty(), "a template key nobody sent is drawn from the key")
+	check(CharacterStore.get_portrait_bytes("tpl_nope_2e8b57").is_empty() and CharacterStore.get_portrait_bytes("tpl_hat_zzzzzz").is_empty(), "bad template keys draw nothing")
+	var ed2 = load("res://scripts/ui/character_editor.gd").new()
+	add_child(ed2)
+	await get_tree().process_frame
+	ed2.ch = Rules.new_character()
+	ed2.ch.classes = [{"id": "monk", "level": 1, "subclass": ""}]
+	ed2.ch.color = "#c0392b"
+	ed2._changed()
+	check(ed2.ch.portrait == "tpl_fist_c0392b" and ed2.ch.portrait_auto == true, "the editor gives a new monk the fist")
+	ed2._set_template("crown")
+	check(not ed2.ch.has("portrait_auto"), "picking an icon makes it the player's own")
+	ed2.ch.classes = [{"id": "bard", "level": 1, "subclass": ""}]
+	ed2._changed()
+	check(ed2.ch.portrait == "tpl_crown_c0392b", "a picked icon survives a class change")
+	ed2.queue_free()
+	for k in ["tpl_hat_c0392b", "tpl_sun_2e8b57", "tpl_fist_c0392b", "tpl_crown_c0392b"]:
+		DirAccess.remove_absolute(CharacterStore.PORTRAIT_DIR + "/" + k + ".png")
+
 	print("== in game")
 	Session.start_offline("Tester", 20, 12)
 	var cid := Session.add_character(CharacterStore.premades()[0], 1, Vector2i(3, 3))
+	check(str(Session.engine.C(cid).portrait).begins_with("tpl_" + PortraitTemplates.suggested(Session.sheets[cid]) + "_"), "a premade joins with its class icon (%s)" % Session.engine.C(cid).portrait)
 	var b = load("res://scenes/battle.tscn").instantiate()
 	add_child(b)
 	await get_tree().process_frame

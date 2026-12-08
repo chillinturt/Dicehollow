@@ -44,6 +44,7 @@
   {"id":"scale_mail","name":"Scale Mail","kind":"armor","category":"medium","base":14,"dex_max":2,"stealth_dis":true,"price":5000,"lb":45},
   {"id":"breastplate","name":"Breastplate","kind":"armor","category":"medium","base":14,"dex_max":2,"price":40000,"lb":20},
   {"id":"half_plate","name":"Half Plate","kind":"armor","category":"medium","base":15,"dex_max":2,"stealth_dis":true,"price":75000,"lb":40},
+  {"id":"spiked_armor","name":"Spiked Armor","kind":"armor","category":"medium","base":14,"dex_max":2,"stealth_dis":true,"price":75000,"lb":45,"desc":"Sword Coast Adventurer's Guide: medium armor studded with spikes. Its spikes bite a creature you grapple (1d4 piercing) at the table's call."},
   {"id":"ring_mail","name":"Ring Mail","kind":"armor","category":"heavy","base":14,"dex_max":0,"stealth_dis":true,"price":3000,"lb":40},
   {"id":"chain_mail","name":"Chain Mail","kind":"armor","category":"heavy","base":16,"dex_max":0,"str":13,"stealth_dis":true,"price":7500,"lb":55},
   {"id":"splint","name":"Splint","kind":"armor","category":"heavy","base":17,"dex_max":0,"str":15,"stealth_dis":true,"price":20000,"lb":60},

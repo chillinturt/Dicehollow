@@ -105,6 +105,11 @@ func _ready() -> void:
 	UIKit.expand(rp, true, true)
 	root.add_child(rp)
 	_show_welcome()
+	# Armory chat 19: back from the World Painter's ▶ Set out: a new adventure in the world it saved.
+	if WorldPainter.chosen != "":
+		new_world = WorldPainter.chosen
+		WorldPainter.chosen = ""
+		_show_new_adventure()
 	_apply_compact(UIKit.is_compact(get_viewport_rect().size))
 	Music.follow({})
 	Updater.cleanup_old()
@@ -862,10 +867,17 @@ func _show_adventure() -> void:
 		return
 	UIKit.clear(right)
 	right.add_child(UIKit.header("Adventures"))
+	var nrow := UIKit.hbox(8)
 	var nb := UIKit.btn("＋  New adventure", _show_new_adventure, "Pick a hero and set out on a new adventure (your saved ones stay)")
 	nb.custom_minimum_size = Vector2(0, 44)
 	nb.add_theme_font_size_override("font_size", 17)
-	right.add_child(nb)
+	UIKit.expand(nb)
+	nrow.add_child(nb)
+	var wb := UIKit.btn("🌍  World Painter", _open_painter, "Make a world of your own: an isle, a kingdom, a continent or a whole planet, with dials for its seas, mountains, climate, rivers and towns")
+	wb.name = "WorldPainterButton"
+	wb.custom_minimum_size = Vector2(0, 44)
+	nrow.add_child(wb)
+	right.add_child(nrow)
 	right.add_child(UIKit.lbl("Your adventures", 16, UIKit.GOLD))
 	var alist := UIKit.vbox(4)
 	for g in saved:
@@ -906,6 +918,43 @@ static func starter_party(starters: Array, pick: int, hero_name: String) -> Arra
 ## how resting works sit folded under Adventure options; Make my own and Bring a party are the ways round it.
 var new_pick := 0
 var new_cards: Array = []
+## The saved world (World Painter, armory chat 19) a new adventure sets out in: "" = a new endless world.
+var new_world := ""
+
+## Armory chat 24: map settings for a new adventure without a trip to the painter: a fresh world of a kind ("@" ids),
+## made when the adventure starts from a seed of its own; every one can be repainted in the game (🎨 Paint world).
+const NEW_WORLDS := [["@paint", "A new endless world (paintable in play)"], ["@isle", "A new isle (10 × 10 miles)"], ["@kingdom", "A new kingdom (60 × 60 miles)"],
+	["@continent", "A new continent (250 × 250 miles)"]]
+
+## The world ({"name", "seed", "spec"}) a world-row pick stands for: {} for the plain endless world.
+static func _world_for(id: String) -> Dictionary:
+	if id == "":
+		return {}
+	if NEW_WORLDS.any(func(k): return k[0] == id):
+		var kind := id.substr(1)
+		var spec := WorldSpec.make("endless") if kind == "paint" else WorldSpec.make("finite", kind)
+		return {"name": "", "seed": randi() % 100000, "spec": spec}
+	return WorldSpec.load_world(id)
+
+## Pick the world a new adventure is set in (a row for a form): "" is a fresh endless world, else a saved world.
+func _world_row(parent: Control, on_pick := Callable()) -> OptionButton:
+	var items: Array = [["", "A new endless world"]]
+	for k in NEW_WORLDS:
+		items.append([k[0], k[1]])
+	for w in WorldSpec.list_worlds():
+		items.append([str(w.name), "%s (%s)" % [str(w.name), WorldPainter._kind_text(w.spec)]])
+	if not items.any(func(i): return i[0] == new_world):
+		new_world = ""
+	var o: OptionButton = _form_row(parent, "World", UIKit.option(items, new_world, func(id):
+		new_world = str(id)
+		if on_pick.is_valid():
+			on_pick.call()))
+	o.name = "WorldPick"
+	o.tooltip_text = "Where the adventure happens: a new endless world, or one you made in the World Painter"
+	return o
+
+func _open_painter() -> void:
+	get_tree().change_scene_to_file("res://scenes/world_painter.tscn")
 
 func _show_new_adventure() -> void:
 	UIKit.clear(right)
@@ -952,6 +1001,14 @@ func _show_new_adventure() -> void:
 	so.tooltip_text = START_TIP
 	var rest_sel := ["safe"]
 	_form_row(opts, "Resting", UIKit.option(REST_OPTIONS, "safe", func(id): rest_sel[0] = str(id)))
+	var world_line := UIKit.lbl("", 14, UIKit.GOLD)
+	world_line.name = "WorldLine"
+	var show_world := func():
+		world_line.text = "" if new_world == "" else (("🌍 " + str(NEW_WORLDS.filter(func(k): return k[0] == new_world)[0][1]).to_lower()) if new_world.begins_with("@") and NEW_WORLDS.any(func(k): return k[0] == new_world) else ("🌍 In the world \"%s\"" % new_world))
+		world_line.visible = new_world != ""
+	_world_row(opts, show_world)
+	show_world.call()
+	right.add_child(world_line)
 	var go := UIKit.btn("▶  Start", func():
 		var nm := aname.text.strip_edges()
 		if nm.validate_filename() == "":
@@ -963,7 +1020,7 @@ func _show_new_adventure() -> void:
 		var start: String = start_sel[0] if skip_intro[0] else Opening.KIND
 		if skip_intro[0] and not Hints.intro_done():
 			Hints.set_intro_done(true)
-		_start_adventure(nm, starter_party(heroes, new_pick, name_box.text), start, rest_sel[0])
+		_start_adventure(nm, starter_party(heroes, new_pick, name_box.text), start, rest_sel[0], _world_for(new_world))
 		get_tree().change_scene_to_file("res://scenes/battle.tscn"), "Set out with this party")
 	go.custom_minimum_size = Vector2(0, 52)
 	go.add_theme_font_size_override("font_size", 22)
@@ -972,7 +1029,8 @@ func _show_new_adventure() -> void:
 	right.add_child(go)
 	var links := UIKit.hbox(16)
 	for item in [["Make my own hero", _open_characters, "Build your own character in the Characters screen, then come back and use Bring a party"],
-			["Bring a party", _show_party, "Set out with up to four of your own characters or the level-5 premades"]]:
+			["Bring a party", _show_party, "Set out with up to four of your own characters or the level-5 premades"],
+			["Paint a world", _open_painter, "Make a world of your own in the World Painter, then set out in it"]]:
 		var l := UIKit.btn(item[0], item[1], item[2])
 		l.flat = true
 		l.add_theme_color_override("font_color", UIKit.GOLD)
@@ -1062,6 +1120,7 @@ func _show_party() -> void:
 	so.tooltip_text = START_TIP
 	var rest_sel := ["safe"]
 	_form_row(fresh, "Resting", UIKit.option(REST_OPTIONS, "safe", func(id): rest_sel[0] = str(id)))
+	_world_row(fresh)
 	var go = UIKit.btn("Set Out", func(): pass)
 	go.custom_minimum_size = Vector2(0, 44)
 	right.add_child(go)
@@ -1086,7 +1145,7 @@ func _show_party() -> void:
 		if picks.is_empty():
 			_show_error("Tick at least one hero to set out with.")
 			return
-		_start_adventure(nm, picks.slice(0, 4).map(func(i): return chars[i]), start_sel[0], rest_sel[0])
+		_start_adventure(nm, picks.slice(0, 4).map(func(i): return chars[i]), start_sel[0], rest_sel[0], _world_for(new_world))
 		get_tree().change_scene_to_file("res://scenes/battle.tscn"))
 
 ## "My Adventure", or "My Adventure 2"... the first name no saved game has.
@@ -1176,8 +1235,9 @@ func _continue_adventure(nm: String, slot := 0) -> void:
 	get_tree().change_scene_to_file("res://scenes/battle.tscn")
 
 ## A new solo adventure called `nm` with these character sheets: an offline session saved under the name, the
-## heroes added, and a fresh Adventure map loaded (start = an Adventure.STARTS id, rest = "safe" / "inn").
-static func _start_adventure(nm: String, heroes: Array, start: String, rest: String) -> void:
+## heroes added, and a fresh Adventure map loaded (start = an Adventure.STARTS id, rest = "safe" / "inn"). `world`: a
+## World Painter world ({"name", "seed", "spec"}, WorldSpec.load_world) to set out in, else a new endless world.
+static func _start_adventure(nm: String, heroes: Array, start: String, rest: String, world := {}) -> void:
 	Session.start_offline("You", 40, 30)
 	Session.game_name = nm
 	Session.state.name = nm
@@ -1191,9 +1251,11 @@ static func _start_adventure(nm: String, heroes: Array, start: String, rest: Str
 	for c in Session.engine.all_combatants():
 		if c.kind == "pc":
 			party.append({"name": c.name, "level": int(c.get("level", 1)), "classes": c.get("class_levels", {}).duplicate()})
-	var m := MapGenerator.generate({"terrain": "forest", "seed": randi() % 100000, "w": 40, "h": 30, "adventure": true,
+	var gs := {"terrain": "forest", "seed": randi() % 100000, "w": 40, "h": 30, "adventure": true,
 		"adventure_start": start, "adventure_rest": rest, "endless": true, "endless_foes": 0.5, "include_monsters": false,
-		"party": party, "spawn_count": maxi(6, party.size())})
+		"party": party, "spawn_count": maxi(6, party.size())}
+	gs.merge(WorldSpec.world_settings(world), true)
+	var m := MapGenerator.generate(gs)
 	Session.request({"type": "dm_load_map", "map": m})
 	# Saved at once, so the name continues it from the menu even if the window closes before the first autosave.
 	Session._save_campaign()

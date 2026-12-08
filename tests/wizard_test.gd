@@ -169,7 +169,7 @@ func _rules() -> void:
 	for fid in EngineBase.FIX_NAMES:
 		check(EngineBase.FIX_RULES.has(fid) or EngineBase.FIX_SPELLS.has(fid) or fid in ["lucky", "indomitable", "flash_of_genius", "favored_by_the_gods", "guided_strike", "war_gods_blessing",
 			"destructive_wrath", "sentinel_at_deaths_door", "protective_bond", "precision", "bardic_inspiration", "guidance", "emboldening_bond", "relentless_avenger", "soul_of_vengeance",
-			"aura_of_the_guardian", "rebuke_the_violent", "glorious_defense", "inspiring_smite", "living_legend", "magical_inspiration"], "ask-first ability %s has a readiness rule" % fid)
+			"aura_of_the_guardian", "rebuke_the_violent", "glorious_defense", "inspiring_smite", "living_legend", "magical_inspiration", "counterstrike"], "ask-first ability %s has a readiness rule" % fid)
 
 # ------------------------------------------------------------------ Spell Mastery, Signature Spells
 

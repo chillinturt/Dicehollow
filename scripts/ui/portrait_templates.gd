@@ -176,7 +176,47 @@ static func gallery(color: Color, current: String, suggested_icon: String, on_pi
 
 ## Save the template as a portrait and return its key ("" on failure).
 static func make_portrait(icon: String, color: Color) -> String:
+	var k := key_for(icon, color)
+	if CharacterStore.portrait_bytes.has(k) or FileAccess.file_exists(CharacterStore.PORTRAIT_DIR + "/" + k + ".png"):
+		return k  # already drawn
 	var img := render(icon, color, CharacterStore.PORTRAIT_SIZE)
 	if img == null:
 		return ""
-	return CharacterStore.save_portrait_image(img, key_for(icon, color))
+	return CharacterStore.save_portrait_image(img, k)
+
+## Draw a template portrait from its key alone ("tpl_<icon>_<hex>"), so a machine that never saw it can show it.
+## Returns the key, or "" if it isn't a template key.
+static func make_from_key(key: String) -> String:
+	if not key.begins_with(KEY_PREFIX):
+		return ""
+	var parts := key.trim_prefix(KEY_PREFIX).rsplit("_", true, 1)
+	if parts.size() != 2 or not has(parts[0]) or not Color.html_is_valid(parts[1]):
+		return ""
+	return make_portrait(parts[0], Color(parts[1]))
+
+## Give a character with no portrait its class's icon on its token colour. That default is marked
+## portrait_auto and follows the first class and the colour until the player picks or uploads a portrait.
+## Returns true if the sheet changed.
+static func apply_default(ch: Dictionary) -> bool:
+	var auto: bool = ch.get("portrait_auto", false) == true
+	if str(ch.get("portrait", "")) != "" and not auto:
+		return false
+	var icon := suggested(ch)
+	var hex := str(ch.get("color", "#7a5cff"))
+	if icon == "" or not Color.html_is_valid(hex):
+		if not auto:
+			return false
+		ch.portrait = ""
+		ch.portrait_template = ""
+		ch.erase("portrait_auto")
+		return true
+	var key := key_for(icon, Color(hex))
+	if auto and str(ch.get("portrait", "")) == key and str(ch.get("portrait_template", "")) == icon:
+		return false
+	key = make_portrait(icon, Color(hex))
+	if key == "":
+		return false
+	ch.portrait = key
+	ch.portrait_template = icon
+	ch.portrait_auto = true
+	return true

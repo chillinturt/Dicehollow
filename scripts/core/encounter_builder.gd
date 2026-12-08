@@ -93,7 +93,7 @@ const WATER_HABITATS := ["ocean", "coast", "lake"]
 ## Water cells a map needs before sea creatures may be picked for it.
 const WATER_NEEDED := 12
 ## Harmless sea life that never makes a wandering monster.
-const NOT_WILD := ["sea_horse"]
+const NOT_WILD := ["sea_horse", "quaal_roc", "giant_fly", "ivory_goat_traveling", "ivory_goat_terror", "pink_toad", "mummy_lord", "shrieker", "flesh_golem", "clay_golem", "stone_golem", "iron_golem"]   # + armory chat 13: figurine and bean-only creatures; chat 17: golems come from a Manual of Golems
 const TYPE_HABITATS := {
 	"aberration": ["dungeon", "cave", "swamp"], "beast": ["forest", "swamp", "mountain", "arctic", "cave", "badlands"],
 	"construct": ["dungeon", "town"], "dragon": ["mountain", "cave", "forest", "swamp", "arctic"],

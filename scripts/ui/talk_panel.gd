@@ -26,7 +26,8 @@ func refresh(force := false) -> void:
 	var rel: Array = Quests.list(Session.vstate).filter(func(q): return str(q.get("giver", "")) == nid or nid in Quests.turn_in_at(q))
 	var site_key := nid.substr(1, nid.find(":") - 1) if nid.begins_with("m") and ":" in nid else ""
 	var k := hash([o, rel, c.get("inventory", []), c.get("pos", null), Session.vstate.get("quest_npc", {}).get(nid, {}), c.get("effects", []).size(), c.get("coins", {}),
-		Sites.rec_of(Session.vstate.get("stream", {}), site_key) if site_key != "" else {}, Session.vstate.get("in_combat", false)])
+		Sites.rec_of(Session.vstate.get("stream", {}), site_key) if site_key != "" else {}, Session.vstate.get("in_combat", false),
+		MapObjects.HOLD.by_id(Session.vstate, nid.substr(3)) if nid.begins_with("hs:") else {}, c.get("hold_charter", "")])
 	if k == _key and not force:
 		return
 	_key = k
@@ -86,14 +87,28 @@ func refresh(force := false) -> void:
 			rt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			rs.add_child(rt)
 	# A healer's spellcasting services (an elven healers' grove).
-	var svcs: Array = Quests.services_of(Session.vstate, o)
+	var svcs: Array = Quests.services_of(Session.vstate, o, c)
 	if not svcs.is_empty():
 		var ss := UIKit.section(self, "Services", "talk.services", true)
+		# Armory chat 3: whose temple it is, and what that means for this character's purse.
+		var deity := str(svcs[0].get("deity", ""))
+		if deity != "":
+			var da := Rules.deity_alignment(deity)
+			var adj := int(svcs[0].get("adj", 0))
+			var note := "In the name of %s (%s)." % [deity, Rules.alignment_name(da).to_lower()] if da != "" else "In the name of %s." % deity
+			if adj < 0:
+				note += " %s is kindred in spirit: %d%% off." % [str(c.get("name", "You")), -adj]
+			elif adj > 0:
+				note += " %s's ways are opposed to the temple's: %d%% more." % [str(c.get("name", "You")), adj]
+			var dl := UIKit.lbl(note, 12, UIKit.MUTED)
+			dl.name = "ServiceDeity"
+			dl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+			ss.add_child(dl)
 		for sv in svcs:
 			var row := UIKit.hbox(8)
 			var info := UIKit.vbox(0)
 			UIKit.expand(info)
-			info.add_child(UIKit.lbl("%s — %d gp" % [str(sv.name), int(sv.gp)], 15, UIKit.INK))
+			info.add_child(UIKit.lbl("%s — %d gp" % [str(sv.name), int(sv.gp)] + ((" (was %d)" % int(sv.base_gp)) if int(sv.get("adj", 0)) != 0 else ""), 15, UIKit.INK))
 			info.add_child(UIKit.lbl(str(sv.get("text", "")), 12, UIKit.MUTED))
 			row.add_child(info)
 			var why := Quests.service_problem(Session.vengine, o, c, str(sv.id)) if not c.is_empty() else "Pick one of your characters first."
@@ -110,10 +125,14 @@ func refresh(force := false) -> void:
 	# A gnome master tinker: tool training (TownRules).
 	if str(o.get("role", "")) == "trainer" and Adventure.on(Session.vstate):
 		_train_section(o, c, nid)
+	# A town's leader: builders for a stronghold (armory chat 28, Strongholds).
+	if str(o.get("role", "")) == "leader" and Adventure.on(Session.vstate):
+		_hold_section(o, c, nid)
 	var eng: CombatEngine = Session.vengine
 	# Something to do at a minor site (Sites): climb a watchtower, pray at a shrine, study standing stones, answer
 	# a bandit toll.
-	if thing and Adventure.on(Session.vstate):
+	var steward := str(o.get("k", "")) == "hold_steward"
+	if (thing or steward) and Adventure.on(Session.vstate):
 		var acts: Array = Sites.actions(eng, c, o)
 		if not acts.is_empty():
 			var here := UIKit.section(self, "Here", "talk.site", true)
@@ -158,7 +177,7 @@ func refresh(force := false) -> void:
 		var row := UIKit.rich("[color=#a59cb5]Under way:[/color] [b]%s[/b] — %s" % [_esc(str(q.title)), _esc(Quests.progress_text(eng, q))], true)
 		row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		add_child(row)
-	if hand.is_empty() and offers.is_empty() and going.is_empty() and not thing:
+	if hand.is_empty() and offers.is_empty() and going.is_empty() and not thing and not steward:
 		var nothing := "No new notices for now." if board else "\"Nothing I need from you right now. Safe travels.\""
 		if Adventure.on(Session.vstate) and str(Quests.ROLES.get(str(o.get("role", "")), {}).get("gives", "")) != "":
 			nothing += " Come back after a long rest."
@@ -222,6 +241,31 @@ func _train_section(o: Dictionary, c: Dictionary, nid: String) -> void:
 	check.call()
 	row.add_child(b)
 	ts.add_child(row)
+
+## Armory chat 28: the DMG's strongholds, chartered through a town's leader (Strongholds.hire).
+func _hold_section(o: Dictionary, c: Dictionary, nid: String) -> void:
+	var hs := UIKit.section(self, "🏰 Build a stronghold", "talk.hold", false)
+	hs.name = "HoldSection"
+	var ck := str(c.get("hold_charter", ""))
+	if ck != "":
+		hs.add_child(UIKit.lbl("%s holds a charter for a %s: pick its place with ⛏ Build › Found a Stronghold." % [str(c.get("name", "")), str(MapObjects.HOLD.KINDS[ck].name).to_lower()], 13, UIKit.GOLD))
+	hs.add_child(UIKit.lbl("The builders' cost (paid when you found it, from the party's purses) covers the workers. Work goes a third as fast while nobody is on the site. Upkeep is paid daily from its treasury once staffed (DMG).", 12, UIKit.MUTED))
+	for kind in MapObjects.HOLD.ORDER:
+		var d: Dictionary = MapObjects.HOLD.KINDS[kind]
+		var row := UIKit.hbox(8)
+		var info := UIKit.vbox(0)
+		UIKit.expand(info)
+		info.add_child(UIKit.lbl("%s — %s gp, %d days" % [str(d.name), Inventory._thousands(int(d.gp)), int(d.days)], 14, UIKit.INK))
+		info.add_child(UIKit.lbl("%s Upkeep %d gp a day (%d skilled, %d untrained)." % [str(d.desc), int(d.upkeep), int(d.skilled), int(d.untrained)], 12, UIKit.MUTED))
+		row.add_child(info)
+		var why := MapObjects.HOLD.hire_problem(Session.vengine, c, o, kind) if not c.is_empty() else "Pick one of your characters first."
+		var b := UIKit.btn("Hire builders", func(): request_made.emit({"type": "hold_hire", "npc": nid, "kind": kind}), "A charter for a %s" % str(d.name).to_lower())
+		b.name = "Hold_" + kind
+		b.disabled = why != "" or ck == kind
+		if why != "":
+			b.tooltip_text = why
+		row.add_child(b)
+		hs.add_child(row)
 
 ## A quest's card: title, what the giver says (offers) or how it stands, and the reward.
 func _card(q: Dictionary, offer: bool) -> VBoxContainer:

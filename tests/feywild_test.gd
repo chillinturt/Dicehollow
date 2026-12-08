@@ -511,6 +511,8 @@ func _in_play() -> void:
 			return p
 		a.pos = near_u.call(Vector2i(0, 2))
 		b.pos = near_u.call(Vector2i(1, 2))
+		a.alignment = "ng"   # premades have their own alignments now (armory chat 1): make both good here
+		b.alignment = "lg"
 		check(Feywild.max_heal(eng, a, b), "healing between good creatures in the domain is maximised")
 		check(eng.spell_heal_amount(a, b, "1d8", 1) >= 8 + 0, "a 1d8 heal there heals its most")
 		var foe := {"kind": "monster", "mid": "night_hag", "pos": b.pos}

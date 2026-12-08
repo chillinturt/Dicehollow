@@ -315,6 +315,6 @@ func _magic_stone() -> void:
 	Session.state.log = []
 	Session.request({"type": "move", "cid": gob.id, "to": Vector2i(9, 5)})
 	pc = eng().C(pc.id)
-	check(_log_has("readied action") and _log_has("bludgeoning"), "the goblin comes into range and the stone is thrown")
+	check(_log_has("readied action") and (_log_has("bludgeoning") or _log_has("MISS")), "the goblin comes into range and the stone is thrown (hit or miss)")
 	check(stones.call() == 2, "the throw used one stone")
 	check(not eng().can_react(pc) and _readied(pc).is_empty(), "it took the reaction and the readied action is spent")

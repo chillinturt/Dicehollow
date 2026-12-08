@@ -144,6 +144,28 @@ const DEITIES := {
 	"fairy": ["the Summer Queen", "the Lady of Blossoms", "the Dreaming Tree"],
 }
 
+## Each deity's alignment (armory chat 3): what its temples' prices and its shrines' callings go by, and what a
+## cleric's alignment is checked against (Rules.deity_warning). A name in DEITIES must have one here.
+const DEITY_ALIGN := {
+	"the Dawnfather": "lg", "the Lady of Coins": "nn", "the Harvest Mother": "ng", "the Stormlord": "cn", "the Silent Watcher": "ln",
+	"the Lantern Saint": "lg", "the Pale Shepherd": "nn",
+	"the Forge Father": "lg", "the Stonemother": "ng", "the Deep Warden": "ln", "the Keeper of Oaths": "lg", "the Lord of the Hearth": "ng",
+	"the Moon Weaver": "cg", "the Green Lady": "cg", "the Starsinger": "cg", "the Twilight Hunter": "cn", "the Dreaming Tree": "nn",
+	"the Hearth Keeper": "lg", "the Green Mother": "ng", "the Laughing Wanderer": "cg", "the Lady of Harvests": "ng",
+	"the Gem Father": "ng", "the Trickster of the Deep": "cn", "the Watchful Protector": "lg", "the Lord of Lanterns": "ng",
+	"the One-Eyed God": "ce", "the Bloody Spear": "ce", "the Mother of Battle": "le", "the Wolf in the Night": "cn",
+	"the Platinum Dragon": "lg", "the First Ancestors": "ln", "the Dragon of Justice": "lg", "the Wyrm of Dawn": "ng",
+	"the Lord of the Nine": "le", "the Ash Queen": "ce", "the Lady of Lost Bargains": "ln", "the Silver Tongue": "cn",
+	"Semuanya": "nn", "the Great Egg": "nn", "the Swamp Mother": "nn", "the Coiled One": "ne",
+	"the All-Father": "ng", "the Storm Bringer": "cn", "the Hearth Mother": "ng", "the Winter Wolf": "cn", "the One-Eyed Wanderer": "ng",
+	"the Spider Queen": "ce", "the Masked Lord": "cn", "the Dark Maiden": "cg",
+	"the Grey Forgemaster": "le", "the Lord of Toil": "le", "the Iron Mother": "le",
+	"the Hidden One": "nn",
+	"the Summer Queen": "ng", "the Queen of Air and Darkness": "ne", "the Archfey of Seasons": "cn",
+	"the Horned Piper": "cn", "the Lord of the Vine": "cn",
+	"the Mother of Mosses": "ng", "the Lady of Blossoms": "cg",
+}
+
 static func pick(rng: RandomNumberGenerator, a: Array):
 	return a[rng.randi() % a.size()] if not a.is_empty() else ""
 
@@ -236,6 +258,14 @@ static func place(rng: RandomNumberGenerator, kind: String, style: String) -> St
 			if rng.randf() < 0.5:
 				return "%s's Tinkery" % owner
 			return "The %s" % pick(rng, ["Whirring Cog", "Clockwork Kettle", "Sprung Spring", "Brass Lantern", "Gadgeteer's Nook"])
+		"siege_works":
+			if rng.randf() < 0.5:
+				return "%s's Siege Works" % owner
+			return "The %s" % pick(rng, ["Ram and Rampart", "Wall-Breaker's Yard", "Stone and Sling", "Engine House", "Bolt and Beam"])
+		"gunsmith":
+			if rng.randf() < 0.5:
+				return "%s's Powder & Shot" % owner
+			return "The %s" % pick(rng, ["Smoking Barrel", "Black Powder Works", "Flintlock & Flask", "Thunder Forge", "Iron Cough"])
 		"trophy":
 			return pick(rng, ["%s's Trophies" % owner, "The Bone Pole", "Skull and Tusk", "The Hunter's Due"])
 		"trader":

@@ -3,6 +3,14 @@ extends RefCounted
 ## Battle state, geometry, effects and the core d20 machinery (attacks, saves, damage).
 ## The state is a plain Dictionary so it can be synced over the network unchanged.
 
+const RR := preload("res://scripts/core/rings_rods.gd")   # armory chat 9: rings and rods
+const WS := preload("res://scripts/core/wands_staffs.gd")   # armory chat 10: wands and staffs
+const WW := preload("res://scripts/core/wondrous_worn.gd")   # armory chat 11: worn wondrous items
+const WT := preload("res://scripts/core/wondrous_tools.gd")   # armory chat 12: wondrous travel and tools
+const WM := preload("res://scripts/core/wondrous_summons.gd")   # armory chat 13: wondrous summons and spellwork
+const CS := preload("res://scripts/core/cursed_sentient.gd")   # armory chat 14: curses and sentient items
+const AF := preload("res://scripts/core/artifacts.gd")   # armory chat 14: talismans, the deck, artifacts
+
 const FLOOR := 0
 const WALL := 1
 const DIFFICULT := 2
@@ -11,6 +19,8 @@ const PIT := 4
 
 var s: Dictionary
 var events: Array = []
+## Whether the DM, not the dice, picks what a Bag of Beans grows (set by Session: a game run by a DM).
+var dm_choose := false
 
 func _init(state: Dictionary = {}) -> void:
 	s = state
@@ -141,6 +151,14 @@ func blindsense_finds(c: Dictionary, o: Dictionary) -> bool:
 func sanctuary_blocks(a: Dictionary, t: Dictionary) -> bool:
 	if a.is_empty() or t.is_empty() or a.get("id", "") == t.get("id", ""):
 		return false
+	# A Bead of Force's sphere (armory chat 8): nothing passes its wall, either way.
+	if sphere_of(a) != sphere_of(t):
+		log_line("  [color=#aaaaaa]The sphere of force between %s and %s stops it.[/color]" % [nm(a), nm(t)])
+		return true
+	# A Cube of Force (armory chat 12): face 2 stops weapons, face 4 spells, face 5 both.
+	if WT.cube_blocks(self, a, t, _sanct_attack):
+		log_line("  [color=#aaaaaa]The cube of force between %s and %s stops it.[/color]" % [nm(a), nm(t)])
+		return true
 	# A charmed creature can't attack its charmer or aim harmful magic at it; Calm Emotions leaves
 	# a creature unwilling to harm the caster's side (no save in either case).
 	if charm_blocks(a, t):
@@ -228,6 +246,13 @@ func charm_blocks(a: Dictionary, t: Dictionary) -> bool:
 			return true
 	return false
 
+## The sphere of force (Bead of Force) creature `c` is shut inside ("" when none).
+func sphere_of(c: Dictionary) -> String:
+	for e in c.get("effects", []):
+		if str(e.get("tag", "")) == "force_sphere":
+			return str(e.get("sphere", ""))
+	return ""
+
 ## Sanctuary: resolve who `a` actually targets when it aims at `t`. If the ward turns it away, it picks
 ## a new target within `reach` (unwarded, standing foes first; any new pick may be warded too and needs
 ## its own save). Returns {} if no target is left, so the attack or spell is lost.
@@ -311,7 +336,7 @@ func water_only(c: Dictionary) -> bool:
 
 ## Does `c` stand in water (any of its cells)?
 func in_water(c: Dictionary) -> bool:
-	if not c.has("pos"):
+	if not c.has("pos") or c.get("tags", {}).has("water_walk"):
 		return false
 	for p in occupied_cells(c):
 		if cell(p) == WATER:
@@ -320,9 +345,14 @@ func in_water(c: Dictionary) -> bool:
 
 func is_difficult(p: Vector2i, mover: Dictionary = {}) -> bool:
 	var v = cell(p)
+	# Ring of Free Action: difficult terrain costs no extra movement. Ring of Water Walking: liquid is solid ground.
+	if mover.get("tags", {}).has("free_action") or (v == WATER and mover.get("tags", {}).has("water_walk")):
+		return false
 	# Land's Stride (Land druid 6th): nonmagical difficult terrain costs no extra movement.
 	if v == DIFFICULT and mover.get("features", {}).has("lands_stride"):
 		pass
+	elif v == DIFFICULT and WT.ice_ok(self, p, mover):
+		pass   # Boots of the Winterlands: ice and snow cost nothing extra
 	elif v == DIFFICULT or (v == WATER and swim_speed(mover) <= 0):  # a swimmer isn't slowed by water
 		return true
 	for z in s.zones:
@@ -459,6 +489,9 @@ func los_cells(a: Vector2i, b: Vector2i) -> bool:
 
 func los(a: Dictionary, b: Dictionary) -> bool:
 	if not same_space(a, b):
+		return false
+	# Armory chat 29: a creature in a siege tower has total cover from outside it.
+	if int(s.get("siege_towers", 0)) > 0 and a.has("pos") and MapObjects.SIEGE.tower_hides(self, a.pos, b):
 		return false
 	for p in occupied_cells(a):
 		for q in occupied_cells(b):
@@ -692,6 +725,12 @@ const PURITY_MODS := {"grants_disadvantage_vs": PFEG_TYPES, "cond_immune_vs": {"
 
 func add_effect(t: Dictionary, e: Dictionary) -> Dictionary:
 	var cond: String = e.get("cond", "")
+	# Ring of Free Action: magic can neither slow nor paralyze or restrain the wearer.
+	if t.get("tags", {}).has("free_action") and (e.get("spell", "") != "" or e.get("magic", false) or str(e.get("name", "")).contains("(Rod")):
+		var m0: Dictionary = e.get("mods", {})
+		if cond in ["paralyzed", "restrained"] or (m0.has("speed") and float(m0.speed) < 0) or (m0.has("speed_mult") and float(m0.speed_mult) < 1.0):
+			log_line("%s's Ring of Free Action shrugs the magic off." % nm(t))
+			return {}
 	if cond != "" and (cond in t.get("cond_immune", []) or _effect_cond_immune(t, cond)):
 		log_line("%s is immune to being %s." % [nm(t), cond])
 		return {}
@@ -704,7 +743,7 @@ func add_effect(t: Dictionary, e: Dictionary) -> Dictionary:
 		log_line("%s is protected from charm by an Aura of Devotion." % nm(t))
 		return {}
 	# Divine Health (paladin 3rd): immune to disease (Contagion).
-	if e.get("disease", false) and (t.get("features", {}).has("divine_health") or t.get("disease_immune", false)):
+	if e.get("disease", false) and (t.get("features", {}).has("divine_health") or t.get("disease_immune", false) or t.get("tags", {}).has("disease_immunity")):
 		log_line("%s is immune to disease." % nm(t))
 		return {}
 	# Protection from Evil and Good: no charm or fear from the listed creature types.
@@ -816,6 +855,8 @@ func refresh_teams() -> void:
 func _end_conc_summons(c: Dictionary, sp: String) -> void:
 	for o in all_combatants():
 		if o.get("conc_summon", "") == c.id + ":" + sp and not o.dead:
+			if WM.break_free(self, o):
+				continue   # an item-called elemental breaks free and turns on its summoner (armory chat 13)
 			if o.get("vanishes", false) and has_method("_summon_expires"):
 				call("_summon_expires", o)
 				continue
@@ -890,6 +931,9 @@ func tick_effects(cid: String, when: String) -> void:
 							_on_spell_end(src, str(e.get("spell", "")), held)
 					if e.get("tag", "") == "dominated":
 						refresh_teams()
+					# Wand of Wonder: turning to stone ends with another save (petrified on a failure).
+					if e.get("tag", "") == "turning_to_stone" and alive(o):
+						WS.stone_tick(self as CombatEngine, o, e)
 					# Hurl Through Hell: the creature returns and takes the damage of its trip.
 					var oed = e.get("on_end_damage", null)
 					if oed is Dictionary and alive(o) and str(o.get("type", "")) != str(oed.get("not_type", "")):
@@ -1000,6 +1044,7 @@ func skill_bonus(c: Dictionary, skill: String) -> int:
 		base += 5
 	if skill == "stealth" and pass_without_trace(c):
 		base += 10
+	base += WT.skill_bonus(self, c, skill)   # Gloves of Thievery, Gloves of Swimming and Climbing
 	# Hide in Plain Sight (ranger 10th): camouflaged and not moved since.
 	if skill == "stealth" and has_tag(c, "camouflage"):
 		base += 10
@@ -1217,6 +1262,20 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 	var d = dist(a, t)
 	if mod_any(a, "advantage_attack"): adv = true
 	if mod_any(t, "grants_advantage"): adv = true
+	if WM.candle_adv(self, a): adv = true   # a Candle of Invocation of the attacker's alignment
+	# Armory chat 14: a Berserker Axe's wielder with other weapons, Demon Armor against demons, a holy halo.
+	var csa := CS.attack_mods(self, a, t, atk)
+	if csa > 0: adv = true
+	elif csa < 0: dis = true
+	if Inventory.FN.mount_dis(t): dis = true   # Saddle of the Cavalier (armory chat 17)
+	# Oathbow: advantage against the sworn enemy (a first shot swears it); every other weapon is at disadvantage
+	# while the sworn enemy lives.
+	if is_weapon_attack(atk) and not atk.get("spell_attack", false):
+		var sworn: String = oath_target(a)
+		if str(atk.get("item", "")) == "oathbow":
+			if sworn == "" or sworn == str(t.get("id", "")): adv = true
+		elif sworn != "":
+			dis = true
 	# An unseen attacker has advantage, unless the target sees invisible things (blindsight, truesight).
 	if (has_cond(a, "invisible") and not _sees_invisible(t, a)) or a.get("hidden", false): adv = true
 	for cond in ["blinded", "paralyzed", "restrained", "stunned", "unconscious", "petrified"]:
@@ -1230,6 +1289,7 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 	# Blood Frenzy (quipper): advantage on melee attacks against a creature missing any hit points.
 	if melee and a.tags.has("blood_frenzy") and int(t.get("hp", 0)) < int(t.get("max_hp", 0)):
 		adv = true
+	if RR.elemental_edge(a, t) > 0: adv = true   # Ring of Elemental Command
 	if a.tags.has("pack_tactics") or a.tags.has("pack_tactics_true"):
 		for o in allies_of(a, false):
 			if conscious(o) and dist(o, t) <= 5:
@@ -1260,6 +1320,7 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 			if e.get("tag", "") == "duplicity" and e.get("dups", []).any(func(q): return q is Vector2i and dist_to_cell(t, q) <= 5):
 				adv = true
 	# Disadvantage.
+	if t.tags.has("spellguard") and (atk.get("spell_attack", false) or atk.get("spell", false)): dis = true   # Spellguard Shield
 	if mod_any(a, "disadvantage_attack"): dis = true
 	if mod_any(t, "grants_disadvantage") or has_tag(t, "dodge"): dis = true
 	# Protection from Evil and Good: only some creature types attack at disadvantage.
@@ -1276,6 +1337,7 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 	if t.get("tags", {}).has("displacement") and not t.get("displace_off", false) and not is_incapacitated(t) \
 			and not has_cond(t, "restrained") and eff_speed(t) > 0:
 		dis = true
+	if RR.elemental_edge(a, t) < 0: dis = true   # an elemental against the bearer of its plane's ring
 	if not melee:
 		if not a.get("feats", []).has("crossbow_expert"):
 			for o in enemies_of(a):
@@ -1283,7 +1345,7 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 					dis = true
 					break
 		var normal: int = atk.get("range", 0)
-		if normal > 0 and d > normal and not a.get("feats", []).has("sharpshooter"): dis = true
+		if normal > 0 and d > normal and not a.get("feats", []).has("sharpshooter") and not (str(atk.get("item", "")) == "oathbow" and oath_target(a) in ["", str(t.get("id", ""))]): dis = true
 	for e in a.effects:
 		if e.get("tag", "") in ["ancestral_mark", "guardian_mark", "goaded", "panache"] and e.get("src", "") != t.id:
 			dis = true
@@ -1381,7 +1443,7 @@ func attack_odds(a: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> D
 	adv = clampi(adv, -1, 1)
 	if has_tag(t, "trance_of_order") and adv > 0:
 		adv = 0
-	var bonus: int = int(atk.get("to_hit", 0)) + int(opts.get("bonus", 0))
+	var bonus: int = int(atk.get("to_hit", 0)) + int(opts.get("bonus", 0)) - defender_shift(a, atk)
 	var power: bool = not spell and power_attack_on(a, atk, melee)
 	if power:
 		bonus -= 5
@@ -1421,6 +1483,8 @@ func attack_odds(a: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> D
 		ac += 2
 		notes.append("Arrow-Catching Shield +2 AC")
 	var crit_range: int = 20 if spell else int(a.get("vals", {}).get("crit_range", 20))
+	if not spell:
+		crit_range = mini(crit_range, CS.crit_from(atk))   # the Sword of Kas: 19-20
 	for e in t.get("effects", []):
 		if e.get("tag", "") == "hexblade_curse" and e.get("src", "") == a.get("id", ""):
 			crit_range = mini(crit_range, 19)
@@ -1492,6 +1556,8 @@ func size_rank(c: Dictionary) -> int:
 	return 2 if sz <= 1 else mini(5, sz + 1)
 
 func _has_sense(c: Dictionary, sense: String) -> bool:
+	if sense == "truesight" and c.get("tags", {}).has("truesight"):
+		return true   # the Eye of Vecna
 	return str(c.get("senses", "")).to_lower().contains(sense)
 
 ## Whether `o` perceives invisible creatures (blindsight or truesight; a blinded creature only by blindsight).
@@ -1502,6 +1568,8 @@ func _sees_invisible(o: Dictionary, t: Dictionary = {}) -> bool:
 	if not t.is_empty() and t.has("pos") and o.has("pos") and mod_sum(o, "see_invisible_ft") > 0 and dist(o, t) <= int(mod_sum(o, "see_invisible_ft")):
 		return true
 	# See Invisibility (the spell) works like truesight for this.
+	if o.get("tags", {}).has("see_invisible_120") and not t.is_empty() and t.has("pos") and o.has("pos") and dist(o, t) <= 120:
+		return true   # Robe of Eyes
 	return _has_sense(o, "blindsight") or _has_sense(o, "truesight") or mod_any(o, "see_invisible")
 
 ## Whether `o` can see `t` (blindness, invisibility, hiding; blindsight and truesight help).
@@ -1667,7 +1735,7 @@ const FIX_NAMES := {
 	"song_of_defense": "Song of Defense", "spirit_shield": "Spirit Shield", "warding_maneuver": "Warding Maneuver",
 	"protective_field": "Protective Field", "shadowy_dodge": "Shadowy Dodge", "spectral_defense": "Spectral Defense",
 	"armor_of_hexes": "Armor of Hexes", "restore_balance": "Restore Balance", "projected_ward": "Projected Ward",
-	"combat_inspiration": "Combat Inspiration", "retaliation": "Retaliation", "storms_fury": "Storm's Fury",
+	"combat_inspiration": "Combat Inspiration", "retaliation": "Retaliation", "counterstrike": "Sword of Answering", "storms_fury": "Storm's Fury",
 	"swarming_dispersal": "Swarming Dispersal", "favored_foe": "Favored Foe", "magical_inspiration": "Magical Inspiration",
 	"shield": "Shield", "absorb_elements": "Absorb Elements", "silvery_barbs": "Silvery Barbs", "counterspell": "Counterspell",
 	"feather_fall": "Feather Fall", "hellish_rebuke": "Hellish Rebuke", "temporal_shunt": "Temporal Shunt",
@@ -1687,6 +1755,9 @@ const FIX_NAMES := {
 	"opportunist": "Opportunist", "tipsy_sway": "Tipsy Sway (Redirect Attack)", "drunkards_luck": "Drunkard's Luck",
 	"accursed_specter": "Accursed Specter", "master_of_hexes": "Master of Hexes", "guardian_coil": "Guardian Coil",
 	"readied": "Readied action",
+	"staff_absorb": "Staff of the Magi (Spell Absorption)", "staff_turn": "Staff of Charming (succeed on a save)",
+	"staff_reflect": "Staff of Charming (turn the spell back)", "binding_wand": "Wand of Binding (Assisted Escape)",
+	"ioun_absorb": "Ioun Stone of Absorption", "scarab": "Scarab of Protection",
 }
 
 ## Reaction spells that ask first, and the lowest slot each needs. A character's own slot and reaction are
@@ -1731,6 +1802,10 @@ const FIX_RULES := {
 	"guardian_coil": {"feat": "guardian_coil", "react": true},
 	# The Ready action (PHB p.193): the trigger came, and the reaction is free to answer it.
 	"readied": {"tag": "readied", "react": true},
+	# Wands and staffs (armory chat 10): the item is checked in fix_ready's match; these say what else it needs.
+	"staff_absorb": {"react": true, "item": "staff_of_the_magi"}, "staff_turn": {"item": "staff_of_charming"},
+	"staff_reflect": {"react": true, "item": "staff_of_charming"}, "binding_wand": {"react": true, "item": "wand_of_binding"},
+	"ioun_absorb": {"react": true}, "scarab": {"react": true},
 }
 
 ## The Session turns this on while it resolves a request, so questions can be asked. Off (the default),
@@ -1782,6 +1857,7 @@ static func fix_owned(c: Dictionary) -> Array:
 		if has_it or (c.get("inventory", null) is Array and c.inventory.any(func(e): return e is Dictionary and str(e.get("spell", "")) == sid)):
 			out.append(sid)
 	if res.has("lucky"): out.append("lucky")
+	if c.get("tags", {}).has("sword_of_answering"): out.append("counterstrike")
 	if res.has("indomitable"): out.append("indomitable")
 	if res.has("flash_of_genius"): out.append("flash_of_genius")
 	if feats.has("guided_strike"): out.append("guided_strike")
@@ -1809,6 +1885,19 @@ static func fix_owned(c: Dictionary) -> Array:
 ## Does `c` have this ability ready to use right now?
 func fix_ready(c: Dictionary, id: String) -> bool:
 	match id:
+		"staff_absorb":
+			return can_react(c) and not WS._magi(c).is_empty()
+		"staff_turn":
+			var cs: Dictionary = WS._charm_staff(c)
+			return not cs.is_empty() and not cs.get("charm_saved", false)
+		"staff_reflect":
+			return can_react(c) and int(WS._charm_staff(c).get("charges", 0)) > 0
+		"ioun_absorb":
+			return can_react(c) and not WW.absorber(c).is_empty()
+		"scarab":
+			return can_react(c) and not WW.scarab(c).is_empty()
+		"binding_wand":
+			return can_react(c) and not WS._binding_wand(c).is_empty()
 		"lucky", "indomitable", "flash_of_genius", "favored_by_the_gods":
 			return res_left(c, id) > 0
 		"guided_strike":
@@ -1849,6 +1938,8 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 			return c.features.has(id) and has_tag(c, "bladesong") and can_react(c) and lowest_slot(c, 1) > 0
 		"portent":
 			return c.features.has(id) and not c.get("portent", []).is_empty()
+		"counterstrike":
+			return c.get("tags", {}).has("sword_of_answering") and can_react(c)
 	if FIX_SPELLS.has(id):
 		if not can_react_spell(c) or not c.get("form", {}).is_empty():
 			return false
@@ -1964,6 +2055,17 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	var adv = false
 	var dis = false
 	if t.tags.has("magic_resistance") and magic: adv = true
+	if magic and _holy_avenger_aura(t): adv = true
+	if WM.candle_adv(self, t): adv = true   # a Candle of Invocation of their alignment
+	# Armory chat 14: Euryale's curse, Demon Armor against demons, a curse or artifact on saves.
+	var csm: Dictionary = CS.save_mods(self, t, src, ability, opts)
+	if csm.get("adv", false): adv = true
+	if csm.get("dis", false): dis = true
+	if spell and not src.is_empty() and str(t.get("spell_turn", "")) == str(src.get("id", "?")): adv = true   # Ring of Spell Turning
+	if t.tags.has("spellguard") and spell: adv = true   # Spellguard Shield   (also a Mantle of Spell Resistance, a Scarab of Protection)
+	if t.tags.has("poison_save_adv") and (opts.get("dmg_type", "") == "poison" or opts.get("cond", "") == "poisoned"): adv = true   # Belt of Dwarvenkind
+	if t.tags.has("adaptation") and (opts.get("dmg_type", "") == "poison" or opts.get("cond", "") == "poisoned" or opts.get("gas", false)): adv = true   # Necklace of Adaptation
+	if t.tags.has("dragon_mail") and not src.is_empty() and str(src.get("type", "")) == "dragon" and (opts.get("cond", "") == "frightened" or ability in ["dex", "con"] and opts.has("dmg_type")): adv = true   # Dragon Scale Mail: Frightful Presence and breath
 	if t.tags.has("gnome_cunning") and magic and ability in ["int", "wis", "cha"]: adv = true
 	if ability == "dex" and t.features.has("danger_sense") and not has_cond(t, "blinded"): adv = true
 	if ability == "str" and has_tag(t, "rage"): adv = true
@@ -2052,6 +2154,9 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	remove_effects_where(t, func(e): return e.get("one_roll", false))
 	if spend_inspiration(t, "%s save" % ability.to_upper()):
 		adv = true
+	# Wand of Binding: the reaction and a charge for advantage against being paralyzed or restrained.
+	if not adv and WS.binding_adv(self as CombatEngine, t, cc):
+		adv = true
 	var a = 1 if adv and not dis else (-1 if dis and not adv else 0)
 	# Drunkard's Luck (Drunken Master 11th): 2 ki cancel the disadvantage.
 	if a < 0 and drunkards_luck(t, "%s makes a %s save (DC %d) with disadvantage." % [str(t.get("name", "?")), ability.to_upper(), dc], true):
@@ -2060,6 +2165,7 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	if not t.form.is_empty() and ability in ["str", "dex", "con"]:
 		bonus = ability_mod(t, ability)
 	bonus += _aura_of_protection(t)
+	bonus += int(csm.get("bonus", 0))
 	# Flat bonuses to some saves (Frost Rune: +2 to STR and CON).
 	for v in mod_list(t, "save_flat"):
 		if v is Dictionary:
@@ -2150,9 +2256,29 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 				total = dc - 1
 				ok = false
 				line += " → %s's Convergent Future: it fails" % nm(cfp)
+	# A Staff of Charming against an enchantment aimed at its holder alone (armory chat 10).
+	if t.has("charm_ward"):
+		var was_ok: bool = ok
+		ok = WS.save_hook(self as CombatEngine, t, src, ok, spell)
+		if ok and not was_ok:
+			line += " → Staff of Charming"
+	# A Scarab of Protection against a necromancy spell or an undead (armory chat 11).
+	if not ok and t.tags.has("scarab") and WW.scarab_hook(self as CombatEngine, t, src, spell):
+		ok = true
+		line += " → Scarab of Protection"
+	# Astromancy Archive (armory chat 17): a wizard nearby adds a d4 to an ally's save that just missed.
+	if not ok:
+		var astro: int = Inventory.FN.save_assist(self, t, total, dc)
+		if astro > 0:
+			total += astro
+			ok = total >= dc
+			line += " → Astromancy Archive +%d = %d" % [astro, total]
+	t.last_save_margin = total - dc   # how badly a save failed (Drow Poison)
 	line += "  [color=%s]%s[/color]" % ["#7fdc7f" if ok else "#ff7f7f", "SUCCESS" if ok else "FAIL"]
 	dice_event(t.id, "%s save · DC %d" % [ability.to_upper(), dc], d20_faces(rr), bonus, total, "SUCCESS" if ok else "FAIL", str(src.get("id", "")))
 	log_line(line)
+	if not ok and spell and opts.get("dmg_type", "") == "fire" and t.tags.has("helm_gems"):
+		WW.backlash(self as CombatEngine, t)   # a Helm of Brilliance under a fire spell
 	if not ok:
 		var lres := _legendary_or_fail(t)
 		if not lres and has_method("_unstable_backlash"):
@@ -2286,6 +2412,15 @@ func auto_cover_on() -> bool:
 func wall_cover(a: Dictionary, t: Dictionary) -> int:
 	if not auto_cover_on() or a.is_empty() or not a.has("pos") or not t.has("pos") or a.get("id", "") == t.get("id", "") or not same_space(a, t):
 		return 0
+	# Armory chat 26: standing in a trench is half cover from anyone not beside it (Digging).
+	var tc: int = MapObjects.DIG.trench_cover(self, a, t)
+	# Armory chat 27: crouched beside a barricade, half cover from across it (Building).
+	tc = maxi(tc, MapObjects.BLD.barricade_cover(self, a, t))
+	if tc > 0:
+		return maxi(tc, _cover_value(_best_wall_lines(a, t)))
+	return _cover_value(_best_wall_lines(a, t))
+
+func _best_wall_lines(a: Dictionary, t: Dictionary) -> int:
 	var corners := {}
 	for p in occupied_cells(a):
 		for d in [Vector2i(0, 0), Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)]:
@@ -2295,7 +2430,7 @@ func wall_cover(a: Dictionary, t: Dictionary) -> int:
 		best = mini(best, _blocked_lines(Vector2(k), t, a))
 		if best == 0:
 			break
-	return _cover_value(best)
+	return best
 
 ## Cover the walls give `t` against an effect spreading from point `p` (in squares: a Fireball's centre).
 func wall_cover_from(p: Vector2, t: Dictionary) -> int:
@@ -2704,6 +2839,9 @@ func roll_attack(a: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> D
 	# Shadow Martyr (Echo Knight 10th): the knight's echo leaps in front of the attack and takes it instead.
 	if hostile(a, t):
 		t = _shadow_martyr(a, t)
+	# Armory chat 14: a cursed Shield of Missile Attraction pulls in ranged attacks aimed near its bearer.
+	if not melee and hostile(a, t) and not opts.get("fixed_target", false):
+		t = CS.missile_attraction(self, a, t)
 	var res := _roll_attack_at(a, t, atk, melee, opts)
 	# Cloud Rune: the hit went to another creature, with the same roll.
 	if str(res.get("redirect", "")) != "" and not C(str(res.redirect)).is_empty():
@@ -2912,6 +3050,7 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	# Attacking a hostile creature keeps a rage going (see CombatEngine.end_turn).
 	if hostile(a, t):
 		a.rage_kept = true
+	_oath_swear(a, t, atk)
 	var adv = attack_advantage(a, t, melee, atk) + int(opts.get("adv", 0))
 	# Inspiration: advantage, which any disadvantage cancels out (PHB p.173).
 	if spend_inspiration(a, "attack"):
@@ -2997,8 +3136,11 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	# Trance of Order: the sorcerer's own d20 of 9 or lower counts as 10.
 	if has_tag(a, "trance_of_order") and int(rr.roll) < 10:
 		rr = {"roll": 10, "rolls": [10]}
+	# Armory chat 15: a wound Clockwork Amulet makes the die a 10.
+	if int(rr.roll) != 10 and Inventory.XG.clockwork_roll(self, a):
+		rr = {"roll": 10, "rolls": [10]}
 	var nat: int = rr.roll
-	var bonus: int = int(atk.get("to_hit", 0)) + int(opts.get("bonus", 0))
+	var bonus: int = int(atk.get("to_hit", 0)) + int(opts.get("bonus", 0)) - defender_shift(a, atk)
 	var extra = ""
 	for dexp in mod_list(a, "attack_dice"):
 		var r: int = Dice.roll(str(dexp)).total
@@ -3016,7 +3158,10 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	# Walls, closed doors and solid objects in the way (DMG p.251): half or three-quarters cover. eff_ac already
 	# counts the DM's hand-set cover and Twilight Shroud; only the best cover counts.
 	var cov_txt := ""
-	var wc: int = 0 if opts.get("ignore_cover", false) else wall_cover(a, t)
+	var wc: int = 0 if opts.get("ignore_cover", false) or (str(atk.get("item", "")) == "oathbow" and oath_target(a) in ["", str(t.get("id", ""))]) else wall_cover(a, t)
+	# Wand of the War Mage: half cover doesn't count against the holder's spell attacks.
+	if wc == 2 and (opts.get("spell", false) or atk.get("spell_attack", false)) and a.get("tags", {}).has("war_mage_wand"):
+		wc = 0
 	if wc > cover_bonus(t):
 		ac += wc - cover_bonus(t)
 		cov_txt = " (%s cover)" % ("half" if wc == 2 else "three-quarters")
@@ -3028,6 +3173,8 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	if not melee and t.get("tags", {}).has("arrow_catching"):
 		ac += 2
 	var crit_range: int = int(a.get("vals", {}).get("crit_range", 20)) if not opts.get("spell", false) else 20
+	if not opts.get("spell", false):
+		crit_range = mini(crit_range, CS.crit_from(atk))   # the Sword of Kas: 19-20
 	for e in t.effects:
 		if e.get("tag", "") == "hexblade_curse" and e.get("src", "") == a.id:
 			crit_range = mini(crit_range, 19)
@@ -3130,6 +3277,19 @@ func _roll_attack_at(a: Dictionary, t: Dictionary, atk: Dictionary, melee: bool,
 	if crit and hit and t.get("tags", {}).has("adamantine"):
 		crit = false
 		note = (note + "; " if note != "" else "") + "adamantine armor turns the critical hit"
+	# Guardian Emblem (Tasha): a charge and a reaction turn a critical hit on the wearer or a creature within 30 ft into a normal hit.
+	if crit and hit:
+		var emblem: String = Inventory.TC.guardian_crit(self, t, a)
+		if emblem != "":
+			crit = false
+			note = (note + "; " if note != "" else "") + emblem
+	# Armory chat 17: a Scroll of Protection's barrier, or the Atlas of Endless Horizons stepping out of reach.
+	if hit:
+		var fnote: String = Inventory.FN.hit_defense(self, a, t, atk)
+		if fnote != "":
+			hit = false
+			crit = false
+			note = (note + "; " if note != "" else "") + fnote
 	# Fungal Body (Spores 10th): critical hits against the druid count as normal hits.
 	if crit and hit and t.get("features", {}).has("fungal_body"):
 		crit = false
@@ -3466,6 +3626,13 @@ func shielding_storm_type(t: Dictionary) -> String:
 func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> int:
 	if not alive(t):
 		return 0
+	# A Deck of Illusions creature: whatever touches it shows it up, and it fades (armory chat 13).
+	if t.get("illusion", false) and WM.pop_illusion(self, t):
+		return 0
+	# Nothing gets through a Bead of Force's sphere, in or out (armory chat 8).
+	if not src.is_empty() and src.has("id") and t.has("effects") and src.get("id", "") != t.get("id", "") and sphere_of(src) != sphere_of(t):
+		log_line("  [color=#aaaaaa]The sphere of force keeps it from %s.[/color]" % nm(t))
+		return 0
 	# Panache (Swashbuckler 9th): the spell on a goaded creature ends when the swashbuckler's allies harm it.
 	if not src.is_empty() and t.has("effects"):
 		for e in t.effects.duplicate():
@@ -3586,6 +3753,12 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 			amt = maxi(0, amt - 3)
 		if typ in immune and not (mundane_only and gets_past):
 			amt = 0
+		elif not magic and has_tag(t, "mundane_imm"):
+			amt = 0   # Armor of Invulnerability, switched on
+		elif not magic and (t.get("tags", {}).has("mundane_res") or has_tag(t, "gaseous") or has_tag(t, "ghost_step")) and not typ in vulnerable:
+			amt = amt / 2
+		elif opts.get("ranged_weapon", false) and t.get("tags", {}).has("missile_attraction"):
+			amt = amt / 2   # Shield of Missile Attraction
 		elif typ in resist and typ != ignore_res and not (mundane_only and gets_past and typ in t.resist):
 			amt = amt / 2
 		elif mundane_bps_res and bps and not magic:
@@ -3625,6 +3798,9 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 					total = maxi(0, total - red3)
 					log_line("  %s intercepts the blow (-%d)." % [nm(p), red3])
 					break
+	# Absorbing Tattoo, Shadowfell Brand (Tasha): reactions that cut the damage.
+	if total > 0 and conscious(t) and t.get("inventory", null) is Array:
+		total = Inventory.TC.damage_taken(self, t, parts, total)
 	if total > 0 and conscious(t) and not opts.get("bond", false):
 		total = _damage_shields(t, src, total, opts)
 	# Scornful Rebuke (Oath of Conquest 15th): whoever hits the paladin with an attack takes psychic damage.
@@ -3668,6 +3844,9 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	# Cloak of Displacement: the illusion falters after the wearer is hurt, until its next turn.
 	if total > 0 and t.get("tags", {}).has("displacement"):
 		t.displace_off = true
+	# Armory chat 14: the Fates (Deck of Many Things) unmake the blow that would drop their chosen.
+	if total > 0 and AF.fates_save(self, t, total):
+		return 0
 	var was_up: bool = t.hp > 0
 	t.hp -= total
 	# Harm can't drop a creature below 1 hit point.
@@ -3682,6 +3861,8 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 		log_line("  The blow unravels the Phantom Steed's magic.")
 		call("_summon_expires", t)
 	_break_sanctuary(src, t)
+	if total > 0:
+		CS.on_damaged(self, t, src, total)   # armory chat 14: the Berserker Axe's call, an avatar of death's rule
 	# Enemies Abound: each time the target takes damage it repeats the save.
 	for e in t.effects.duplicate():
 		var sod = e.get("save_on_damage", null)
@@ -3932,6 +4113,45 @@ func _aura_of_warding(t: Dictionary) -> bool:
 			return true
 	return false
 
+## Defender: how much of the sword's bonus is on AC this turn instead of the attack and damage rolls with `atk`.
+func defender_shift(c: Dictionary, atk: Dictionary) -> int:
+	if str(atk.get("item", "")) != "defender":
+		return 0
+	var n := 0
+	for e in c.get("effects", []):
+		if str(e.get("tag", "")) == "defender":
+			n += int(e.get("shift", 0))
+	return n
+
+## Oathbow: the id of the creature `c` has sworn as its enemy while that creature lives ("" when none).
+func oath_target(c: Dictionary) -> String:
+	var sid := str(c.get("sworn", ""))
+	if sid == "":
+		return ""
+	var o: Dictionary = C(sid)
+	if o.is_empty() or not alive(o):
+		c.erase("sworn")
+		return ""
+	return sid
+
+## The first shot with an Oathbow at a creature swears it as the archer's enemy.
+func _oath_swear(a: Dictionary, t: Dictionary, atk: Dictionary) -> void:
+	if str(atk.get("item", "")) != "oathbow" or oath_target(a) != "" or not hostile(a, t):
+		return
+	a.sworn = str(t.id)
+	log_line("  [color=#ffd166]\"Swift death to you who have wronged me!\" %s swears %s an enemy.[/color]" % [nm(a), nm(t)])
+
+## Holy Avenger: friendly creatures within the aura of a held Holy Avenger (10 ft, 30 ft at paladin level 17)
+## have advantage on saving throws against spells and other magical effects.
+func _holy_avenger_aura(t: Dictionary) -> bool:
+	for p in allies_of(t):
+		if not p.get("tags", {}).has("holy_avenger") or not conscious(p):
+			continue
+		var r: int = 30 if int(p.get("class_levels", {}).get("paladin", 0)) >= 17 else 10
+		if p.id == t.id or dist(p, t) <= r:
+			return true
+	return false
+
 ## A paladin's aura radius: 10 ft, 30 ft from 18th level.
 func paladin_aura(p: Dictionary) -> int:
 	return 30 if int(p.get("class_levels", {}).get("paladin", 0)) >= 18 else 10
@@ -4062,6 +4282,12 @@ func _damage_reactions(t: Dictionary, src: Dictionary, opts: Dictionary) -> void
 		use_reaction(t)
 		call("_retaliate", t, src)
 		return
+	# Sword of Answering: a creature within 5 ft that damages the wielder draws a melee attack with the sword, with advantage.
+	if near and alive(src) and fix_ready(t, "counterstrike") and has_method("_counterstrike") \
+			and fix_use(t, "counterstrike", true, "%s damaged %s. Answer with the sword (a melee attack with advantage)?" % [src.name, t.name]):
+		use_reaction(t)
+		call("_counterstrike", t, src)
+		return
 	# Raging Storm (Storm Herald 14th), desert: a creature in the raging barbarian's aura (10 ft) that hits it with an
 	# attack makes a DEX save (the reaction) or takes fire damage equal to half the barbarian level.
 	if opts.get("attack", false) and src.has("pos") and dist(t, src) <= 10 and alive(src) and str(t.get("choices", {}).get("storm_aura", "desert")) == "desert" \
@@ -4175,10 +4401,15 @@ func destroy_creature(t: Dictionary, src: Dictionary) -> void:
 		call("_mount_casualty", t)
 
 func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, was_up: bool) -> void:
+	RR.on_zero(self as CombatEngine, t, src)
+	WS.on_zero(self as CombatEngine, t, src)
 	if opts.get("destroy", false):
 		if t.kind == "pc":
 			_kill(t, "destroyed")
 			return
+	# Lifewell Tattoo (Tasha): once between dawns, 1 hit point instead of 0.
+	if not opts.get("destroy", false) and was_up and t.hp > -t.max_hp and Inventory.TC.lifewell(self, t):
+		return
 	# Abilities that keep a creature standing.
 	for e in (t.effects if not opts.get("destroy", false) else []):
 		if was_up and e.get("mods", {}).get("death_ward", false):
@@ -4288,6 +4519,7 @@ func _on_zero(t: Dictionary, src: Dictionary, overflow: int, opts: Dictionary, w
 		_on_kill(src, t, opts)
 		return
 	end_concentration(t, true)
+	AF.on_zero(self, t, src)   # armory chat 14: avatars of death, the devil of the Flames, the Comet
 	# Vow of Enmity lasts until its target drops to 0 hit points.
 	remove_effects_where(t, func(e): return e.get("tag", "") == "vow_of_enmity")
 	if t.kind == "pc":
@@ -4455,6 +4687,8 @@ func _kill(t: Dictionary, why: String) -> void:
 	t.hp = 0
 	t.death.dead = true
 	t.death.died_at = int(s.get("clock", 0))
+	if t.get("avatar_doom", false):
+		t.no_raise = true   # the Skull: slain by its avatar of death, beyond any raising
 	log_line("  [color=#ff3030]%s has died (%s).[/color]" % [nm(t), why])
 	float_text(t.id, "Dead", "#ff3030")
 	_cauterizing_flame(t)
@@ -4537,6 +4771,8 @@ func _on_kill(src: Dictionary, t: Dictionary, opts: Dictionary) -> void:
 func revivable(t: Dictionary) -> bool:
 	if t.is_empty() or t.get("dead", false) or not t.death.get("dead", false):
 		return false
+	if t.get("body_gone", false) or t.get("no_raise", false):
+		return false   # armory chat 14: devoured, swallowed by a fissure, taken by the Skull's avatar
 	return int(s.get("clock", 0)) - int(t.death.get("died_at", s.get("clock", 0))) <= 10
 
 func heal_creature(t: Dictionary, amount: int, src: Dictionary, why := "") -> int:
@@ -4680,3 +4916,95 @@ func parry_bonus(t: Dictionary, a: Dictionary) -> int:
 	if not t.get("attacks", []).any(func(x): return x.get("melee", false)):
 		return 0
 	return n
+
+# ---------------------------------------------------------------- alignment changes (armory chat 3)
+# Alignment changes only where a rule says so (user's poll 2026-12-05: rules as written, nothing nudges it for
+# what a character does). Each cause is kept in c.align_shift = {"was": the alignment before any, "by": {cause:
+# code}}, so lifting one cause (Remove Curse on lycanthropy) gives back what was there. The server copies a changed
+# alignment onto the character sheet (c.align_dirty, Session._sync_gear).
+
+## A rule (`cause`, e.g. "lycanthropy") sets creature c's alignment to `code`. `why` is the log's wording.
+func shift_alignment(c: Dictionary, code: String, cause: String, why := "") -> void:
+	if not Rules.is_alignment(code):
+		return
+	var sh = c.get("align_shift", {})
+	if not sh is Dictionary or sh.is_empty():
+		sh = {"was": str(c.get("alignment", "")), "by": {}}
+	sh.by[cause] = code
+	c.align_shift = sh
+	if str(c.get("alignment", "")) != code:
+		c.alignment = code
+		log_line("[color=#c9a0ff]⚖ %s's alignment becomes %s%s.[/color]" % [nm(c), Rules.alignment_name(code).to_lower(), (" (%s)" % why) if why != "" else ""])
+	c.align_dirty = true
+
+## Cause `cause` no longer holds creature c: back to the alignment of any cause still holding it, or else the one
+## it had before.
+func restore_alignment(c: Dictionary, cause: String) -> void:
+	var sh = c.get("align_shift", {})
+	if not sh is Dictionary or not sh.get("by", {}).has(cause):
+		return
+	sh.by.erase(cause)
+	var code := str(sh.get("was", ""))
+	if not sh.by.is_empty():
+		code = str(sh.by.values()[-1])
+	else:
+		c.erase("align_shift")
+	if code != str(c.get("alignment", "")):
+		c.alignment = code
+		if code != "":
+			log_line("[color=#c9a0ff]⚖ %s's alignment returns to %s.[/color]" % [nm(c), Rules.alignment_name(code).to_lower()])
+	c.align_dirty = true
+
+# Lycanthropy (Monster Manual p.206-207): a humanoid hit by a lycanthrope's bite that fails the save is cursed. Its
+# alignment becomes the lycanthrope's and it gains the lycanthrope's immunity to bludgeoning, piercing and slashing
+# damage from nonmagical attacks not made with silvered weapons. Remove Curse (or a unicorn's touch) lifts it. The
+# shapechanging itself and the DM's option of taking the character over are not automated.
+const LYCAN_IMMUNE := ["bludgeoning", "piercing", "slashing"]
+
+## Whether creature c carries the curse of lycanthropy.
+static func lycanthrope(c: Dictionary) -> bool:
+	return c.get("lycanthropy", null) is Dictionary and not c.lycanthropy.is_empty()
+
+## Lycanthrope `by` passes its curse to `t` (it failed the save). Only player characters keep it.
+func curse_lycanthropy(t: Dictionary, by: Dictionary) -> bool:
+	if str(t.get("kind", "")) != "pc" or str(t.get("type", "humanoid")) != "humanoid" or lycanthrope(t) or not alive(t):
+		return false
+	var mid := str(by.get("monster_id", ""))
+	var m: Dictionary = Data.monster(mid)
+	if m.is_empty():
+		return false
+	t.lycanthropy = {"mid": mid, "name": str(m.get("name", "lycanthrope")).to_lower()}
+	lycan_traits(t)
+	log_line("[color=#c9a0ff][b]🐺 %s is cursed with %s lycanthropy![/b] Remove Curse can lift it.[/color]" % [nm(t), str(t.lycanthropy.name)])
+	float_text(str(t.id), "Lycanthropy!", "#c9a0ff")
+	shift_alignment(t, Rules.monster_alignment(m, mid), "lycanthropy", "the curse of the %s" % str(t.lycanthropy.name))
+	return true
+
+## A cursed creature's immunities (also put back when the sheet is rebuilt: CombatantFactory.from_character).
+static func lycan_traits(t: Dictionary) -> void:
+	var imm: Array = t.get("immune", []).duplicate()
+	var added: Array = t.lycanthropy.get("added", [])
+	for d in LYCAN_IMMUNE:
+		if not d in imm:
+			imm.append(d)
+			if not d in added:
+				added.append(d)
+	t.immune = imm
+	t.lycanthropy.added = added
+	t.mundane_resist = true
+	t.mundane_silver = true
+
+## The curse is lifted: the immunities go, and the alignment comes back. Returns whether there was one.
+func cure_lycanthropy(t: Dictionary) -> bool:
+	if not lycanthrope(t):
+		return false
+	var imm: Array = t.get("immune", []).duplicate()
+	for d in t.lycanthropy.get("added", []):
+		imm.erase(d)
+	t.immune = imm
+	t.mundane_resist = false
+	t.mundane_silver = false
+	t.erase("lycanthropy")
+	restore_alignment(t, "lycanthropy")
+	t.align_dirty = true
+	return true

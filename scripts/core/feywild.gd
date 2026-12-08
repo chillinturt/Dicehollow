@@ -24,6 +24,10 @@ extends RefCounted
 ##   creatures is maximised, and curses on good creatures are suppressed. Sometimes poachers or a hag's servants
 ##   are attacking it; drive them off for its blessing. Killing it angers the courts (ANGER_DAYS).
 ## - Hag markets (poll 2, Sites "hag_market"): a lone crooked stall whose three wares sell for gold or an odd price.
+## - Armory chat 22 (World Painter V): the world spec's Feywild dials (WorldSpec.RDIALS.feywild) move its danger over
+##   the world's (up), how much lies in twilight, how many fairy rings open, how often unicorns and hags keep their
+##   glades and stalls, and which seasons the courts keep; the Feywild's own paint (LandPaint on the layer) paints its
+##   lands over the mirror, twilight and daylight, and danger; a court seat the DM placed keeps its season (PlacePaint).
 
 const GEN := 10
 const CHUNK := 20
@@ -66,6 +70,10 @@ static var _twi_cache := {}
 static func on(st: Dictionary) -> bool:
 	return bool(st.get("adv", false)) and Adventure.gen(st) >= GEN
 
+## How much deadlier the Feywild is than the world at the same spot: DANGER_UP, or the world spec's dial.
+static func up(st: Dictionary) -> int:
+	return int(WorldSpec.rdial(st, "feywild", "up")) if WorldSpec.on(st) else DANGER_UP
+
 static func is_fey_key(k: String) -> bool:
 	return k.begins_with("f:") or k.begins_with("g:") or k.begins_with("m:")
 
@@ -76,6 +84,9 @@ static func is_fey_key(k: String) -> bool:
 ## lairs and sites too.
 static func crossings_from(st: Dictionary, r: Vector2i) -> Array:
 	if not on(st):
+		return []
+	# Armory chat 18: a world spec can shut the Feywild away; no crossing by a finite world's edge either.
+	if not WorldSpec.feywild_on(st) or WorldSpec.quiet_region(st, r):
 		return []
 	var key := hash(Realms._world_key(st) + ["fey", r])
 	if _cross_cache.has(key):
@@ -100,14 +111,21 @@ static func crossings_from(st: Dictionary, r: Vector2i) -> Array:
 				continue
 			if _fey_free(fv, gck) and Adventure.town_of(sv, gck) == Adventure.NO_TOWN and Lairs.at_chunk(sv, gck).is_empty():
 				out.append({"key": "g:%d,%d" % [r.x, r.y], "cell": cell, "upper": "", "lower": "feywild", "name": "The old grove's ring", "kind": "ring"})
-			break
+				break
+			if not lm.has("painted"):
+				break   # (armory chat 21: a grove the DM placed tries every side for its ring)
 	# A fairy ring out in the wilds.
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash("feyring|%d|%d|%d" % [int(st.get("set", {}).get("seed", 0)), r.x, r.y])
 	for i in 3:
 		rng.randi()
 	var home_r := Adventure._region_of(Adventure._chunk_of(Adventure._home(sv)))
-	if r != home_r and rng.randf() < RING_CHANCE:
+	# Armory chat 21: a fairy ring the DM placed (World Painter) is the region's one.
+	var pr := PlacePaint.gate(sv, r, "ring")
+	if not pr.is_empty():
+		out.append({"key": "f:%d,%d" % [r.x, r.y], "cell": PlacePaint.gate_cell(pr), "upper": "", "lower": "feywild", "name": "A fairy ring", "kind": "ring",
+			"painted": str(pr.id)})
+	elif r != home_r and rng.randf() < RING_CHANCE * (WorldSpec.rmult(st, "feywild", "rings") if WorldSpec.on(st) else 1.0):
 		var downs: Dictionary = {}
 		for x in Realms.crossings_from(sv, "", r):
 			downs[Adventure._chunk_of(Vector2(x.cell))] = true
@@ -191,11 +209,18 @@ static func cross_label(o: Dictionary) -> String:
 		return "Step through into the Feywild"
 	return "Step back into the world"
 
+static func _up_words(n: int) -> String:
+	if n == 0:
+		return "Danger is the same as the world's at the same spot."
+	var words := ["", "one", "two", "three", "four", "five"]
+	var w: String = words[absi(n)] if absi(n) < words.size() else str(absi(n))
+	return "Danger is %s %s than the world's at the same spot." % [w, "higher" if n > 0 else "lower"]
+
 static func cross_tip(eng: EngineBase, o: Dictionary) -> String:
 	if str(o.get("to", "")) == "feywild":
 		var warp := " Time runs strangely there: coming back after a day or more, each of you makes a DC %d Wisdom save, and if anyone fails, more (or less) time may have passed in the world." % WARP_DC \
 			if warp_on(eng.s) else ""
-		return "The whole party crosses into the Feywild: the same lands, brighter and wilder, with fey towns and courts of their own. Danger is one higher than the world's at the same spot.%s" % warp
+		return "The whole party crosses into the Feywild: the same lands, brighter and wilder, with fey towns and courts of their own. %s%s" % [_up_words(up(eng.s.get("stream", {}))), warp]
 	return "The whole party steps back into the world, onto the same ground."
 
 ## The log line for a fey crossing just come within sight of.
@@ -231,8 +256,17 @@ static func land_word(b: String, twilight := false) -> String:
 	var w := str(LANDS.get(b, "wild fey country"))
 	return ("twilit " + w) if twilight else w
 
-## Whether region r of the Feywild lies in endless twilight (seeded; about a quarter of the regions).
+## Whether region r of the Feywild lies in endless twilight (seeded; about a quarter of the regions). Armory chat 22:
+## the twilight dial moves how many; twilight or daylight the DM painted on the Feywild decides it.
 static func twilight_region(st: Dictionary, r: Vector2i) -> bool:
+	var tshift := 0.0
+	if WorldSpec.on(st):
+		var pg := LandPaint.layer_glow(Realms.view(st, "feywild"), Vector2(r * Adventure.REGION * CHUNK) + Vector2.ONE * (Adventure.REGION * CHUNK * 0.5))
+		if pg >= 0.3:
+			return true
+		if pg <= -0.3:
+			return false
+		tshift = WorldSpec.rshift(st, "feywild", "twilight") * 1.2
 	var sd := int(st.get("set", {}).get("seed", 0))
 	if not _twi_cache.has(sd):
 		if _twi_cache.size() > 8:
@@ -242,7 +276,7 @@ static func twilight_region(st: Dictionary, r: Vector2i) -> bool:
 		n.seed = hash([sd, "fey twilight"]) & 0x7fffffff
 		n.frequency = 0.35
 		_twi_cache[sd] = n
-	return (_twi_cache[sd] as FastNoiseLite).get_noise_2d(r.x + 0.5, r.y + 0.5) > TWILIGHT
+	return (_twi_cache[sd] as FastNoiseLite).get_noise_2d(r.x + 0.5, r.y + 0.5) > TWILIGHT - tshift
 
 static func twilight_at(st: Dictionary, wp: Vector2) -> bool:
 	return Realms.fey(st) and twilight_region(st, Adventure._region_of(Adventure._chunk_of(wp)))
@@ -348,7 +382,30 @@ static func warp(eng: EngineBase, pcs: Array, spent: int, roll := -1) -> Array:
 
 ## The season court `t` belongs to ("spring", "summer", "autumn" or "winter"), fixed by the seed.
 static func court_season(st: Dictionary, t: Vector2i) -> String:
-	return SEASONS[absi(hash([Adventure._seed(st), t.x, t.y, "court season"])) % 4]
+	var h := absi(hash([Adventure._seed(st), t.x, t.y, "court season"]))
+	if not WorldSpec.on(st):
+		return SEASONS[h % 4]
+	# Armory chat 22: a court seat the DM placed keeps the season it was given; the courts dials weight the rest.
+	var seat := PlacePaint.town_at(Realms.view(st, ""), t)
+	if str(seat.get("court", "")) in SEASONS:
+		return str(seat.court)
+	var ws: Array = SEASONS.map(func(x): return float(WorldSpec.rdial(st, "feywild", x)))
+	if ws.all(func(x): return is_equal_approx(x, 0.5)):
+		return SEASONS[h % 4]
+	var tot := 0.0
+	for x in ws:
+		tot += x
+	if tot <= 0.0:
+		return SEASONS[h % 4]
+	var roll := float(h % 100003) / 100003.0 * tot
+	for i in 4:
+		roll -= ws[i]
+		if roll < 0.0 and ws[i] > 0.0:
+			return SEASONS[i]
+	for i in range(3, -1, -1):
+		if ws[i] > 0.0:
+			return SEASONS[i]
+	return SEASONS[h % 4]
 
 static func court_name(st: Dictionary, t: Vector2i) -> String:
 	return str(COURTS[court_season(st, t)].name)
@@ -430,17 +487,13 @@ static func in_domains(doms: Array, p: Vector2i) -> bool:
 
 ## Whether creature c counts as good (a sheet with no alignment written counts as good: heroes, by default).
 static func is_good(c: Dictionary) -> bool:
-	var a := alignment_of(c)
-	return "good" in a or (a == "" and str(c.get("kind", "")) == "pc")
+	return Rules.is_good(c) or (Rules.alignment_of(c) == "" and str(c.get("kind", "")) == "pc")
 
 static func is_evil(c: Dictionary) -> bool:
-	return "evil" in alignment_of(c)
+	return Rules.is_evil(c)
 
 static func alignment_of(c: Dictionary) -> String:
-	var a := str(c.get("alignment", ""))
-	if a == "" and str(c.get("mid", "")) != "":
-		a = str(Data.monster(str(c.mid)).get("alignment", ""))
-	return a.to_lower()
+	return Rules.alignment_of(c)
 
 ## Regional effect 3: healing from good creature c to good creature t inside a unicorn's domain is maximised.
 static func max_heal(eng: EngineBase, c: Dictionary, t: Dictionary) -> bool:
@@ -618,6 +671,12 @@ static func wares(site: Dictionary) -> Array:
 		out.append({"item": entry, "gp": maxi(10, int(round(price / 100.0 * 1.25 / 5.0)) * 5), "odd": odds[i % odds.size()]})
 	return out
 
+## Armory chat 3: a hag's market is evil-run; her gold price for `c` is 10% lower for an evil buyer, 10% higher for
+## a good one (Rules.lean_favour).
+static func ware_gp(w: Dictionary, c: Dictionary) -> int:
+	var f := Rules.lean_favour(str(c.get("alignment", "")), "e")
+	return maxi(1, int(round(float(w.gp) * (100 - Rules.ALIGN_PRICE * f) / 100.0)))
+
 const ODD_LABELS := {"years": "a year of your life", "voice": "your voice", "secret": "a secret"}
 const ODD_TIPS := {"years": "You age a year in a breath, and the weariness stays: a level of exhaustion for a day.",
 	"voice": "Your voice goes into her jar for a day: no spells with verbal components until it comes back.",
@@ -654,8 +713,9 @@ static func site_actions(eng: EngineBase, c: Dictionary, o: Dictionary, site: Di
 				continue
 			var w: Dictionary = ws[i]
 			var nm := Inventory.display_name(w.item)
-			var poor := c.is_empty() or Inventory.wealth_cp(Inventory.coins(c)) < int(w.gp) * 100
-			out.append({"id": "gp_%d" % i, "label": "Buy %s for %d gp" % [nm, int(w.gp)], "why": base if base != "" else ("%s doesn't carry %d gp." % [who, int(w.gp)] if poor else ""),
+			var wgp := ware_gp(w, c)
+			var poor := c.is_empty() or Inventory.wealth_cp(Inventory.coins(c)) < wgp * 100
+			out.append({"id": "gp_%d" % i, "label": "Buy %s for %d gp" % [nm, wgp], "why": base if base != "" else ("%s doesn't carry %d gp." % [who, wgp] if poor else ""),
 				"tip": str(Data.item(str(w.item.id)).get("desc", nm)).substr(0, 300)})
 			out.append({"id": "odd_%d" % i, "label": "Buy %s for %s" % [nm, str(ODD_LABELS[str(w.odd)])], "why": base, "tip": str(ODD_TIPS[str(w.odd)])})
 		if out.is_empty():
@@ -685,6 +745,9 @@ static func site_use(eng: EngineBase, c: Dictionary, o: Dictionary, site: Dictio
 			for e in c.get("fey_curses", []):
 				ended.append(str(e.get("name", "a curse")))
 			c.erase("fey_curses")
+			if EngineBase.lycanthrope(c):
+				ended.append("%s lycanthropy" % str(c.lycanthropy.get("name", "")))
+				eng.cure_lycanthropy(c)
 			eng.remove_effects_where(c, func(e): return _is_curse(e))
 			eng.log_line("[color=#e8f4ff]🦄 The unicorn lowers its horn to %s's brow. %s[/color]" % [eng.nm(c),
 				("The curse lifts: " + ", ".join(ended) + ".") if not ended.is_empty() else "There was no curse to lift, but the touch is like sunlight all the same."])
@@ -708,8 +771,8 @@ static func site_use(eng: EngineBase, c: Dictionary, o: Dictionary, site: Dictio
 		var w: Dictionary = ws[i]
 		var nm := Inventory.display_name(w.item)
 		if act.begins_with("gp_"):
-			Inventory.pay(c, int(w.gp) * 100)
-			eng.log_line("[color=#b8d88a]🧙 %s pays %s %d gp for %s. \"Pleasure, dearie. Such a dull pleasure.\"[/color]" % [eng.nm(c), str(site.get("hag", "the hag")), int(w.gp), nm])
+			Inventory.pay(c, ware_gp(w, c) * 100)
+			eng.log_line("[color=#b8d88a]🧙 %s pays %s %d gp for %s. \"Pleasure, dearie. Such a dull pleasure.\"[/color]" % [eng.nm(c), str(site.get("hag", "the hag")), ware_gp(w, c), nm])
 		else:
 			var odd := str(w.odd)
 			if odd == "secret":

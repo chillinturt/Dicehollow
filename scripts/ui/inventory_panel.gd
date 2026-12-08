@@ -270,6 +270,8 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 	match str(e.get("pend", "")):
 		"on": nm += "  (attunes at the next rest)"
 		"off": nm += "  (attunement ends at the next rest)"
+	if e.get("study", false) and Inventory.unknown(e):
+		nm += "  (studied at the next rest)"
 	if e.get("lit", false):
 		nm += "  (lit)"
 	if str(e.get("infused", "")) != "":
@@ -278,7 +280,7 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 	if not stored.is_empty():
 		nm += "  [%s]" % ", ".join(stored.map(func(s): return "%s %d" % [str(Data.spell(str(s.spell)).get("name", s.spell)), int(s.level)]))
 	var l := UIKit.lbl(nm, 14, Color(Inventory.rarity_color(e)) if Inventory.is_magic(Inventory.def(e)) else UIKit.INK)
-	l.tooltip_text = Inventory.plain(Inventory.describe(e))
+	l.tooltip_text = Inventory.plain(Inventory.describe(e, _dm_view()))
 	l.mouse_filter = Control.MOUSE_FILTER_STOP
 	l.clip_text = true
 	l.custom_minimum_size = Vector2(120, 0)
@@ -299,7 +301,28 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 			"Armor can only be put on or taken off outside a fight. Drawing or putting away a weapon is an object interaction (one free a turn, each more an action); a shield takes an action. Dropping (⋯ menu) is free.")
 		b.custom_minimum_size = Vector2(78, 0)
 		row.add_child(b)
-	if Inventory.needs_attunement(e):
+	# Armory chat 19: a map bought in a town is read to mark its land on the 🌍 Map.
+	if Inventory.def(e).has("reveal"):
+		var rb := UIKit.btn("Read" if not e.get("map_read", false) else "Read again", func(): op_requested.emit({"op": "read_map", "uid": uid}),
+			"Mark the land this map shows on your 🌍 Map: the country round the town where it was bought, and its towns")
+		rb.name = "ReadMap_" + uid
+		rb.custom_minimum_size = Vector2(78, 0)
+		row.add_child(rb)
+	# Armory chat 8: an unknown magic item is tasted (a potion or oil) or studied over the next rest.
+	if Inventory.unknown(e):
+		var dt := str(Inventory.def(Inventory._seen_copy(e)).get("type", ""))
+		if dt in ["potion", "oil"]:
+			var tb := UIKit.btn("Taste", func(): op_requested.emit({"op": "taste", "uid": uid}), "A little taste tells you what it is (DMG p.136). In a fight it's an object interaction.")
+			tb.name = "Taste_" + uid
+			tb.custom_minimum_size = Vector2(78, 0)
+			row.add_child(tb)
+		var st: bool = e.get("study", false)
+		var sb := UIKit.btn("Cancel study" if st else "Study", func(): op_requested.emit({"op": "study", "uid": uid, "on": not st}),
+			"Spend the next short or long rest handling it to learn what it is and how it's used (DMG p.136): one item per rest, and a rest spent attuning to something else doesn't count. Casting identify works at once.")
+		sb.name = "Study_" + uid
+		sb.custom_minimum_size = Vector2(96, 0)
+		row.add_child(sb)
+	elif Inventory.needs_attunement(e):
 		var at: bool = e.get("att", false)
 		var pend := str(e.get("pend", ""))
 		# A queued change can be called off: "Cancel" keeps things as they are.
@@ -391,16 +414,30 @@ func _row(h: Dictionary, e: Dictionary, editable: bool, bags: Array) -> Control:
 	acts.append([{"op": "drop", "uid": uid, "qty": 1}, "Drop one" if n > 1 else ("Drop" if opts.get("in_game", false) else "Remove")])
 	if n > 1:
 		acts.append([{"op": "drop", "uid": uid, "qty": 0}, "Drop all %d" % n])
+	# Armory chat 14: the DM curses an item by hand (or lifts its curse), or wakes it as a sentient item.
+	if _dm_view() and Inventory.is_magic(Inventory.def(e)) and not Inventory.AF.is_artifact(Inventory.def(e)):
+		var has_curse := bool(e.get("cursed", false))
+		if not bool(Inventory.def(e).get("cursed", false)):
+			acts.append([{"dmreq": "dm_curse_item", "on": not has_curse}, "DM: Lift its curse" if has_curse else "DM: Curse it (secretly)"])
+		if not Inventory.def(e).has("sentient"):
+			var awake := e.get("sentient", null) is Dictionary
+			acts.append([{"dmreq": "dm_awaken", "on": not awake}, "DM: Put its mind back to sleep" if awake else "DM: Awaken it (sentient, DMG tables)"])
 	for i in acts.size():
 		pm.add_item(str(acts[i][1]), i)
 	pm.id_pressed.connect(func(i):
 		var a: Dictionary = acts[i][0]
-		if a.has("give"):
+		if a.has("dmreq"):
+			Session.request({"type": str(a.dmreq), "id": str(h.get("id", "")), "uid": uid, "on": bool(a.on)})
+		elif a.has("give"):
 			give_requested.emit(str(a.give), uid, int(a.qty), {})
 		else:
 			op_requested.emit(a))
 	row.add_child(mb)
 	return row
+
+## Whether the one looking is the DM with the DM's view (not the host playing a solo adventure's party).
+func _dm_view() -> bool:
+	return opts.get("in_game", false) and Session.is_dm() and Session.dm_free(1)
 
 static func _is_wizard(h: Dictionary) -> bool:
 	if int(h.get("class_levels", {}).get("wizard", 0)) > 0:

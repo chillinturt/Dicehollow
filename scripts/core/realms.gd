@@ -21,6 +21,11 @@ extends RefCounted
 ## What the party has done in a realm (the world map's memory, shops, lairs, towns visited, monsters parked...)
 ## is per realm: the keys in OWN_KEYS are swapped in and out of st.realms when the party crosses (swap), so the
 ## rest of the code always works on the realm the party is in. Old saves are surface only (generation < GEN).
+##
+## Armory chat 22 (World Painter V): a world spec's realm dials (WorldSpec.RDIALS) move each realm's danger band, its
+## glow, its cities and how much of it is lava, black water, crystal or fungus, and how many ways down and deep stairs
+## open; its realm paint (LandPaint, PlacePaint on the layer) paints its lands, light and danger and places its cities
+## and lairs. Every dial at its default leaves a realm exactly as before.
 
 const GEN := 9
 const CHUNK := 20
@@ -45,8 +50,8 @@ const INFO := {
 	"feywild": {"name": "the Feywild", "short": "Feywild", "danger": [2, 21], "above": "", "below": "", "habitat": "feywild", "kind": "fey", "gen": 10},
 }
 ## Stream keys that belong to one realm (swapped on crossing; see swap).
-const OWN_KEYS := ["atlas", "parked", "spawned", "sites", "shops", "lairs", "minor", "landmarks", "pockets", "seen_town", "seen_region", "seen_road",
-	"seen_danger", "seen_shut", "visited", "friends", "bouts", "crossings"]
+const OWN_KEYS := ["atlas", "parked", "parked_veh", "spawned", "sites", "shops", "lairs", "minor", "landmarks", "pockets", "seen_town", "seen_region", "seen_road",
+	"seen_danger", "seen_shut", "visited", "friends", "bouts", "crossings", "reveal"]
 ## The lands of the Underdark: what the log calls them, their floor, cave sliders and how much glows.
 const BIOMES := {
 	"tunnels": {"word": "winding tunnels", "ground": 0, "obstacles": 0.5, "difficult": 0.18, "water": 0.04, "pits": 0.05},
@@ -201,18 +206,26 @@ static func _fields(wseed: int) -> Array:
 	_field_cache[wseed] = out
 	return out
 
-## The land at world point p in the realm `st` is in: tunnels, fungus, dark_lake, crystal or lava.
+## The land at world point p in the realm `st` is in: tunnels, fungus, dark_lake, crystal or lava. Armory chat 22: a
+## land the DM painted there first; the realm's dials shift each land's threshold (none at their defaults).
 static func biome_at(st: Dictionary, p: Vector2) -> String:
+	var pb := LandPaint.biome(st, p)
+	if pb != "":
+		return pb
 	var n := _fields(Adventure._seed(st))
-	var deep := realm_of(st) == "deep"
-	if n[0].get_noise_2d(p.x, p.y) > (0.2 if deep else 0.3):
+	var me := realm_of(st)
+	var deep := me == "deep"
+	var lay := me if WorldSpec.RDIALS.has(me) else "underdark"
+	var spec := WorldSpec.on(st)
+	var lava_t := (0.2 if deep else 0.3) - (WorldSpec.rshift(st, lay, "lava") * 0.6 if spec else 0.0)
+	if n[0].get_noise_2d(p.x, p.y) > lava_t:
 		return "lava"
 	var wet: float = n[1].get_noise_2d(p.x, p.y)
-	if wet > 0.3:
+	if wet > 0.3 - (WorldSpec.rshift(st, lay, "lakes") * 0.6 if spec else 0.0):
 		return "dark_lake"
-	if wet < -0.28:
+	if wet < -0.28 + (WorldSpec.rshift(st, lay, "crystal") * 0.6 if spec else 0.0):
 		return "crystal"
-	if n[2].get_noise_2d(p.x, p.y) > (0.18 if deep else 0.02):
+	if n[2].get_noise_2d(p.x, p.y) > (0.18 if deep else 0.02) - (WorldSpec.rshift(st, lay, "fungus") * 0.8 if spec else 0.0):
 		return "fungus"
 	return "tunnels"
 
@@ -222,14 +235,34 @@ static func chunk_biome(st: Dictionary, ck: Vector2i) -> String:
 static func biome_word(b: String) -> String:
 	return str(BIOMES.get(b, BIOMES.tunnels).word)
 
-## Danger at world point wp: the realm's band, in steps over a slow world field (the same however the party came).
+## Danger at world point wp: the realm's band, in steps over a slow world field (the same however the party came),
+## plus danger the DM painted on the realm (armory chat 22).
 static func danger(st: Dictionary, wp: Vector2) -> int:
-	var band: Array = INFO.get(realm_of(st), INFO.underdark).danger
-	var lo := int(band[0])
-	var hi := int(band[1])
+	var bd := band(st, realm_of(st) if is_under(realm_of(st)) else "underdark")
+	var lo := int(bd[0])
+	var hi := int(bd[1])
 	var v: float = _fields(Adventure._seed(st))[3].get_noise_2d(wp.x, wp.y)
 	var t := clampf((v * 1.6 + 1.0) * 0.5, 0.0, 0.999)
-	return lo + int(t * (hi - lo + 1))
+	return clampi(lo + int(t * (hi - lo + 1)) + LandPaint.layer_danger(st, wp), 1, Adventure.MAX_DANGER)
+
+## The danger band [lo, hi] of realm `realm` below in stream st's world: INFO's, or the world spec's dials (armory chat
+## 22; poll: free, 1-20; given the wrong way round, they are read the right way).
+static func band(st: Dictionary, realm: String) -> Array:
+	var b: Array = INFO.get(realm, INFO.underdark).danger
+	if not WorldSpec.on(st) or not WorldSpec.RDIALS.has(realm) or not WorldSpec.RDIALS[realm].has("lo"):
+		return [int(b[0]), int(b[1])]
+	var lo := int(WorldSpec.rdial(st, realm, "lo"))
+	var hi := int(WorldSpec.rdial(st, realm, "hi"))
+	return [mini(lo, hi), maxi(lo, hi)]
+
+## How many glowing lights a cave chunk ck of the realm st is in may have: MAX_GLOW at the glow dial's default, more or
+## fewer with the dial and the glow the DM painted (armory chat 22).
+static func glow_max(st: Dictionary, ck: Vector2i) -> int:
+	if not WorldSpec.on(st):
+		return MAX_GLOW
+	var lay := realm_of(st) if WorldSpec.RDIALS.has(realm_of(st)) else "underdark"
+	var g := WorldSpec.rmult(st, lay, "glow") + LandPaint.layer_glow(st, Vector2(ck * CHUNK) + Vector2.ONE * (CHUNK * 0.5)) * 1.5
+	return clampi(roundi(MAX_GLOW * maxf(g, 0.0)), 0, MAX_GLOW * 3)
 
 ## What a tunnel between cities costs to dig through chunk c (Adventure._road_cost underground).
 static func road_cost(st: Dictionary, c: Vector2i) -> float:
@@ -253,7 +286,8 @@ static func place_city(st: Dictionary, r: Vector2i) -> Vector2i:
 	rng.seed = hash("realmcity|%d|%d|%d" % [Adventure._seed(st), r.x, r.y])
 	for i in 3:
 		rng.randi()
-	if rng.randf() >= float(INFO.get(realm_of(st), INFO.underdark).city):
+	var cm := WorldSpec.rmult(st, realm_of(st) if WorldSpec.RDIALS.has(realm_of(st)) else "underdark", "cities") if WorldSpec.on(st) else 1.0
+	if rng.randf() >= float(INFO.get(realm_of(st), INFO.underdark).city) * cm:
 		return Adventure.NO_TOWN
 	var R := Adventure.REGION
 	var spots: Array = []
@@ -275,8 +309,14 @@ static func place_city(st: Dictionary, r: Vector2i) -> Vector2i:
 
 static var _cross_cache := {}
 
+## Forget the crossings worked out so far (armory chat 26: a shaft the party dug opens a new one).
+static func clear_cache() -> void:
+	_cross_cache.clear()
+
 static func _world_key(st: Dictionary) -> Array:
-	return [int(st.get("set", {}).get("seed", 0)), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure._base(st)]
+	WorldSpec.touch(st)   # (armory chat 21: a world with another spec, or other paint, works its crossings out again)
+	return [int(st.get("set", {}).get("seed", 0)), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure._base(st),
+		int(st.get("spec_stamp", 0)), st.get("shafts", {}).size()]
 
 ## The crossings whose upper end lies in region r of realm `upper` ("" = the surface): [{"key", "cell" (world
 ## Vector2i), "upper", "lower", "name"}]. From the surface: a way down in cave country (DESCENT_CAVE; in the
@@ -284,6 +324,10 @@ static func _world_key(st: Dictionary) -> Array:
 ## region's Underdark pocket or of a wild start's mine ("w:" key). From the Upper Underdark: deep stairs (DEEP_STAIRS).
 static func crossings_from(st: Dictionary, upper: String, r: Vector2i) -> Array:
 	if not on(st) or (upper != "" and not INFO.has(upper)) or below(upper) == "":
+		return []
+	# Armory chat 18: a world spec can shut the realms below away (no way down from the surface), and none opens by a
+	# finite world's edge.
+	if upper == "" and (not WorldSpec.underdark_on(st) or WorldSpec.quiet_region(st, r)):
 		return []
 	var key := hash(_world_key(st) + [upper, r])
 	if _cross_cache.has(key):
@@ -296,6 +340,9 @@ static func crossings_from(st: Dictionary, upper: String, r: Vector2i) -> Array:
 	for i in 3:
 		rng.randi()
 	var low := below(upper)
+	# Armory chat 22: the Underdark's dials for how many ways down and deep stairs open (1 at their defaults).
+	var ways := WorldSpec.rmult(st, "underdark", "ways") if WorldSpec.on(st) else 1.0
+	var stairs := WorldSpec.rmult(st, "underdark", "stairs") if WorldSpec.on(st) else 1.0
 	if upper == "":
 		var home_r := Adventure._region_of(Adventure._chunk_of(Adventure._home(sv)))
 		var caves: Array = []
@@ -313,9 +360,13 @@ static func crossings_from(st: Dictionary, upper: String, r: Vector2i) -> Array:
 						hills.append(ck)
 		var roll := rng.randf()
 		var pick := Vector2i(1 << 29, 0)
-		if not caves.is_empty() and roll < DESCENT_CAVE:
+		# Armory chat 21: a way down the DM placed (World Painter) is the region's one.
+		var pg := PlacePaint.gate(sv, r, "down")
+		if not pg.is_empty():
+			out.append({"key": "d:%d,%d" % [r.x, r.y], "cell": PlacePaint.gate_cell(pg), "upper": "", "lower": low, "name": "A way down", "painted": str(pg.id)})
+		elif not caves.is_empty() and roll < DESCENT_CAVE * ways:
 			pick = caves[rng.randi() % caves.size()]
-		elif caves.is_empty() and not hills.is_empty() and roll < DESCENT_HILLS:
+		elif caves.is_empty() and not hills.is_empty() and roll < DESCENT_HILLS * ways:
 			pick = hills[rng.randi() % hills.size()]
 		if pick.x != 1 << 29:
 			out.append({"key": "d:%d,%d" % [r.x, r.y], "cell": pick * CHUNK + Vector2i(rng.randi_range(7, 12), rng.randi_range(7, 12)), "upper": "", "lower": low,
@@ -331,11 +382,20 @@ static func crossings_from(st: Dictionary, upper: String, r: Vector2i) -> Array:
 			var wc := wr.end / CHUNK - Vector2i.ONE
 			if Adventure._region_of(wc) == r:
 				out.append({"key": "w:%d,%d" % [r.x, r.y], "cell": wc * CHUNK + Vector2i(13, 10), "upper": "", "lower": low, "name": "The mine's deep way"})
+		# Armory chat 26 (Digging; poll): shafts the party dug down from the surface.
+		out.append_array(MapObjects.DIG.shaft_crossings(st, r, low))
 	else:
-		if rng.randf() < DEEP_STAIRS:
+		var ps := PlacePaint.gate(sv, r, "stairs") if upper == "underdark" else {}
+		if not ps.is_empty():
+			# Armory chat 21: deep stairs the DM placed.
+			rng.randf()
+			out.append({"key": "s:%d,%d" % [r.x, r.y], "cell": PlacePaint.gate_cell(ps), "upper": upper, "lower": low, "name": "Deep stairs", "painted": str(ps.id)})
+		elif rng.randf() < DEEP_STAIRS * stairs:
 			var ck := r * R + Vector2i(rng.randi_range(0, R - 1), rng.randi_range(0, R - 1))
 			out.append({"key": "s:%d,%d" % [r.x, r.y], "cell": ck * CHUNK + Vector2i(rng.randi_range(7, 12), rng.randi_range(7, 12)), "upper": upper, "lower": low,
 				"name": "Deep stairs"})
+	for x in out:
+		x.band = band(st, str(x.lower))   # (armory chat 22: what the stair's greeting tells of the danger below)
 	if _cross_cache.size() > 8192:
 		_cross_cache.clear()
 	_cross_cache[key] = out
@@ -421,15 +481,19 @@ static func crossing_object(x: Dictionary, p: Vector2i) -> Dictionary:
 	var k := "descent" if down else "ascent"
 	var greet := ""
 	if down:
+		var bd: Array = x.get("band", INFO[to].danger)
 		greet = "Worn steps spiral down into the dark, cold air breathing up from below. %s lies beneath: danger %d to %d down there, and no daylight." % [
-			name_of(to).substr(0, 1).to_upper() + name_of(to).substr(1), int(INFO[to].danger[0]), int(INFO[to].danger[1])]
+			name_of(to).substr(0, 1).to_upper() + name_of(to).substr(1), int(bd[0]), int(bd[1])]
 	else:
 		greet = "A stair climbs into the rock overhead. It comes out in %s." % name_of(to)
-	return {"k": k, "x": p.x, "y": p.y, "under": FLOOR, "name": ("Way down" if str(x.key).substr(0, 2) in ["d:", "p:", "w:"] else "Deep stairs") if down else "Way up",
+	if str(x.key).begins_with("h:"):
+		greet = "A shaft you dug, %d ft straight down, with a rope and climbing pegs. %s lies below." % [MapObjects.DIG.SHAFT_FT, name_of(to).substr(0, 1).to_upper() + name_of(to).substr(1)] if down \
+			else "A rope hangs down a dug shaft from the surface, far overhead."
+	return {"k": k, "x": p.x, "y": p.y, "under": FLOOR, "name": ("Way down" if str(x.key).substr(0, 2) in ["d:", "p:", "w:", "h:"] else "Deep stairs") if down else "Way up",
 		"greet": greet, "nid": "x%s:%s" % [str(x.key), k], "role": k, "cross": str(x.key), "to": to, "icon": "scroll", "color": "#6a5a8a"}
 
 static func is_crossing(o: Dictionary) -> bool:
-	return str(o.get("k", "")) in ["descent", "ascent", "fey_ring", "moon_gate"] and str(o.get("cross", "")) != ""
+	return str(o.get("k", "")) in ["descent", "ascent", "fey_ring", "moon_gate", "planar_gate"] and str(o.get("cross", "")) != ""
 
 ## Clear the ground round each crossing in chunk generator g (chunk ck) and return their objects. The stair
 ## stands on a solid square (like a signpost) with open floor all round it.
@@ -564,6 +628,7 @@ static func _dress(g, st: Dictionary, ck: Vector2i, biome: String, deep: bool) -
 	for i in 3:
 		rng.randi()
 	var glow: Array = []
+	var gmax := glow_max(st, ck)   # (armory chat 22: the glow dial and painted glow)
 	var base := ck * CHUNK
 	var near_wall := func(c: Vector2i, rad: int) -> bool:
 		for dy in range(-rad, rad + 1):
@@ -585,7 +650,7 @@ static func _dress(g, st: Dictionary, ck: Vector2i, biome: String, deep: bool) -
 						g.prop("giant_mushroom", x, y)
 					elif roll < 0.15:
 						g.prop("glowcap", x, y)
-						if glow.size() < MAX_GLOW and rng.randf() < 0.5:
+						if glow.size() < gmax and rng.randf() < 0.5:
 							glow.append([c, 5, 15, "Glowing fungus"])
 		"dark_lake":
 			var n: FastNoiseLite = _fields(Adventure._seed(st))[1]
@@ -608,7 +673,7 @@ static func _dress(g, st: Dictionary, ck: Vector2i, biome: String, deep: bool) -
 					if rng.randf() < 0.12:
 						g._put(c, WALL)
 						g.prop("crystal", x, y)
-						if glow.size() < MAX_GLOW and rng.randf() < 0.45:
+						if glow.size() < gmax and rng.randf() < 0.45:
 							glow.append([c, 5, 15, "Glowing crystal"])
 		"lava":
 			var lv: FastNoiseLite = _fields(Adventure._seed(st))[4]
@@ -631,7 +696,7 @@ static func _dress(g, st: Dictionary, ck: Vector2i, biome: String, deep: bool) -
 							g.gset(q, MapGenerator.G_ASH)
 			StructureBuilder.shuffle(lava, rng)
 			for c in lava:
-				if glow.size() >= MAX_GLOW - 1:
+				if glow.size() >= gmax - 1:
 					break
 				# The light stands beside the lava, on the floor (a pit square can't hold it).
 				for d in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
@@ -693,13 +758,19 @@ static func actions(eng: EngineBase, c: Dictionary, o: Dictionary) -> Array:
 	var down := str(o.k) == "descent"
 	var why := cross_problem(eng, c, o)
 	var tip := ""
+	if str(o.k) == "planar_gate":
+		# Armory chat 13: a portal from a Cubic Gate, a Candle of Invocation or a Well of Many Worlds.
+		var where: String = name_of(to) if to != "" else "the world's surface"
+		return [{"id": "cross", "label": "Step through the portal to %s" % where, "why": why,
+			"tip": "The whole party steps through into %s.%s" % [where, "" if on(st) else " (The DM sets the scene on the other side.)"]}]
 	if str(o.k) in ["fey_ring", "moon_gate"]:
 		if not on(st):
 			why = "This world has no realms beside it."
 		return [{"id": "cross", "label": Feywild.cross_label(o), "why": why, "tip": Feywild.cross_tip(eng, o)}]
 	if down:
+		var tb: Array = band(st, to) if INFO.has(to) else [0, 0]
 		tip = "The whole party goes down into %s (danger %d-%d). It is dark down there: bring light or darkvision. The climb takes 10 minutes." % [
-			name_of(to), int(INFO[to].danger[0]), int(INFO[to].danger[1])] if INFO.has(to) else ""
+			name_of(to), int(tb[0]), int(tb[1])] if INFO.has(to) else ""
 	else:
 		tip = "The whole party climbs back up to %s. The climb takes 10 minutes." % name_of(to)
 	if not on(st):
@@ -742,8 +813,9 @@ static func tick(eng: EngineBase) -> Array:
 				if Feywild.is_fey_key(k):
 					out.append(Feywild.found_line(x))
 				elif down:
+					var xb: Array = x.get("band", INFO[str(x.lower)].danger)
 					out.append("[color=#c9b8ff]🕳 %s: steps cut into the rock lead down into %s (danger %d-%d). Walk up and press 💬 to go down.[/color]" % [
-						str(x.name), name_of(str(x.lower)), int(INFO[str(x.lower)].danger[0]), int(INFO[str(x.lower)].danger[1])])
+						str(x.name), name_of(str(x.lower)), int(xb[0]), int(xb[1])])
 				else:
 					out.append("[color=#c9b8ff]🪜 A stair climbs into the rock here: the way back up to %s.[/color]" % name_of(str(x.upper)))
 	return out

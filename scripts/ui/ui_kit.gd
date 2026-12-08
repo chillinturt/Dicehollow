@@ -500,3 +500,66 @@ static func is_compact(size: Vector2) -> bool:
 ## Touch-sized controls: a phone or tablet, or a size picked above 115%.
 static func wants_touch() -> bool:
 	return OS.has_feature("mobile") or ui_scale() > 1.15
+
+# ---------------------------------------------------------------- alignment picker
+
+## The PHB's 3×3 alignment grid (Lawful good … Chaotic evil) as toggle buttons named "Align_<code>"; exactly one
+## stays pressed. cb(code) runs on each pick. `current` is pressed at the start ("" = none).
+static func alignment_grid(current: String, cb: Callable) -> GridContainer:
+	var g := GridContainer.new()
+	g.name = "AlignmentGrid"
+	g.columns = 3
+	g.add_theme_constant_override("h_separation", 6)
+	g.add_theme_constant_override("v_separation", 6)
+	var group := ButtonGroup.new()
+	for code in Rules.ALIGNMENTS:
+		var a: String = code
+		var b := Button.new()
+		b.name = "Align_" + a
+		b.text = str(Rules.ALIGN_NAMES[a]).replace(" ", "\n") if a != "nn" else "Neutral"
+		b.tooltip_text = "%s (%s). %s" % [Rules.ALIGN_NAMES[a], Rules.ALIGN_SHORT[a], Rules.ALIGN_TIPS[a]]
+		b.toggle_mode = true
+		b.button_group = group
+		b.button_pressed = a == current
+		b.custom_minimum_size = Vector2(104, 48)
+		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		if cb.is_valid():
+			b.pressed.connect(func(): cb.call(a))
+		g.add_child(b)
+	return g
+
+## A window asking for a character's alignment once: the grid (the `guess` from old notes preselected), a line
+## naming the guess, "Confirm" (needs a pick) and "Not now". done(code) gets the pick, or "" for Not now / ✕.
+static func alignment_dialog(parent: Node, who: String, old_text: String, done: Callable) -> DialogPanel:
+	var dlg := DialogPanel.new("Alignment for %s" % who, Vector2(470, 380))
+	dlg.name = "AlignmentDialog"
+	var picked := [Rules.alignment_guess(old_text)]
+	var intro := "Pick %s's alignment: how they tend to act. It matters for some spells, places and people." % who
+	if picked[0] != "":
+		intro += "\nTheir notes said \"%s\", so %s is picked: confirm it or choose another." % [old_text.strip_edges(), Rules.alignment_name(picked[0])]
+	elif old_text.strip_edges() != "":
+		intro += "\nTheir notes said \"%s\"." % old_text.strip_edges()
+	dlg.body.add_child(DialogPanel.wrap_lbl(intro, 14))
+	var ok := btn("Confirm")
+	ok.name = "ConfirmAlignment"
+	ok.disabled = picked[0] == ""
+	dlg.body.add_child(alignment_grid(picked[0], func(a): picked[0] = a; ok.disabled = false))
+	var row := hbox(8)
+	var answered := [false]
+	ok.pressed.connect(func():
+		answered[0] = true
+		done.call(picked[0])
+		dlg.close())
+	row.add_child(ok)
+	var later := btn("Not now", func():
+		answered[0] = true
+		done.call("")
+		dlg.close(), "Ask again another time")
+	later.name = "LaterAlignment"
+	row.add_child(later)
+	dlg.body.add_child(row)
+	dlg.closed.connect(func():
+		if not answered[0]:
+			done.call(""))
+	parent.add_child(dlg)
+	return dlg

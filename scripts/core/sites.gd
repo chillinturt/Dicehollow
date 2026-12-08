@@ -99,6 +99,8 @@ static func wild(st: Dictionary, ck: Vector2i) -> bool:
 		return false
 	if Adventure._region_of(ck) == Adventure._region_of(Adventure._chunk_of(Adventure._home(st))):
 		return false
+	if WorldSpec.quiet_region(st, Adventure._region_of(ck)):
+		return false
 	for dy in range(-1, 2):
 		for dx in range(-1, 2):
 			if Adventure.town_of(st, ck + Vector2i(dx, dy)) != Adventure.NO_TOWN:
@@ -129,6 +131,10 @@ static func at_chunk(st: Dictionary, ck: Vector2i) -> Dictionary:
 
 static func _place(st: Dictionary, ck: Vector2i) -> Dictionary:
 	var sd := Adventure._seed(st)
+	# Armory chat 21: a site the DM placed (World Painter) stands wherever wild ground lets it.
+	var ps := PlacePaint.site(st, ck)
+	if not ps.is_empty():
+		return _painted(st, ck, ps)
 	# World generation 8: beside every landmark, a site that suits it (Landmarks.companion_of), in the first of its
 	# companion chunks that takes one.
 	var forced := _companion_kind(st, ck)
@@ -177,6 +183,11 @@ static func _place(st: Dictionary, ck: Vector2i) -> Dictionary:
 				"unicorn": 1.2 if land in ["forest", "swamp"] else 0.25}
 			if road:
 				w = {"hag_market": 2.0, "campsite": 1.5, "stones": 0.6}
+			if WorldSpec.on(st):
+				# Armory chat 22: the world spec's Feywild dials for unicorn glades and hag markets (x1 at their defaults).
+				w.hag_market = float(w.hag_market) * WorldSpec.rmult(st, "feywild", "hags")
+				if w.has("unicorn"):
+					w.unicorn = float(w.unicorn) * WorldSpec.rmult(st, "feywild", "unicorns")
 		elif road:
 			w = {"caravan": 3.0, "toll": 3.0 if danger >= 2 else 0.0, "pedlar": 2.0, "campsite": 1.0, "shrine": 1.0}
 		else:
@@ -210,6 +221,38 @@ static func _place(st: Dictionary, ck: Vector2i) -> Dictionary:
 		"beach_wreck": out.name = "Wreck of the %s" % str(NameGen.pick(rng, Lairs.SHIPS))
 		"unicorn", "hag_market": Feywild.name_site(out, rng)
 		_: out.name = str(KINDS[kind].name)
+	return out
+
+## The site the DM placed in chunk ck (PlacePaint record ps): its kind, a shrine's god (or one of the land's), its name;
+## {} where the ground won't take it (a town, a lair, a landmark, water: the warnings say so). "painted": the record's id.
+static func _painted(st: Dictionary, ck: Vector2i, ps: Dictionary) -> Dictionary:
+	if not wild(st, ck) or Adventure.WATER_TERRAINS.has(Adventure.chunk_terrain(st, ck)):
+		return {}
+	var sd := Adventure._seed(st)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([sd, ck.x, ck.y, "minor kind", str(ps.id)])
+	var base := ck * CHUNK
+	var land := Adventure.land_terrain(st, ck)
+	var kind := str(ps.kind)
+	if not KINDS.has(kind):
+		kind = "campsite"
+	var out := {"key": key_of(ck), "ck": ck, "danger": Adventure.danger_world(st, Vector2(base) + Vector2(CHUNK, CHUNK) * 0.5), "land": land,
+		"road": not road_point(st, ck).is_empty(), "rect": Rect2i(base + FOOT.position, FOOT.size), "seed": hash([sd, ck.x, ck.y, "minor"]),
+		"kind": kind, "painted": str(ps.id)}
+	match kind:
+		"watchtower": out.name = "The Old Watchtower"
+		"shrine":
+			if str(ps.get("deity", "")) != "":
+				out.deity = str(ps.deity)
+			else:
+				out.deity = NameGen.deity(rng, {"mountain": "dwarf", "arctic": "northfolk"}.get(land, "human"))
+			out.name = "Shrine of %s" % str(out.deity)
+		"stones": out.name = "The %s Stones" % str(NameGen.pick(rng, STONE_NAMES))
+		"farmstead": out.name = "The old %s farm" % str(NameGen.pick(rng, NameGen.LAST.human)).trim_prefix("the ").capitalize()
+		"unicorn", "hag_market": Feywild.name_site(out, rng)   # (armory chat 22: placed in the Feywild)
+		_: out.name = str(KINDS[kind].name)
+	if str(ps.get("name", "")) != "":
+		out.name = str(ps.name)
 	return out
 
 ## The site kind a landmark wants in chunk ck ("" when ck is not the companion chunk that takes its site): one of
@@ -469,6 +512,11 @@ static func paint(g, st: Dictionary, site: Dictionary, ck: Vector2i) -> Dictiona
 		"toll": _toll(g, st, site, rng, out)
 		"unicorn": Feywild.paint_unicorn(g, st, site, rng, out)
 		"hag_market": Feywild.paint_hag(g, st, site, rng, out)
+	# Armory chat 26 (Digging): some quiet sites hide a buried cache (freshly turned earth, for sharp eyes and a shovel).
+	if str(site.kind) in ["shrine", "stones", "watchtower", "hermit", "campsite", "beach_wreck", "farmstead"]:
+		var bc: Dictionary = MapObjects.DIG.site_cache(g, [int(site.seed)], C, Adventure.danger_world(st, Vector2(ck * CHUNK + C)))
+		if not bc.is_empty():
+			out.objects.append(bc)
 	for o in out.objects + out.npcs:
 		out.keep[Vector2i(int(o.x), int(o.y))] = true
 	for k in ["foes", "chest"]:
@@ -1125,6 +1173,9 @@ static func actions(eng: EngineBase, c: Dictionary, o: Dictionary) -> Array:
 	var s: Dictionary = eng.s
 	if not Adventure.on(s):
 		return []
+	# Armory chat 28: a stronghold's steward (or its foreman while it goes up).
+	if str(o.get("k", "")) == "hold_steward":
+		return MapObjects.HOLD.actions(eng, c, o)
 	# A stair between realms (Realms): go down, or climb back up.
 	if Realms.is_crossing(o):
 		return Realms.actions(eng, c, o)
@@ -1154,7 +1205,12 @@ static func actions(eng: EngineBase, c: Dictionary, o: Dictionary) -> Array:
 			elif why == "" and int(rec.get("tried", {}).get(str(c.get("id", "")), -1)) == GameCalendar.day(s):
 				why = "%s has already prayed here today." % who
 			out.append({"id": "pray", "label": "Pray (Religion)", "why": why,
-				"tip": "A Religion check. %d or more: you learn the shrine's order needs help, and which priest to see. %d or more: %s speaks to %s directly." % [PRAY_DC, vision_dc(int(c.get("level", 1))), str(site.deity), who]})
+				"tip": "A Religion check. %d or more: you learn the shrine's order needs help, and which priest to see. %d or more: %s speaks to %s directly." % [PRAY_DC, vision_dc(int(c.get("level", 1))), str(site.deity), who] + pray_adv_text(c, site)})
+			# Armory chat 14: a god of good or evil has a charge for heroes of legend: a questline for an artifact.
+			var art_id := Inventory.AF.shrine_offer(s, site)
+			if art_id != "":
+				out.append({"id": "seek", "label": "Seek %s's charge" % str(site.deity).capitalize(), "why": base,
+					"tip": "Kneel and listen. %s has a task for heroes of legend: the %s." % [str(site.deity).capitalize(), str(Data.item(art_id).get("name", art_id))]})
 		"standing_stone":
 			var why2 := base
 			if why2 == "" and int(rec.get("tried", {}).get(str(c.get("id", "")), -1)) == GameCalendar.day(s):
@@ -1182,6 +1238,8 @@ static func actions(eng: EngineBase, c: Dictionary, o: Dictionary) -> Array:
 ## Server: creature `c` does `act` at site object `o` (see actions()). Returns "" when something happened, else
 ## why not.
 static func use(eng: EngineBase, c: Dictionary, o: Dictionary, act: String) -> String:
+	if str(o.get("k", "")) == "hold_steward":
+		return MapObjects.HOLD.use(eng, c, o, act)
 	var hit := {}
 	for a in actions(eng, c, o):
 		if str(a.id) == act and act != "":
@@ -1195,8 +1253,10 @@ static func use(eng: EngineBase, c: Dictionary, o: Dictionary, act: String) -> S
 	match act:
 		"climb": _climb(eng, c, o, site)
 		"pray":
-			var res: Dictionary = eng.call("ability_check", c, {"skill": "religion", "dc": PRAY_DC, "label": "Religion (%s)" % str(site.name)})
+			var res: Dictionary = eng.call("ability_check", c, {"skill": "religion", "dc": PRAY_DC, "label": "Religion (%s)" % str(site.name), "adv": pray_adv(c, site)})
 			pray_result(eng, c, o, int(res.total))
+		"seek":
+			Inventory.AF.shrine_seek(eng, c, site)
 		"study":
 			var res2: Dictionary = eng.call("ability_check", c, {"skill": "arcana", "dc": STUDY_DC, "label": "Arcana (%s)" % str(site.name)})
 			study_result(eng, c, o, bool(res2.ok))
@@ -1275,6 +1335,24 @@ static func _climb(eng: EngineBase, c: Dictionary, o: Dictionary, site: Dictiona
 
 ## The Religion total a character of `level` needs for a shrine's god to speak to them directly: hard for the
 ## young, easier for those the gods have reason to know.
+## Armory chat 3: a shrine's god listens best to its own. 1 (advantage on the prayer's Religion check) for one of its
+## clerics or paladins, -1 (disadvantage) for a character whose alignment is opposed to the god's, else 0.
+static func pray_adv(c: Dictionary, site: Dictionary) -> int:
+	var deity := str(site.get("deity", ""))
+	if deity == "":
+		return 0
+	if str(c.get("deity", "")) == deity:
+		return 1
+	return -1 if Rules.align_favour(str(c.get("alignment", "")), Rules.deity_alignment(deity)) < 0 else 0
+
+## The words for pray_adv on the Pray button's tip ("" for none).
+static func pray_adv_text(c: Dictionary, site: Dictionary) -> String:
+	match pray_adv(c, site):
+		1: return " %s follows %s: advantage." % [str(c.get("name", "You")), str(site.deity)]
+		-1: return " %s (%s) is opposed to %s's ways (%s): disadvantage." % [str(c.get("name", "You")), Rules.alignment_name(str(c.get("alignment", ""))).to_lower(),
+			str(site.deity), Rules.alignment_name(Rules.deity_alignment(str(site.deity))).to_lower()]
+	return ""
+
 static func vision_dc(level: int) -> int:
 	return 20 if level <= 4 else (18 if level <= 10 else (16 if level <= 16 else 15))
 

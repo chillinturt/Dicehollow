@@ -66,6 +66,262 @@ static func new_character() -> Dictionary:
 		"xp": 0, "level_cap": 0, "level_log": [], "level_plan": [], "hp_rolls": {}, "history": [],
 	}
 
+# ---------------------------------------------------------------- alignment
+# A sheet or creature's alignment is a code: the nine of the PHB grid (law-chaos letter, then good-evil letter;
+# true neutral is "nn") or "u" for unaligned creatures (beasts, most constructs). Old sheets kept free text, and
+# monster data keeps the Monster Manual's words ("any non-lawful alignment"): alignment_code reads both.
+
+const ALIGNMENTS := ["lg", "ng", "cg", "ln", "nn", "cn", "le", "ne", "ce"]   # the 3×3 grid, row by row
+const ALIGN_NAMES := {"lg": "Lawful good", "ng": "Neutral good", "cg": "Chaotic good", "ln": "Lawful neutral",
+	"nn": "Neutral", "cn": "Chaotic neutral", "le": "Lawful evil", "ne": "Neutral evil", "ce": "Chaotic evil", "u": "Unaligned"}
+const ALIGN_SHORT := {"lg": "LG", "ng": "NG", "cg": "CG", "ln": "LN", "nn": "N", "cn": "CN", "le": "LE", "ne": "NE", "ce": "CE", "u": "U"}
+## One line each from the PHB's descriptions (p.122), shown on the picker.
+const ALIGN_TIPS := {
+	"lg": "Does the right thing as society expects: keeps their word, protects the weak.",
+	"ng": "Does the best they can to help others, as their conscience leads.",
+	"cg": "Follows their conscience, kind-hearted but with little regard for rules.",
+	"ln": "Acts by law, tradition or a personal code above all else.",
+	"nn": "Steers clear of moral questions and takes no sides; does what seems best at the time.",
+	"cn": "Follows their whims, holding their own freedom above everything.",
+	"le": "Takes what they want, within the limits of a code, tradition or loyalty.",
+	"ne": "Does whatever they can get away with, without compassion or qualms.",
+	"ce": "Acts with arbitrary violence, spurred by greed, hatred or bloodlust.",
+}
+
+static func is_alignment(code) -> bool:
+	return code is String and (code in ALIGNMENTS or code == "u")
+
+## The code a text names ("" when it names none). Codes pass through; "Chaotic Good-ish" is cg, "N" or
+## "true neutral" is nn, "Lawful" alone is ln, "Good" alone is ng. "any …" texts name no single code.
+static func alignment_code(text) -> String:
+	var t := str(text).strip_edges().to_lower()
+	if is_alignment(t):
+		return t
+	if t == "" or t.begins_with("any") or " or " in t:
+		return ""
+	if "unaligned" in t:
+		return "u"
+	var letters := ""
+	for ch in t:
+		if ch >= "a" and ch <= "z":
+			letters += ch
+	if letters in ["n", "tn", "nn"]:
+		return "nn"
+	if letters.length() == 2 and is_alignment(letters):
+		return letters
+	var law := "l" if "lawful" in t or t.begins_with("law") else ("c" if "chaotic" in t or t.begins_with("chao") else "")
+	var moral := "g" if "good" in t else ("e" if "evil" in t else "")
+	if law == "" and moral == "" and not "neutral" in t:
+		return ""
+	return (law if law != "" else "n") + (moral if moral != "" else "n")
+
+## The best guess at a code for an old sheet's free text ("" when it can't be read): the picker preselects it.
+static func alignment_guess(text) -> String:
+	var a := alignment_code(text)
+	return a if a != "u" else ""
+
+static func alignment_name(code) -> String:
+	return str(ALIGN_NAMES.get(str(code), ""))
+
+## The law-chaos letter ("l", "n", "c") and the good-evil letter ("g", "n", "e") of a code; "" for unaligned/none.
+static func law_axis(code: String) -> String:
+	return code.substr(0, 1) if code in ALIGNMENTS else ""
+
+static func moral_axis(code: String) -> String:
+	return code.substr(1, 1) if code in ALIGNMENTS else ""
+
+## Steps apart on the grid (PHB: a cleric "within one step" of their god): LG to NG is 1, LG to NN 2, LG to CE 4.
+## -1 when either side has no alignment (unaligned or unknown).
+static func alignment_steps(a: String, b: String) -> int:
+	if not (a in ALIGNMENTS and b in ALIGNMENTS):
+		return -1
+	var col := func(x: String) -> int: return "lnc".find(x)
+	var row := func(x: String) -> int: return "gne".find(x)
+	return absi(col.call(law_axis(a)) - col.call(law_axis(b))) + absi(row.call(moral_axis(a)) - row.call(moral_axis(b)))
+
+## The codes an "any …" text allows (Monster Manual wording): "any alignment", "any non-good alignment",
+## "any chaotic alignment", "neutral good (50%) or neutral evil (50%)". A fixed text gives just its code.
+static func alignment_choices(text) -> Array:
+	var t := str(text).strip_edges().to_lower()
+	var one := alignment_code(t)
+	if one != "":
+		return [one]
+	if " or " in t:
+		var listed: Array = []
+		for part in t.split(" or "):
+			var p := alignment_code(part.split("(")[0])
+			if p != "" and not p in listed:
+				listed.append(p)
+		return listed
+	if not t.begins_with("any"):
+		return []
+	var out: Array = []
+	for a in ALIGNMENTS:
+		var ok := true
+		for w in [["non-good", "g", false], ["non-evil", "e", false], ["non-lawful", "l", false], ["non-chaotic", "c", false],
+				["good", "g", true], ["evil", "e", true], ["lawful", "l", true], ["chaotic", "c", true]]:
+			var word: String = w[0]
+			var hit: bool = (" " + word) in t and not (not word.begins_with("non-") and ("non-" + word) in t)
+			if hit:
+				var has: bool = law_axis(a) == w[1] or moral_axis(a) == w[1]
+				if has != bool(w[2]):
+					ok = false
+		if ok:
+			out.append(a)
+	return out
+
+## A monster's code at spawn: its fixed alignment, or one fitting pick for an "any …" text, chosen from `seed`
+## (`key`, the creature's id) so the same creature keeps it and nothing else's dice move. No text: beasts, plants and
+## oozes are unaligned, anything else neutral.
+static func monster_alignment(m: Dictionary, key := "") -> String:
+	var text := str(m.get("alignment", ""))
+	var opts := alignment_choices(text)
+	if opts.is_empty():
+		return "u" if str(m.get("type", "")) in ["beast", "plant", "ooze"] else "nn"
+	if opts.size() == 1:
+		return str(opts[0])
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash("align:" + key + ":" + str(m.get("id", "")))
+	rng.randi()   # a fresh hash-seeded generator's first draws run low; burn one
+	return str(opts[rng.randi_range(0, opts.size() - 1)])
+
+## The code of a creature (combatant) or sheet: its own field when that reads as one, else the monster data's
+## fixed alignment ("" for none, unknown, or an "any …" monster that was never rolled).
+static func alignment_of(c: Dictionary) -> String:
+	var a := alignment_code(c.get("alignment", ""))
+	if a == "":
+		var mid := str(c.get("monster_id", c.get("mid", "")))
+		if mid != "":
+			a = alignment_code(Data.monster(mid).get("alignment", ""))
+	return a
+
+static func is_good(c: Dictionary) -> bool:
+	return moral_axis(alignment_of(c)) == "g"
+
+static func is_evil(c: Dictionary) -> bool:
+	return moral_axis(alignment_of(c)) == "e"
+
+static func is_lawful(c: Dictionary) -> bool:
+	return law_axis(alignment_of(c)) == "l"
+
+static func is_chaotic(c: Dictionary) -> bool:
+	return law_axis(alignment_of(c)) == "c"
+
+## Neutral on either axis (NG, LN, N, CN, NE all count); unaligned creatures are not neutral, they have none.
+static func is_neutral(c: Dictionary) -> bool:
+	var a := alignment_of(c)
+	return a in ALIGNMENTS and (law_axis(a) == "n" or moral_axis(a) == "n")
+
+## Whether a sheet still needs its alignment picked (an old sheet with free text or nothing).
+static func alignment_missing(ch: Dictionary) -> bool:
+	return not str(ch.get("alignment", "")) in ALIGNMENTS
+
+
+# ---------------------------------------------------------------- alignment in play (armory chat 3)
+# What alignment changes in the world (user's polls 2026-12-05): prices shift by at most ALIGN_PRICE percent and a
+# few quests are offered by alignment, nobody is ever refused service; Detect Evil and Good keeps its creature
+# types; alignment itself changes only where a rule says so (lycanthropy, an item or curse that does).
+
+const ALIGN_PRICE := 10
+
+## How well alignments `a` and `b` sit together: 1 (kindred), -1 (opposed) or 0. The good-evil axis counts twice
+## the law-chaos one; the same alignment is always kindred; unaligned or unknown is 0.
+static func align_favour(a: String, b: String) -> int:
+	if not a in ALIGNMENTS or not b in ALIGNMENTS:
+		return 0
+	if a == b:
+		return 1
+	var score := 0
+	for i in 2:
+		var x := a[i]
+		var y := b[i]
+		var w := 2 if i == 1 else 1
+		if x != "n" and x == y:
+			score += w
+		elif x != "n" and y != "n" and x != y:
+			score -= w
+	return signi(score)
+
+## The price change in percent for a character of alignment `who` dealing with a temple or order of alignment
+## `of`: -ALIGN_PRICE kindred, +ALIGN_PRICE opposed, 0 otherwise.
+static func align_price(who: String, of: String) -> int:
+	return -ALIGN_PRICE * align_favour(who, of)
+
+## A place run by one side of the good-evil axis (`lean` "g" or "e", as drow cities and hag markets are "e"):
+## 1 for a character on that side, -1 for one on the other, 0 for anyone else.
+static func lean_favour(who: String, lean: String) -> int:
+	if not who in ALIGNMENTS or not lean in ["g", "e"]:
+		return 0
+	var m := moral_axis(who)
+	if m == lean:
+		return 1
+	return -1 if m != "n" else 0
+
+## The deity behind a shrine or temple (NameGen.DEITIES): its alignment code, "" for a name the game doesn't know.
+static func deity_alignment(name: String) -> String:
+	return str(NameGen.DEITY_ALIGN.get(name.strip_edges(), ""))
+
+## Whether sheet `ch` has a level in one of `classes` (default: the classes that serve a god, cleric and paladin).
+static func follows_deity(ch: Dictionary, classes: Array = ["cleric", "paladin"]) -> bool:
+	var cl = ch.get("classes", [])
+	return cl is Array and cl.any(func(k): return k is Dictionary and str(k.get("id", "")) in classes)
+
+## Every deity a cleric or paladin can follow, sorted by name, each once: [[name, code], ...].
+static func deities() -> Array:
+	var seen := {}
+	for style in NameGen.DEITIES:
+		for d in NameGen.DEITIES[style]:
+			seen[str(d)] = deity_alignment(str(d))
+	var names := seen.keys()
+	names.sort_custom(func(x, y): return str(x).trim_prefix("the ").naturalnocasecmp_to(str(y).trim_prefix("the ")) < 0)
+	return names.map(func(n): return [n, seen[n]])
+
+## A warning for a cleric far from their deity's alignment (PHB p.56: usually within one step), else "".
+## Paladins swear to ideals, not to a god's alignment, so they get none.
+static func deity_warning(ch: Dictionary) -> String:
+	var deity := str(ch.get("deity", ""))
+	if deity == "" or not follows_deity(ch, ["cleric"]):
+		return ""
+	var da := deity_alignment(deity)
+	var mine := str(ch.get("alignment", ""))
+	if da == "" or not mine in ALIGNMENTS:
+		return ""
+	if alignment_steps(mine, da) > 1:
+		return "%s is %s. A cleric's alignment is usually within one step of their deity's (PHB): allowed, but talk it over with your DM." % [
+			deity.substr(0, 1).to_upper() + deity.substr(1), alignment_name(da).to_lower()]
+	return ""
+
+# Glyph of Warding and Symbol (PHB): the caster may refine who sets the glyph off, by alignment. A ward is a short
+# string: "" (anyone), "skip:<x>" (creatures of that kind pass safely) or "only:<x>" (only they set it off), where
+# <x> is "g", "e", "l", "c" or "n" (neutral on either axis).
+const WARDS := [["", "Anyone (but your party)"], ["skip:g", "Spares good creatures"], ["skip:e", "Spares evil creatures"],
+	["skip:l", "Spares lawful creatures"], ["skip:c", "Spares chaotic creatures"], ["only:e", "Only evil creatures"],
+	["only:g", "Only good creatures"], ["only:l", "Only lawful creatures"], ["only:c", "Only chaotic creatures"]]
+
+static func ward_ok(ward: String) -> bool:
+	return WARDS.any(func(w): return str(w[0]) == ward)
+
+static func ward_name(ward: String) -> String:
+	for w in WARDS:
+		if str(w[0]) == ward:
+			return str(w[1])
+	return "Anyone"
+
+## Whether creature `c` sets off a glyph with ward `ward`.
+static func ward_lets(ward: String, c: Dictionary) -> bool:
+	if ward == "" or not ":" in ward:
+		return true
+	var mode := ward.get_slice(":", 0)
+	var x := ward.get_slice(":", 1)
+	var kind := false
+	match x:
+		"g": kind = is_good(c)
+		"e": kind = is_evil(c)
+		"l": kind = is_lawful(c)
+		"c": kind = is_chaotic(c)
+		"n": kind = is_neutral(c)
+	return kind if mode == "only" else not kind
+
 static func total_level(ch: Dictionary) -> int:
 	var t = 0
 	for c in ch.get("classes", []):
@@ -133,13 +389,23 @@ static func final_scores(ch: Dictionary) -> Dictionary:
 			var pick: String = ch.get("feat_choices", {}).get(f, abil[0])
 			if s.has(pick):
 				s[pick] += 1
+	var manual: Dictionary = Inventory.WW.manual_bonus(ch)   # manuals and tomes: score and maximum +2 each (30 at most)
 	var cap = 20
 	for a in s:
 		var c = cap
+		c = mini(30, cap + int(manual.get(a, 0)))
+		s[a] += int(manual.get(a, 0))
 		if class_level(ch, "barbarian") >= 20 and a in ["str", "con"]:
 			s[a] += 4
-			c = 24
+			c = mini(30, 24 + int(manual.get(a, 0)))
 		s[a] = mini(s[a], c)
+	# Armory chat 14: the Deck of Many Things (Star: +2, past 20 but not 24; Idiot: Intelligence lost for good).
+	var lgd = ch.get("legend", null)
+	if lgd is Dictionary and lgd.get("scores", null) is Dictionary:
+		for a in lgd.scores:
+			if s.has(a):
+				var dl := int(lgd.scores[a])
+				s[a] = maxi(int(s[a]), mini(24, int(s[a]) + dl)) if dl > 0 else maxi(1, int(s[a]) + dl)
 	return s
 
 static func all_feats(ch: Dictionary) -> Array:
@@ -369,7 +635,7 @@ static func with_prepared(ch: Dictionary, lists: Dictionary) -> Dictionary:
 static func derive(ch: Dictionary) -> Dictionary:
 	var st: Dictionary = {}
 	var lvl = total_level(ch)
-	var pb = prof_bonus(lvl)
+	var pb = prof_bonus(lvl) + int(Inventory.magic_mods(ch).get("prof", 0))   # an Ioun Stone of Mastery
 	var scores = final_scores(ch)
 	# Magic items (Inventory): Gauntlets of Ogre Power and the like set a score unless it's already higher.
 	var mm: Dictionary = Inventory.magic_mods(ch)
@@ -377,6 +643,18 @@ static func derive(ch: Dictionary) -> Dictionary:
 	for a in mm.set_score:
 		if scores.has(a) and int(mm.set_score[a]) > int(scores[a]):
 			scores[a] = int(mm.set_score[a])
+	# A Hammer of Thunderbolts at full power adds to Strength (not past 30).
+	for a in mm.get("add_score", {}):
+		if scores.has(a):
+			scores[a] = mini(30, int(scores[a]) + int(mm.add_score[a]))
+	# An Ioun Stone of Agility, a Belt of Dwarvenkind...: +2 to a score, to 20 at most (never lowering a higher one).
+	for a in mm.get("add20", {}):
+		if scores.has(a):
+			scores[a] = maxi(int(scores[a]), mini(20, int(scores[a]) + int(mm.add20[a])))
+	# Armory chat 14: an artifact's +2, or a read Book's: to 24 at most.
+	for a in mm.get("add24", {}):
+		if scores.has(a):
+			scores[a] = maxi(int(scores[a]), mini(24, int(scores[a]) + int(mm.add24[a])))
 	var mods: Dictionary = {}
 	for a in scores:
 		mods[a] = mod(scores[a])
@@ -446,6 +724,8 @@ static func derive(ch: Dictionary) -> Dictionary:
 		for d in deft:
 			feats_set[d] = true
 		swap_info.call("natural_explorer", deft)
+	if "ring_evasion" in mm.tags:
+		feats_set["evasion"] = true   # Ring of Evasion
 	st.features = feats_set
 	st.feature_info = feature_info
 	for t in mm.tags:
@@ -512,6 +792,9 @@ static func derive(ch: Dictionary) -> Dictionary:
 			saves.append("cha")
 	st.saves = saves
 	st.armor_prof = armor_prof
+	if "bracers_archery" in mm.tags:
+		for bw2 in ["longbow", "shortbow"]:
+			if not bw2 in weapon_prof: weapon_prof.append(bw2)   # Bracers of Archery
 	st.weapon_prof = weapon_prof
 	st.tools = Inventory.tool_profs(ch)
 	st.tool_exp = Crafting.tool_expertise(ch, st.tools)   # double proficiency (rogue Expertise, artificer Tool Expertise)
@@ -548,6 +831,12 @@ static func derive(ch: Dictionary) -> Dictionary:
 			if not sv in skill_prof:
 				skill_prof.append(sv)
 	var expertise: Array = ch.get("expertise", []) + dom.exp
+	# Armory chat 14: the Throne card: proficiency in Persuasion, doubled.
+	if ch.get("legend", {}) is Dictionary and ch.get("legend", {}).get("throne", false):
+		if not "persuasion" in skill_prof:
+			skill_prof.append("persuasion")
+		if not "persuasion" in expertise:
+			expertise.append("persuasion")
 	if feats_set.has("survivalist"):
 		for sv in ["nature", "survival"]:
 			if not sv in expertise:
@@ -603,6 +892,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if "tough" in feat_list: hp += 2 * lvl
 	if tags.has("dwarven_toughness"): hp += lvl
 	if feats_set.has("draconic_resilience"): hp += cl.get("sorcerer", 0)
+	hp += int(mm.get("hp_level", 0)) * lvl   # Berserker Axe
 	st.max_hp = maxi(1, hp)
 	# Hit dice are kept per die size: a multiclass character has one pool per class's die.
 	var hd_pool: Dictionary = {}
@@ -641,6 +931,10 @@ static func derive(ch: Dictionary) -> Dictionary:
 		if feats_set.has("draconic_resilience"): opts.append([13 + mods.dex, "Draconic Resilience"])
 		if tags.has("natural_armor_13"): opts.append([13 + mods.dex, "Natural Armor"])
 		if tags.has("natural_armor_17"): opts.append([17, "Natural Armor"])
+		if tags.has("archmagi_ac"): opts.append([15 + mods.dex, "Robe of the Archmagi"])
+		if tags.has("barrier_12"): opts.append([12 + mods.dex, "Barrier Tattoo"])
+		if tags.has("barrier_15"): opts.append([15 + mini(mods.dex, 2), "Barrier Tattoo"])
+		if tags.has("barrier_18"): opts.append([18, "Barrier Tattoo"])
 		for o in opts:
 			if o[0] > ac or ac_note == "unarmored" and o[0] >= ac:
 				ac = o[0]
@@ -674,7 +968,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	st.ac = ac
 	st.ac_note = ac_note
 	# Armor or a shield you aren't proficient with: no spellcasting, disadvantage on STR/DEX rolls.
-	st.armor_unproficient = (not armor.is_empty() and not str(armor.get("category", "")) in armor_prof) or (shield and not "shield" in armor_prof)
+	st.armor_unproficient = (not eq.get("armor_prof_grant", false) and not armor.is_empty() and not str(armor.get("category", "")) in armor_prof) or (shield and not "shield" in armor_prof)
 	st.heavy_armor = armor.get("category", "") == "heavy"
 	st.armored = not armor.is_empty()
 	st.armor_cat = str(armor.get("category", ""))   # light / medium / heavy, "" with no armor (Bladesong)
@@ -698,6 +992,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("transmuters_stone") and str(chs.get("transmuters_stone", "speed")) == "speed": speed += 10
 	# Roving (Deft Explorer, ranger 6th): +5 ft walking speed (climbing and swimming speeds below).
 	if feats_set.has("roving"): speed += 5
+	speed += int(mm.get("speed_bonus", 0))   # armory chat 14: an artifact's swiftness
 	# Boots of Striding and Springing: at least 30 ft.
 	speed = maxi(speed, int(mm.speed_min))
 	st.speed = speed
@@ -723,12 +1018,18 @@ static func derive(ch: Dictionary) -> Dictionary:
 	st.swim = speed if feats_set.has("roving") else 0
 	# Racial climbing and swimming speeds (tabaxi; sea elf, lizardfolk, water genasi), Gift of the Sea (Fathomless 1st).
 	st.climb = maxi(int(st.climb), int(sub_race.get("climb", race.get("climb", 0))))
+	if mm.get("climb_walk", false): st.climb = maxi(int(st.climb), speed)   # Cloak of Arachnida
+	if mm.get("swim_walk", false): st.swim = maxi(int(st.swim), speed)   # Gloves of Swimming and Climbing
 	# Second-Story Work (Thief 3rd): climbing costs no extra movement, as with a climbing speed.
 	if feats_set.has("second_story_work"):
 		st.climb = maxi(int(st.climb), speed)
 	st.swim = maxi(int(st.swim), int(sub_race.get("swim", race.get("swim", 0))))
 	if feats_set.has("gift_of_the_sea"):
 		st.swim = maxi(int(st.swim), 40)
+	if tags.has("swim_30"):
+		st.swim = maxi(int(st.swim), 30)
+	st.swim = maxi(int(st.swim), int(mm.get("swim", 0)))   # Ring of Swimming
+	st.fly = maxi(int(st.fly), int(mm.get("fly", 0)))      # Ring of Air Elemental Command, once earned
 	st.stealth_dis = bool(armor.get("stealth_dis", false)) and not eq.get("no_stealth_dis", false)
 
 	# --- initiative
@@ -779,6 +1080,9 @@ static func derive(ch: Dictionary) -> Dictionary:
 		add_resist.call(str(chs.transmuters_stone).trim_prefix("resist_"))
 	st.resist = resist
 	st.immune = ["poison"] if tags.has("poison_immunity") else []
+	for x in mm.immune:
+		if not x in st.immune: st.immune.append(x)
+	st.vulnerable = mm.vulnerable.duplicate()
 	if feats_set.has("saint_of_forge_and_fire"):
 		st.immune.append("fire")
 	st.condition_immune = ["poisoned"] if tags.has("poison_immunity") else []
@@ -845,7 +1149,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 				all_ids.append(sid)
 		casting.append({
 			"class": c.id, "name": Data.cls(c.id).get("name", c.id), "ability": ab, "mod": m,
-			"dc": 8 + pb + m + (int(mm.spell_dc_warlock) if c.id == "warlock" else 0), "attack": pb + m + focus_bonus + int(mm.spell_attack), "spells": all_ids, "bonus_spells": bonus,
+			"dc": 8 + pb + m + (int(mm.spell_dc_warlock) if c.id == "warlock" else 0) + int(mm.get("spell_dc", 0)), "attack": pb + m + focus_bonus + int(mm.spell_attack), "spells": all_ids, "bonus_spells": bonus,
 			"pact": t == "pact", "max_level": max_spell_level_for(c), "counts": counts, "expanded": expanded_spells(ch, c),
 		})
 		if c.id == "wizard":
@@ -879,7 +1183,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 		var tome_r: Array = []
 		if "book_of_ancient_secrets" in invs:
 			tome_r = ch.get("spells", {}).get("tome_rituals", []).filter(func(x): return Data.spells.has(x) and bool(Data.spell(x).get("ritual", false)))
-		casting.append({"class": "tome", "name": "Book of Shadows", "ability": "cha", "mod": wm, "dc": 8 + pb + wm + int(mm.spell_dc_warlock),
+		casting.append({"class": "tome", "name": "Book of Shadows", "ability": "cha", "mod": wm, "dc": 8 + pb + wm + int(mm.spell_dc_warlock) + int(mm.get("spell_dc", 0)),
 			"attack": pb + wm + int(mm.spell_attack), "spells": tome_c, "bonus_spells": [], "pact": false,
 			"max_level": ceili(int(cl.get("warlock", 0)) / 2.0), "counts": {}, "rituals": tome_r})
 	# Invocations that cast a spell at will: Armor of Shadows (Mage Armor), Chains of Carceri (Hold Monster).
@@ -892,7 +1196,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if "eldritch_sight" in invs: at_will.append("detect_magic")
 	if "chains_of_carceri" in invs: at_will.append("hold_monster")
 	if not at_will.is_empty():
-		casting.append({"class": "invocation", "name": "Eldritch Invocations", "ability": "cha", "mod": mods.cha, "dc": 8 + pb + mods.cha + int(mm.spell_dc_warlock),
+		casting.append({"class": "invocation", "name": "Eldritch Invocations", "ability": "cha", "mod": mods.cha, "dc": 8 + pb + mods.cha + int(mm.spell_dc_warlock) + int(mm.get("spell_dc", 0)),
 			"attack": pb + mods.cha + int(mm.spell_attack), "spells": [], "at_will": at_will, "bonus_spells": [], "pact": false, "max_level": 0, "counts": {}})
 	# Consult the Spirits (Ancestral Guardian 10th): Augury or Clairvoyance with no slot and no components, WIS,
 	# once per short rest between them (resource consult_the_spirits; CombatEngine makes it free).
@@ -953,7 +1257,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 		for sid in arcana:
 			ainn[sid] = int(Data.spell(sid).get("level", 6))
 		casting.append({"class": "feat_mystic_arcanum", "feat": "mystic_arcanum", "name": "Mystic Arcanum", "ability": "cha", "mod": am,
-			"dc": 8 + pb + am + int(mm.spell_dc_warlock), "attack": pb + am + int(mm.spell_attack), "spells": arcana, "innate_slot": ainn,
+			"dc": 8 + pb + am + int(mm.spell_dc_warlock) + int(mm.get("spell_dc", 0)), "attack": pb + am + int(mm.spell_attack), "spells": arcana, "innate_slot": ainn,
 			"slot_cast": false, "bonus_spells": arcana, "rituals": [], "pact": false, "max_level": 0, "counts": {},
 			"free_text": "each once per long rest, no slot"})
 	# Grasping Tentacles (Fathomless 10th): Evard's Black Tentacles always prepared, once per long rest without a slot
@@ -961,7 +1265,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("grasping_tentacles") and Data.spells.has("evards_black_tentacles"):
 		var gm: int = mods.cha
 		casting.append({"class": "feat_grasping_tentacles", "feat": "grasping_tentacles", "name": "Grasping Tentacles", "ability": "cha", "mod": gm,
-			"dc": 8 + pb + gm + int(mm.spell_dc_warlock), "attack": pb + gm + int(mm.spell_attack), "spells": ["evards_black_tentacles"],
+			"dc": 8 + pb + gm + int(mm.spell_dc_warlock) + int(mm.get("spell_dc", 0)), "attack": pb + gm + int(mm.spell_attack), "spells": ["evards_black_tentacles"],
 			"innate_slot": {"evards_black_tentacles": 4}, "slot_cast": true, "bonus_spells": ["evards_black_tentacles"], "rituals": [], "pact": false,
 			"max_level": 0, "counts": {}, "free_text": "free once per long rest, then warlock slots"})
 	# Thousand Forms (Circle of the Moon 14th): Alter Self at will.
@@ -1004,7 +1308,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	v.divine_strike_dice = 2 if cl.get("cleric", 0) >= 14 else 1
 	v.cd_dc_wis = 8 + pb + mods.wis
 	v.cd_dc_cha = 8 + pb + mods.cha
-	v.ki_dc = 8 + pb + mods.wis
+	v.ki_dc = 8 + pb + mods.wis + int(mm.get("ki_dc", 0))
 	v.int_dc = 8 + pb + mods.int
 	v.maneuver_dc = 8 + pb + maxi(mods.str, mods.dex)
 	v.breath_dc = 8 + pb + mods.con
@@ -1173,7 +1477,9 @@ static func derive(ch: Dictionary) -> Dictionary:
 	# Psionic Power (Psi Warrior, Soulknife): Psionic Energy dice, twice the proficiency bonus.
 	if feats_set.has("psionic_power") or feats_set.has("psionic_power_soulknife"):
 		add_res.call("psi_dice", "Psionic Energy Dice", 2 * pb, "long")
-	if "lucky" in feat_list: add_res.call("lucky", "Luck Points", 3, "long")
+	# The Lucky feat's three Luck Points, and the one a Luck Blade lends (reroll once a day, used like the feat).
+	var luck_pts: int = (3 if "lucky" in feat_list else 0) + (1 if "luck_blade" in mm.tags else 0)
+	if luck_pts > 0: add_res.call("lucky", "Luck Points", luck_pts, "long")
 	if tags.has("relentless_endurance"): add_res.call("relentless_endurance", "Relentless Endurance", 1, "long")
 	if tags.has("breath_weapon"): add_res.call("breath_weapon", "Breath Weapon", 1, "short")
 	if tags.has("healing_hands"): add_res.call("healing_hands", "Healing Hands", 1, "long")
@@ -1224,7 +1530,7 @@ static func dedicatable_weapons() -> Array:
 	var out: Array = []
 	for w in Data.items.values():
 		if str(w.get("kind", "")) == "weapon" and str(w.get("category", "")) in ["simple", "martial"] and not "heavy" in w.get("props", []) \
-				and not "special" in w.get("props", []) and not str(w.id) in ["lance", "net"] and not w.has("base"):
+				and not "special" in w.get("props", []) and not str(w.id) in ["lance", "net"] and not w.has("base") and not bool(w.get("firearm", false)):
 			out.append(str(w.id))
 	out.sort()
 	return out
@@ -1854,6 +2160,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 				die = "1d%d" % st.vals.martial_die
 		var dmg_bonus: int = mods[ability] + wb
 		if "dueling" in styles and w.melee and not "two_handed" in w.props and not dual: dmg_bonus += 2
+		if st.tags.has("bracers_archery") and not w.melee and str(wid) in ["longbow", "shortbow"]: dmg_bonus += 2   # Bracers of Archery
 		var reach = 10 if "reach" in w.props else 5
 		var atk = {
 			"id": "w_" + wid, "name": wname, "weapon": wid, "melee": w.melee, "ability": ability,
@@ -1869,12 +2176,26 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 		}
 		out.append(atk)
 		# Thrown melee weapons get a ranged profile too.
-		if w.melee and "thrown" in w.props:
+		# A Scimitar of Speed: one more attack with it as a bonus action each turn, with no Attack action needed.
+		if eq.get("weapon_speed", {}).has(wid):
+			var sp = atk.duplicate(true)
+			sp.id = "speed_" + wid
+			sp.name = "%s (bonus action)" % wname
+			sp.cost = "bonus"
+			sp.free_bonus = true
+			out.append(sp)
+		var tw: Dictionary = eq.get("weapon_thrown", {}).get(wid, {})
+		if w.melee and ("thrown" in w.props or not tw.is_empty()):
 			var t = atk.duplicate(true)
 			t.id = "wt_" + wid
 			t.name = "Throw " + wname
 			t.melee = false
 			t.thrown = true
+			# A Dwarven Thrower is a warhammer that can be thrown (20/60 ft).
+			if not tw.is_empty() and not "thrown" in w.props:
+				t.range = int(tw.get("range", 20))
+				t.long_range = int(tw.get("long_range", 60))
+				t.props = w.props + ["thrown"]
 			if "thrown_weapon_fighting" in styles:
 				t.damage = [{"dice": Dice.add(die, str(dmg_bonus + 2)), "type": wtype}] + extra.duplicate(true)
 			out.append(t)

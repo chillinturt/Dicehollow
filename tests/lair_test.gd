@@ -166,11 +166,12 @@ func _reach_and_loot() -> void:
 	print("     average gp: unreachable guards %d, guards who reach %d, grand %d; magic items %d / %d / %d (40 hoards)" % [lo / 40, hi / 40, grand / 40, lo_items, hi_items, grand_items])
 	check(lo_items == 0, "an open lair whose guards can't reach the party holds no magic items")
 	check(hi > lo * 2.5, "guards who can fight back guard far more gold")
-	check(hi_items >= 70, "...and magic items (about two a hoard: %d)" % hi_items)
-	check(grand > hi * 1.3 and grand_items >= 110, "a grand lair's hoard is richest of all (%d items)" % grand_items)
+	# Armory chat 17: a DMG treasure hoard (CR 5-10 for danger 6: under two magic items on average, at least one here).
+	check(hi_items >= 40, "...and magic items (at least one a hoard: %d)" % hi_items)
+	check(grand > hi * 1.3 and grand_items > hi_items, "a grand lair's hoard (the CR 11-16 table) is richest of all (%d items)" % grand_items)
 	rng.seed = 77
 	var top := Lairs.hoard(rng, 7, 1.0, true)
-	check(top.gear.any(func(e): return str(Data.items.get(str(e.id), {}).get("rarity", "")) in ["very_rare", "rare"]), "a grand hoard at danger 7 holds rare or better magic")
+	check(top.gear.any(func(e): return Inventory.is_magic(Data.items.get(str(e.id), {})) and e.has("table")), "a grand hoard at danger 7 holds magic from the DMG tables")
 
 # ================================================================ every kind
 
@@ -394,7 +395,7 @@ func _catacomb() -> void:
 		check(not hoard.is_empty() and hoard[0].get("locked", false), "the hoard is in the tomb with it, locked")
 		if not hoard.is_empty():
 			var mag: Array = hoard[0].loot.get("gear", []).filter(func(e): return Inventory.is_magic(Data.items.get(str(e.id), {})))
-			check(mag.size() >= 3, "and it's a grand hoard (%d magic items)" % mag.size())
+			check(mag.size() >= 2, "and it's a grand hoard (%d magic items, healing potions among them)" % mag.size())
 	check(p.objects.any(func(o): return str(o.k) == "secret_door"), "a secret door to a side vault")
 
 # ================================================================ chunks

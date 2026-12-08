@@ -182,6 +182,10 @@ func _on_server_disconnected() -> void:
 
 func _set_state(st: Dictionary) -> void:
 	state = st
+	Inventory.firearms_on = bool(st.get("firearms", false))
+	Inventory.CS.random_curses_on = bool(st.get("random_curses", false))
+	Inventory.identify_on = bool(st.get("unknown_items", true))
+	Inventory.maps_on = bool(st.get("shop_maps", true))
 	engine = CombatEngine.new(state)
 	ai = CombatAI.new(engine)
 	# A new game or map: the undo steps belonged to the old one.
@@ -364,6 +368,8 @@ func _on_peer_connected(id: int) -> void:
 			_rpc_portrait.rpc_id(id, k, CharacterStore.portrait_bytes[k])
 		if state.get("bg", "") != "":
 			_offer_bg(str(state.bg), id)
+		_spec_have.erase(id)
+		_share_spec(id)
 		_rpc_state.rpc_id(id, _player_state(), [])
 		_rpc_sheets.rpc_id(id, sheets)
 		_rpc_players.rpc_id(id, players)
@@ -371,6 +377,7 @@ func _on_peer_connected(id: int) -> void:
 func _on_peer_disconnected(id: int) -> void:
 	if not is_server():
 		return
+	_spec_have.erase(id)
 	if not players.has(id):
 		return   # turned away at the door, or gone before bringing a character: nothing to tidy up
 	var name: String = players.get(id, {}).get("name", "A player")
@@ -653,6 +660,7 @@ func _join_character(ch: Dictionary, peer: int, player_name: String) -> String:
 	# Going back to before someone joined would take their character away again: start the undo list afresh.
 	_undo_clear()
 	var incoming := Progression.strip_history(ch)
+	PortraitTemplates.apply_default(incoming)
 	# Reconnecting after a dropped connection: take the old token back instead of adding a twin.
 	var c := _orphan_for(ch)
 	var how := "rejoined and takes back"
@@ -747,14 +755,19 @@ func _player_state() -> Dictionary:
 	var strm = state.get("stream", null)
 	# ...and so does the world map's memory (MapStream atlas): players ask for it when they open the map.
 	var hide_parked: bool = strm is Dictionary and (strm.has("parked") or strm.has("atlas") or strm.has("realms"))
-	if not hide_objs and not hide_notes and not hide_cal and not hide_parked:
+	# Armory chat 24: the world spec travels once (_share_spec), then only its changed parts; the state just points at it.
+	var hide_spec: bool = strm is Dictionary and strm.get("spec", null) is Dictionary
+	if not hide_objs and not hide_notes and not hide_cal and not hide_parked and not hide_spec:
 		return state
 	var st := state.duplicate(false)
-	if hide_parked:
+	if hide_parked or hide_spec:
 		st.stream = strm.duplicate(false)
 		st.stream.erase("parked")
 		st.stream.erase("atlas")
 		st.stream.erase("realms")   # the other realms' records (Realms.swap) stay with the host too
+		if hide_spec:
+			st.stream.erase("spec")
+			st.stream.spec_ref = true
 	if hide_cal:
 		st.cal = GameCalendar.for_players(cal)
 	if hide_objs:
@@ -765,8 +778,69 @@ func _player_state() -> Dictionary:
 
 @rpc("authority", "reliable")
 func _rpc_state(st: Dictionary, events: Array) -> void:
+	_restore_spec(st)
 	_set_state(st)
 	state_changed.emit(events)
+
+# ---- the world spec on the wire (armory chat 24, WorldShare)
+
+var _spec_have := {}      # host: peer -> the parts (WorldShare.keys) of the spec that peer holds
+var _wspec := {}          # player: the spec the host has sent, built up from its deltas
+
+## Host: make sure every player (or just `only`) holds the world's current spec before the next state reaches them. The
+## spec leaves the host once; after that only the parts that changed go (a land stroke, a dial), never the DM's squares.
+func _share_spec(only := 0) -> void:
+	if not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		return
+	var strm = state.get("stream", null)
+	var sp = strm.get("spec", null) if strm is Dictionary else null
+	if not sp is Dictionary:
+		_spec_have.clear()
+		return
+	var pub := WorldShare.for_players(sp)
+	var now := WorldShare.keys(pub)
+	for id in ([only] if only != 0 else multiplayer.get_peers()):
+		var have: Dictionary = _spec_have.get(id, {})
+		if have == now:
+			continue
+		_rpc_world_spec.rpc_id(id, WorldShare.delta(pub, have))
+		_spec_have[id] = now
+
+@rpc("authority", "reliable")
+func _rpc_world_spec(d: Dictionary) -> void:
+	_wspec = WorldShare.merge(_wspec, d)
+
+## Player: put the world's spec back in a state the host sent (it holds a pointer, not the spec).
+func _restore_spec(st: Dictionary) -> void:
+	var strm = st.get("stream", null)
+	if strm is Dictionary and strm.get("spec_ref", false):
+		strm.erase("spec_ref")
+		strm.spec = _wspec
+
+## Whether `peer` may use the World Painter on the running world: the host always, a player when the host shares it.
+func can_paint(peer: int) -> bool:
+	var strm = state.get("stream", null)
+	if not (strm is Dictionary and bool(strm.get("adv", false)) and strm.get("spec", null) is Dictionary):
+		return false
+	return peer == 1 or bool(state.get("paint_share", false))
+
+## A live edit of the world's painted ground from the painter (host, or a player the host shares it with). Only ground
+## the party has not made yet changes: what is on the map stays as it is. The world's shape and start are kept.
+func _world_edit(peer: int, req: Dictionary) -> void:
+	if not can_paint(peer):
+		_tell(peer, "The World Painter is the host's to share." if peer != 1 else "This world has no painter spec: start a new adventure in a painted or paintable world.")
+		return
+	if not req.get("spec", null) is Dictionary:
+		return
+	var strm: Dictionary = state.stream
+	var merged := WorldShare.live_merge(strm.spec, req.spec, peer == 1 and bool(req.get("detail", false)))
+	if merged.is_empty():
+		_tell(peer, "That world could not be read.")
+		return
+	strm.spec = merged
+	strm.spec_stamp = WorldSpec.stamp_of(merged, int(strm.set.get("seed", 0)))
+	WorldSpec.touch(strm)
+	engine.log_line("[color=#a59cb5]%s repainted the land ahead: ground the party has not reached yet.[/color]" % (str(players.get(peer, {}).get("name", "A player")) if peer != 1 else "The DM"))
 
 @rpc("authority", "reliable")
 func _rpc_sheets(s: Dictionary) -> void:
@@ -833,6 +907,7 @@ func _apply_portrait(peer: int, cid: String, key: String, bytes: PackedByteArray
 		var sheet: Dictionary = sheets[cid]
 		sheet.portrait = key
 		sheet.portrait_template = template if PortraitTemplates.has(template) else ""
+		sheet.erase("portrait_auto")  # chosen by the player now
 		sheet.color = c.color
 		_store_for_owner(c, sheet, "", {})
 	engine.log_line("%s has a new portrait." % c.name)
@@ -954,7 +1029,7 @@ func _rpc_request(req: Dictionary) -> void:
 
 const REQ_MAX_BYTES := 1024 * 1024
 const REQ_STRINGS := ["type", "cid", "aid", "uid", "op", "mode", "kind", "skill", "ability", "tool", "spell", "item",
-	"what", "label", "key", "text", "name", "base", "dtype", "infusion", "window", "pick", "a_pick", "b_pick", "theme", "npc", "qid", "obj", "status"]
+	"what", "label", "key", "text", "name", "base", "dtype", "infusion", "window", "pick", "a_pick", "b_pick", "theme", "npc", "qid", "obj", "status", "code"]
 const REQ_NUMBERS := ["qty", "minutes", "seconds", "amount", "days", "value", "delta", "feet", "rounds", "dc", "mod", "adv",
 	"adv_a", "adv_b", "i", "hp", "temp_hp", "max_hp"]
 const REQ_ARRAYS := ["cids", "targets", "away", "cells", "pts", "ids"]
@@ -1192,14 +1267,40 @@ func _broadcast(events: Array) -> void:
 	engine.settle_mounts()
 	if state.in_combat:
 		engine.sync_move(engine.current())
+	# Armory chat 13: a plane shift (Cubic Gate, Amulet of the Planes) takes the whole party to another realm.
+	if state.get("plane_trip", null) is Dictionary:
+		var trip: Dictionary = state.plane_trip
+		state.erase("plane_trip")
+		var tripper: Dictionary = engine.C(str(trip.get("by", "")))
+		if not tripper.is_empty():
+			var before_trip: int = engine.events.size()
+			_plane_go(tripper, str(trip.get("to", "")), str(trip.get("how", "magic")), bool(trip.get("random", false)))
+			if not is_same(events, engine.events):
+				events.append_array(engine.events.slice(before_trip))
 	# Creatures that drop let go of what they hold; then, on an endless map, new ground appears where the party
 	# can see the edge (which may move everything: the events' cells move with it).
 	MapObjects.sweep(engine)
+	# Floating disks, Alarm and Tiny Hut wards running out; vehicles left alone and the thieves who find them (Hauling).
+	var before_haul: int = engine.events.size()
+	Hauling.tick(engine)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before_haul))
 	# Hidden traps and secret doors that have come into view: the party's passive Perception spots them.
 	var before_notice: int = engine.events.size()
 	MapObjects.notice(engine)
 	if not is_same(events, engine.events):
 		events.append_array(engine.events.slice(before_notice))
+	# An awake Mirror of Life Trapping draws in whoever sees their reflection (armory chat 13).
+	var before_mirror: int = engine.events.size()
+	Inventory.WM.watch(engine)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before_mirror))
+	# Armory chat 14: a talisman picked up by the wrong hands burns them; a tower's shade shows itself to great heroes.
+	var before_touch: int = engine.events.size()
+	Inventory.AF.touch_check(engine)
+	Inventory.AF.spawn_shades(engine)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before_touch))
 	# Loot picked up, potions drunk, scrolls read: save what changed to the characters' sheets.
 	_sync_gear()
 	_stream_update(events)
@@ -1220,6 +1321,7 @@ func _broadcast(events: Array) -> void:
 	# The DM working backstage keeps the live game's log, but its moves and effects belong to another map.
 	state_changed.emit(events if _edit.is_empty() else events.filter(func(e): return e.get("t", "") == "log"))
 	if multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		_share_spec()
 		_rpc_state.rpc(_player_state(), events)
 
 ## Endless maps (MapStream): grow the map toward any edge the party can see, place wandering monsters that
@@ -1275,6 +1377,9 @@ func _stream_apply(res: Dictionary, events: Array, quiet := false) -> Vector2i:
 		# A wandering group knows its own: when one is seen or attacked, the rest come too (Adventure).
 		if str(f.get("group", "")) != "":
 			engine.C(cid).group = str(f.group)
+		# Armory chat 23: one of the DM's monster groups (DetailPaint: beaten once, gone for good).
+		if str(f.get("dgrp", "")) != "":
+			engine.C(cid).dgrp = str(f.dgrp)
 		# A camp's chief has a name of their own.
 		if str(f.get("name", "")) != "":
 			engine.C(cid).name = str(f.name)
@@ -1419,6 +1524,9 @@ func _adventure_tick(events: Array) -> void:
 		engine.log_line(line)
 	for c2 in engine.all_combatants().filter(func(x): return x.get("unicorn_done", false)):
 		_unicorn_calm(c2)
+	# Armory chat 28: strongholds rise, pay their upkeep, and their garrison goes back to its posts after a fight.
+	for line in MapObjects.HOLD.tick(engine):
+		engine.log_line(line)
 	# Nobody left standing (a trap, a fall): the adventure ends here too.
 	if not state.in_combat and _party_fallen():
 		_game_over()
@@ -1446,6 +1554,47 @@ func _season_check(events: Array) -> void:
 		events.append_array(engine.events.slice(before))
 
 ## Why the party can't take the road now ("" when it can), for character c setting off.
+## Armory chat 28: the party goes home to stronghold `hid` (from a town, a signpost or another stronghold), overland at
+## the road-travel pace; a raid due on the way keeps it put, and trouble on the road may stop it short.
+func _hold_travel(peer: int, c: Dictionary, hid: String) -> void:
+	var h: Dictionary = MapObjects.HOLD.by_id(state, hid)
+	var route: Dictionary = {}
+	for r in MapObjects.HOLD.travel_options(engine):
+		if str(r.key) == "hold:" + hid:
+			route = r
+	if h.is_empty() or route.is_empty():
+		_tell(peer, "There's no stronghold of yours to travel to by that name.")
+		return
+	var why := ""
+	if state.in_combat:
+		why = "Not in the middle of a fight."
+	elif not engine.resting().is_empty():
+		why = "Finish the rest first (🌙 Restcasting)."
+	elif Adventure.travel_origin(state, c).has("why") and MapObjects.HOLD.hold_at(engine, c.get("pos", Vector2i(-1, -1))).is_empty():
+		why = "Set off from a town, a signpost or one of your strongholds."
+	elif Adventure.rest_problem(engine, false) != "":
+		why = Adventure.rest_problem(engine, false).replace("rest", "travel")
+	if why != "":
+		_tell(peer, why)
+		return
+	var rounds := int(ceil(float(route.hours) * GameCalendar.HOUR))
+	GameCalendar.ensure(state)
+	var due: int = GameCalendar.due_within(state, rounds)
+	if due >= 0:
+		engine.log_line("[color=#ff9c8f]🛣 Not now: a raid or the season's boss will find you within %s, before you'd get to %s.[/color]" % [GameCalendar.span_text(due), str(route.name)])
+		return
+	var from_t: String = GameCalendar.time_text(state)
+	engine.pass_time(rounds)
+	var res: Dictionary = MapStream.relocate(engine, MapObjects.HOLD.arrival(h))
+	_stream_apply(res, engine.events, true)
+	var st: Dictionary = state.stream
+	st.seen_region = ""
+	st.seen_road = ""
+	st.seen_town = ""
+	engine.log_line("[color=#d9c08a][b]🏰 %s leads the party home to %s[/b]: %s (%s → %s, day %d).[/color]" % [str(c.get("name", "The party")), str(route.name),
+		Adventure.travel_text(route), from_t, GameCalendar.time_text(state), GameCalendar.day(state)])
+	_save_dirty = true
+
 func _travel_problem(c: Dictionary) -> String:
 	if not Adventure.on(state) or not Adventure.roads_on(state.stream):
 		return "Roads only run on Adventure maps."
@@ -1567,6 +1716,45 @@ func _fey_cross(c: Dictionary, o: Dictionary) -> void:
 			var pcs: Array = engine.all_combatants().filter(func(x): return str(x.get("team", "")) == "party" and str(x.get("kind", "")) == "pc" and engine.alive(x))
 			for line in Feywild.warp(engine, pcs, spent):
 				engine.log_line(line)
+	_realm_light()
+	_save_dirty = true
+
+## Take the party to plane `to` by `how` (armory chat 13: a portal, the Cubic Gate, the Amulet of the Planes): the map
+## is made afresh round the same square in that realm (anywhere in it when `random`), and the light is the realm's.
+## A game that isn't in Adventure mode with realms: the DM sets the scene. `gate`: the portal used (it closes; a Well
+## of Many Worlds comes back to its owner).
+func _plane_go(c: Dictionary, to: String, how: String, random: bool, gate: Dictionary = {}) -> void:
+	var who := str(c.get("name", "The party"))
+	var where: String = str(Inventory.WM.PLANES.get(to, ["somewhere"])[0])
+	if not gate.is_empty():
+		Inventory.WM.gate_used(engine, gate)
+		if gate in MapObjects.list(state):
+			MapObjects.remove(engine, gate)
+	if not Adventure.on(state) or not Realms.on(state.get("stream", {})):
+		engine.log_line("[color=#c9b8ff][b]✨ %s and the party are carried to %s by %s.[/b] (The DM sets the scene there.)[/color]" % [who, where, how])
+		_save_dirty = true
+		return
+	var st: Dictionary = state.stream
+	var at: Vector2i = c.pos + Vector2i(int(st.ox), int(st.oy))
+	if random:
+		at += Vector2i(randi_range(-400, 400), randi_range(-400, 400))
+	var leaving_fey := Realms.fey(st) and to != "feywild"
+	var spent := int(state.get("clock", 0)) - int(st.get("fey_in", state.get("clock", 0)))
+	if to == "underdark" and not Realms.underground(st):
+		st.surface_light = str(state.get("light", "bright"))
+	var res: Dictionary = MapStream.relocate(engine, at, to)
+	_stream_apply(res, engine.events, true)
+	st.seen_region = ""
+	st.seen_road = ""
+	st.seen_town = ""
+	if to == "feywild":
+		Feywild.entered(state)
+	engine.log_line("[color=#c9b8ff][b]✨ %s and the party are carried by %s to %s%s.[/b][/color]" % [who, how, where, " (somewhere far from where they meant)" if random else ""])
+	if leaving_fey:
+		st.erase("fey_in")
+		var pcs: Array = engine.all_combatants().filter(func(x): return str(x.get("team", "")) == "party" and str(x.get("kind", "")) == "pc" and engine.alive(x))
+		for line in Feywild.warp(engine, pcs, spent):
+			engine.log_line(line)
 	_realm_light()
 	_save_dirty = true
 
@@ -1847,6 +2035,7 @@ func add_character(ch: Dictionary, owner: int, at = null) -> String:
 	ch = Progression.strip_history(ch)
 	# Sheets from before inventories get their class and background starting gear (Inventory.ensure).
 	Inventory.ensure(ch)
+	PortraitTemplates.apply_default(ch)  # no portrait yet: its class icon
 	if str(ch.get("id", "")) == "":
 		ch.id = CharacterStore.new_id()  # so its progress can be saved later
 	if _roster_on():
@@ -1932,6 +2121,7 @@ func _handle(peer: int, req: Dictionary) -> void:
 	if not _fix_replaying:
 		_undo_mark(peer, req)
 	_fix_begin(func(): _handle(peer, req))
+	engine.dm_choose = not Adventure.on(state) or admin_mode   # a DM picks what a Bag of Beans grows (armory chat 13)
 	_in_handle = true
 	var before: Dictionary = _undo_open
 	var seq := _undo_seq
@@ -2083,12 +2273,16 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					to += _stream_update(engine.events, [to])
 				var place: bool = dm and bool(req.get("free", false))
 				var ev0: int = engine.events.size()
-				if engine.move(c, to, free, place) and not place:
+				# Armory chat 5: aboard a boat or ship, a click on open water sails it there (Hauling).
+				var sailed: bool = not place and Hauling.sail_request(engine, c, to)
+				if not sailed and engine.move(c, to, free, place) and not place:
 					# Marching order: whoever follows this creature walks after it (and their followers after them).
 					Follow.after_party_move(engine, c, Follow.walked_since(engine, c, ev0), func(x): return can_control(peer, x))
-					# Walking outside a fight takes time (see GameCalendar.walk).
+					# Carts and wagons roll after the animals pulling them; a floating disk keeps up with its caster.
+					var haul: Dictionary = Hauling.after_moves(engine, ev0)
+					# Walking outside a fight takes time (see GameCalendar.walk); a wagon in the woods takes twice as long.
 					if not state.in_combat:
-						_walk_time(ev0)
+						_walk_time(ev0, haul)
 		"use_object":
 			# Polish chat 1, one verb per object: {cid, aid, at: the object's square, walk}. Out of a fight (or for a
 			# party member outside it) with walk, a creature out of reach walks up to the thing first. Opening
@@ -2212,6 +2406,11 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if cut >= 0 and not long_r and Sites.at_camp(state):
 				cut = -1
 				engine.log_line("[color=#a59cb5]🏕 The camp is well hidden: nothing finds you while you rest.[/color]")
+			# Armory chat 28: in the party's own stronghold the garrison keeps watch; whatever comes waits for morning.
+			var home: Dictionary = MapObjects.HOLD.party_home(engine)
+			if cut >= 0 and not home.is_empty():
+				cut = -1
+				engine.log_line("[color=#a59cb5]🏰 The garrison of %s keeps watch: you rest undisturbed.[/color]" % str(home.name))
 			if cut >= 0:
 				engine.pass_time(cut)
 				engine.log_line("[color=#ff9c8f][b]Your rest is cut short%s![/b] Something is coming.[/color]" % (
@@ -2226,6 +2425,13 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				engine.long_rest()
 			else:
 				engine.short_rest()
+			# Armory chat 5: a night out in the wilds with a loaded wagon in camp may bring a thief; a night at the inn
+			# costs 5 sp an animal at its stable (Hauling).
+			if long_r and cut < 0 and home.is_empty():
+				if engine.all_combatants().any(func(p): return str(p.get("team", "")) == "party" and str(p.get("kind", "")) == "pc" and Adventure.at_inn(state, p)):
+					Hauling.stable_fees(engine)
+				else:
+					Hauling.night_watch(engine)
 		"adv_wait":
 			# Pass time without resting (Adventure mode, or the DM in any game): an hour, or until dawn, noon,
 			# dusk or midnight. Like a rest it needs no enemy near, and a raid due on the way cuts it short.
@@ -2247,6 +2453,10 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			# Adventure: take the road to a town the party has been to (Adventure "travelling by road"):
 			# {"cid": who sets off (in a town or by a signpost), "to": "cx,cy"}. The whole party goes.
 			if not dm and (not Adventure.on(state) or not can_control(peer, c)):
+				return
+			# Armory chat 28: home to one of the party's strongholds, by road and track.
+			if str(req.get("to", "")).begins_with("hold:"):
+				_hold_travel(peer, c, str(req.to).substr(5))
 				return
 			var why := _travel_problem(c)
 			if why != "":
@@ -2320,6 +2530,10 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"prepare":
 			if not _prepare_spells(peer, c, req.get("spells", {})):
 				return
+		"dm_bean":
+			# Armory chat 13: the DM picks (or rolls) what a planted magic bean grows: {id, pick (BEANS index, -1 to roll)}.
+			if dm_free(peer) or (dm and not Adventure.on(state)):
+				Inventory.WM.dm_bean(engine, str(req.get("id", "")), int(req.get("pick", -1)))
 		"undo", "undo_ask", "undo_answer":
 			_undo_op(peer, req)
 			return
@@ -2378,10 +2592,83 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if dm:
 				state.fabricate_free = bool(req.get("on", false))
 				engine.log_line("[color=#a59cb5]Fabricate: %s.[/color]" % ("the party has raw materials on hand, so it costs nothing" if state.fabricate_free else "raw materials cost half the item's price"))
+		"dm_firearms":
+			if dm:
+				state.firearms = bool(req.get("on", false))
+				Inventory.firearms_on = bool(state.firearms)
+				engine.log_line("[color=#a59cb5]Firearms and gunpowder: %s.[/color]" % ("on: pistols, muskets, bombs and gunpowder can turn up as loot, and gunsmiths and gnome tinkers may sell them (DMG optional rule)" if state.firearms else "off: none are sold, found or crafted"))
+		"world_edit":
+			# Armory chat 24: the World Painter in play (host, or a player the host shares it with).
+			_world_edit(peer, req)
+		"dm_paint_share":
+			# Armory chat 24 (poll): the host lets the players use the World Painter on the running world.
+			if dm:
+				state.paint_share = bool(req.get("on", false))
+				engine.log_line("[color=#a59cb5]World Painter: %s.[/color]" % ("shared: players can repaint the ground the party has not reached yet" if state.paint_share else "the host's alone"))
+		"dm_shop_maps":
+			# Armory chat 19 (poll): maps for sale in Adventure towns, on unless the DM turns them off.
+			if dm:
+				state.shop_maps = bool(req.get("on", true))
+				Inventory.maps_on = bool(state.shop_maps)
+				engine.log_line("[color=#a59cb5]Maps for sale: %s.[/color]" % ("on: general stores sell maps of the land round their town, which mark it on the 🌍 Map when read" if state.shop_maps else "off: shops stocked from now on sell no maps"))
+		"dm_reveal":
+			# Armory chat 19 (poll): the DM shows players part of the world on their 🌍 Map, all of it, or takes it back.
+			if dm and MapStream.enabled(state):
+				var what := str(req.get("op", ""))
+				var rr = req.get("rect", null)
+				match what:
+					"rect":
+						if rr is Array and rr.size() >= 4 and int(rr[2]) > 0 and int(rr[3]) > 0:
+							if PlanetView.reveal_rect(state.stream, Rect2i(int(rr[0]), int(rr[1]), int(rr[2]), int(rr[3]))):
+								engine.log_line("[color=#a59cb5]🌍 The DM shows you part of the map (%d × %d ft).[/color]" % [int(rr[2]) * 5, int(rr[3]) * 5])
+					"all":
+						PlanetView.reveal_all(state.stream, true)
+						engine.log_line("[color=#a59cb5]🌍 The DM shows you the whole map.[/color]")
+					"clear":
+						PlanetView.reveal_all(state.stream, false)
+						engine.log_line("[color=#a59cb5]🌍 The DM takes back the parts of the map shown.[/color]")
+		"dm_random_curses":
+			# Armory chat 14: the DMG's optional rule, off by default.
+			if dm:
+				state.random_curses = bool(req.get("on", false))
+				Inventory.CS.random_curses_on = bool(state.random_curses)
+				engine.log_line("[color=#a59cb5]Random curses: %s.[/color]" % ("on: about 1 found item in 20 that needs attunement is secretly cursed. Identify doesn't show it; the curse wakes when someone attunes" if state.random_curses else "off: only items that are cursed by nature (and those the DM curses) are"))
+		"dm_deck":
+			# Armory chat 14: the DM lets a declared Deck of Many Things draw happen, or stops it: {id, allow}.
+			if dm_free(peer) or (dm and not Adventure.on(state)):
+				Inventory.AF.dm_deck(engine, str(req.get("id", "")), bool(req.get("allow", false)))
+		"dm_curse_item", "dm_awaken":
+			# Armory chat 14: the DM curses (or lifts the curse from) an item, or wakes it as a sentient item: {id, uid, on}.
+			if dm_free(peer):
+				var holder: Dictionary = engine.C(str(req.get("id", "")))
+				var it := Inventory.find(holder, str(req.get("uid", ""))) if not holder.is_empty() else {}
+				if not it.is_empty():
+					var on := bool(req.get("on", true))
+					if typ == "dm_curse_item":
+						if on:
+							Inventory.CS.curse_entry(it)
+						else:
+							Inventory.CS.uncurse_entry(it)
+							it.erase("att_by")
+						engine.log_line("[color=#a59cb5](DM) %s %s.[/color]" % [Inventory.display_name(it, true), ("is now cursed: " + Inventory.CS.curse_text(it.curse)) if on else "is no longer cursed"])
+					else:
+						Inventory.CS.awaken(it, on)
+						engine.log_line("[color=#a59cb5](DM) %s %s[/color]" % [Inventory.display_name(it, true), ("wakes: " + Inventory.CS.describe(it)) if on else "falls silent."])
+					holder.gear_dirty = true
+		"dm_unknown_items":
+			if dm:
+				state.unknown_items = bool(req.get("on", true))
+				Inventory.identify_on = bool(state.unknown_items)
+				engine.log_line("[color=#a59cb5]Found magic items: %s.[/color]" % ("unknown until identified (DMG p.136): a taste names a potion, a short rest spent handling an item or the identify spell names the rest" if state.unknown_items else "named as soon as they're found"))
 		"dm_fey_warp":
 			if dm:
 				state.fey_warp = bool(req.get("on", true))
 				engine.log_line("[color=#a59cb5]Feywild time warp: %s.[/color]" % ("leaving the Feywild after a day or more, each character makes a DC 10 Wisdom save, and if anyone fails, the DMG's time warp table decides how much time passed in the world" if state.fey_warp else "off: time in the Feywild runs as it does in the world"))
+		"dm_changeable":
+			# Armory chat 25 (Building I): walls, trees and rock break, and every change lasts (Breakable). Off: fixed maps.
+			if dm:
+				state.changeable = bool(req.get("on", true))
+				engine.log_line("[color=#a59cb5]Changeable world: %s.[/color]" % ("on: walls, trees and rock can be broken (DMG object rules), and what breaks stays broken" if state.changeable else "off: walls can't be broken and nothing changes for good (crates and doors still break)"))
 		"dm_auto_cover":
 			if dm:
 				state.auto_cover = bool(req.get("on", true))
@@ -2438,6 +2725,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 						continue
 					engine.set_cell(p, int(req.value))
 					painted[p] = true
+				# Armory chat 23: on an endless map the DM's terrain stays with the world (DetailPaint).
+				DetailPaint.record_cells(engine, painted.keys(), int(req.value))
 				# Objects (crates, chests, weak walls...) on repainted cells go with the old terrain.
 				state.objects = MapObjects.list(state).filter(func(o): return not painted.has(o.pos))
 				# Furniture and other props on repainted cells go with the old terrain.
@@ -2491,6 +2780,21 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				if names.is_empty():
 					return
 				engine.log_line("[color=#ffd166]✨ %s %s Inspiration.[/color]" % [", ".join(names), "gains" if on else "loses"])
+		"set_alignment":
+			# A player picks the alignment of a character from before the alignment picker ("" = "Not now":
+			# just stop asking). The pick goes on the sheet and back into the owner's character file.
+			var code := str(req.get("code", ""))
+			if c.is_empty() or c.kind != "pc" or not can_control(peer, c) or not (code == "" or code in Rules.ALIGNMENTS):
+				return
+			c.align_asked = true
+			if code != "":
+				c.alignment = code
+				var ash: Dictionary = _sheet_of(c)
+				if not ash.is_empty():
+					ash.alignment = code
+					_store_for_owner(c, ash, "", {})
+					_broadcast_sheets()
+				engine.log_line("%s is %s." % [str(c.name), Rules.alignment_name(code).to_lower()])
 		"give_inspiration":
 			# A player hands their Inspiration to another player character who has none (PHB p.125).
 			var to: Dictionary = engine.C(str(req.get("to", "")))
@@ -2524,6 +2828,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				for t in _pc_targets(req):
 					if sheets.has(t.id) and engine.prepares_spells(t):
 						t.prep_open = true
+						t.erase("prep_swap")
 						names.append(str(t.name))
 				if names.is_empty():
 					status.emit("None of them prepares spells.")
@@ -2659,6 +2964,14 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 						# Taking a chest away doesn't destroy what the party stored in it.
 						if not MapObjects.store_empty(o):
 							MapObjects.spill_store(engine, o)
+					DetailPaint.record_removed(engine, at)   # (armory chat 23: kept with the world on an endless map)
+					MapObjects.SIEGE._note_towers(state)
+				elif str(req.get("k", "")).begins_with("siege:"):
+					# Armory chat 29: a siege engine for the monsters (or the party's, with "ally"), on exactly that square.
+					var sm := str(req.k).trim_prefix("siege:")
+					if MapObjects.SIEGE.place(engine, sm, at, "party" if req.get("ally", false) else "enemy", "", false).is_empty():
+						status.emit("There's no room there for a siege engine.")
+						return
 				elif MapObjects.KINDS.has(str(req.get("k", ""))):
 					var k := str(req.k)
 					if int(MapObjects.KINDS[k].get("cell", -1)) == EngineBase.WALL and not engine.creature_at(at).is_empty():
@@ -2699,6 +3012,8 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 						MapObjects.place(engine, trp)
 					else:
 						MapObjects.place(engine, MapObjects.make(k, at, under, extra))
+					for po in MapObjects.at(state, at):
+						DetailPaint.record_object(engine, po)   # (armory chat 23: kept with the world on an endless map)
 		"dm_door":
 			# Open, close, lock, unlock a door; reveal a secret door to the players or hide it again.
 			if not dm:
@@ -2733,6 +3048,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					door.dc = clampi(int(req.get("value", 15)), 5, 30)
 				_:
 					return
+			DetailPaint.record_object(engine, door)   # (armory chat 23)
 		"draw":
 			# Anyone draws a line on the map (Drawings): pts = [x0, y0, x1, y1, ...] in squares.
 			if Drawings.add(state, _drawer(peer), req.get("pts", []), req.get("col", ""), req.get("w", 3)).is_empty():
@@ -2758,6 +3074,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			if lamp.is_empty() or not req.get("params", null) is Dictionary:
 				return
 			MapObjects.clean_lamp_into(lamp, req.params)
+			DetailPaint.record_object(engine, lamp)   # (armory chat 23)
 		"dm_trap":
 			# Change a trap's settings, show it to the players or hide it, arm or disarm it, or set it off.
 			if not dm:
@@ -2798,6 +3115,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					MapObjects.spring(engine, trap, victim)
 				_:
 					return
+			DetailPaint.record_object(engine, trap)   # (armory chat 23)
 		"dm_stream":
 			# Switch an endless map's growing on or off.
 			if dm and not state.get("stream", {}).is_empty():
@@ -2887,10 +3205,18 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			# Something done at a minor site (Sites): {cid, npc, act}: climb a watchtower, pray at a shrine, study
 			# standing stones, answer a bandit toll (from up to 40 ft off).
 			var uo := _req_npc(req)
-			if uo.is_empty() or c.is_empty() or not can_control(peer, c) or not Adventure.on(state):
+			if uo.is_empty() or c.is_empty() or not can_control(peer, c) or (not Adventure.on(state) and str(uo.get("k", "")) != "planar_gate"):
 				return
 			if peer != 1 and not Quests.in_reach(engine, c, uo):
 				_tell(peer, "Walk up to %s first." % Quests.npc_name(uo))
+				return
+			# A portal from a planar item (armory chat 13): the whole party steps through.
+			if str(uo.get("k", "")) == "planar_gate" and str(req.get("act", "")) == "cross":
+				var gwhy := Realms.cross_problem(engine, c, uo)
+				if gwhy != "":
+					_tell(peer, gwhy)
+					return
+				_plane_go(c, str(uo.get("to", "")), "the portal", false, uo)
 				return
 			# A stair between realms (Realms): the whole party goes down, or up.
 			if Realms.is_crossing(uo) and str(req.get("act", "")) == "cross":
@@ -2905,6 +3231,17 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 				_tell(peer, uwhy)
 				return
 			_fey_spawns()
+		"hold_hire":
+			# Armory chat 28: a town's leader charters a stronghold for the party: {cid, npc, kind}.
+			var ho := _req_npc(req)
+			if ho.is_empty() or c.is_empty() or not can_control(peer, c):
+				return
+			if peer != 1 and not Quests.in_reach(engine, c, ho):
+				_tell(peer, "Walk up to %s first." % Quests.npc_name(ho))
+				return
+			var hwhy: String = MapObjects.HOLD.hire(engine, c, ho, str(req.get("kind", "")))
+			if hwhy != "":
+				_tell(peer, hwhy)
 		"pit_bout":
 			# A bout in an orc stronghold's fighting pit (TownRules): {cid, npc, stake (gp)}.
 			var po := _req_npc(req)
@@ -2942,6 +3279,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 		"dm_npc":
 			if not dm or not _dm_npc(req):
 				return
+			DetailPaint.record_object(engine, _req_npc(req))   # (armory chat 23)
 		"dm_quest":
 			if not dm or not _dm_quest(req):
 				return
@@ -3197,7 +3535,7 @@ const UNDO_NAMES := {"dm_hp": "hit points", "dm_set_hp": "set hit points", "dm_f
 	"dm_finish_rest": "the end of a rest", "dm_object": "an object", "dm_team": "a side switched", "dm_hidden": "hidden or revealed",
 	"roll": "a roll", "dm_call_check": "a check called", "call_roll": "a called check rolled", "dm_call_close": "a called check closed",
 	"dm_contest": "a contest", "dm_door": "a door", "dm_trap": "a trap", "dm_lamp": "a light",
-	"npc_talk": "a talk", "site_use": "something done at a site", "road_travel": "a trip by road", "npc_service": "a spell bought", "pit_bout": "a pit bout", "npc_train": "tool training", "dm_npc": "an NPC changed", "dm_quest": "a quest changed", "quest_accept": "a quest taken on", "quest_turn_in": "a quest handed in", "quest_abandon": "a quest given up"}
+	"npc_talk": "a talk", "site_use": "something done at a site", "road_travel": "a trip by road", "npc_service": "a spell bought", "hold_hire": "builders hired", "pit_bout": "a pit bout", "npc_train": "tool training", "dm_npc": "an NPC changed", "dm_quest": "a quest changed", "quest_accept": "a quest taken on", "quest_turn_in": "a quest handed in", "quest_abandon": "a quest given up"}
 
 var _undo: Array = []            # steps, newest last: {"id", "state", "sheets", "label", "peer", "type", "cid"}
 var _undo_open: Dictionary = {}  # the step the request now running will become
@@ -3901,6 +4239,12 @@ func map_snapshot() -> Dictionary:
 		snap.objects = MapObjects.to_map(state.objects)
 	if not state.get("drawings", []).is_empty():
 		snap.drawings = state.drawings.duplicate(true)
+	# Armory chat 26: changes that wear off (Passwall, frozen water) go back on time after a reload too.
+	if MapObjects.DIG.any_temp(state):
+		var tc: Array = []
+		for e in state.temp_cells:
+			tc.append([e.pos.x, e.pos.y, int(e.was), int(e.until), str(e.why), str(e.get("prop", ""))])
+		snap.temp_cells = tc
 	if not state.get("stream", {}).is_empty():
 		snap.stream = state.stream.duplicate(true)
 	return snap
@@ -3915,6 +4259,7 @@ func _load_dressing(m: Dictionary, w: int, h: int) -> void:
 			var q := {"k": str(p.k).left(24), "x": clampi(int(p.x), 0, w - 1), "y": clampi(int(p.y), 0, h - 1)}
 			if p.has("w"): q.w = clampi(int(p.w), 1, 8)
 			if p.has("h"): q.h = clampi(int(p.h), 1, 8)
+			if p.get("temp", false): q.temp = true
 			props.append(q)
 	state.props = props.slice(0, 4000)
 	var labels: Array = []
@@ -3925,6 +4270,11 @@ func _load_dressing(m: Dictionary, w: int, h: int) -> void:
 	state.labels = labels.slice(0, 200)
 	state.drawings = Drawings.load_from(m.get("drawings", []), w, h)
 	state.draw_seq = state.drawings.size()
+	var temps: Array = []
+	for e in m.get("temp_cells", []):
+		if e is Array and e.size() >= 5 and int(e[0]) >= 0 and int(e[1]) >= 0 and int(e[0]) < w and int(e[1]) < h and int(e[2]) in [EngineBase.FLOOR, EngineBase.WALL, EngineBase.DIFFICULT, EngineBase.WATER, EngineBase.PIT]:
+			temps.append({"pos": Vector2i(int(e[0]), int(e[1])), "was": int(e[2]), "until": int(e[3]), "why": str(e[4]).left(16), "prop": str(e[5]).left(24) if e.size() > 5 else ""})
+	state.temp_cells = temps.slice(0, 400)
 
 ## Who owns a line drawn by `peer` (Drawings): "DM" for the DM, otherwise the player's name, which stays the same
 ## from one session to the next (a peer id doesn't).
@@ -4017,6 +4367,8 @@ func _load_map(m: Dictionary, live: Dictionary = {}) -> void:
 		# A band that fights together (an Adventure start's ambushers or goblin camp).
 		if str(mon.get("group", "")) != "":
 			nc.group = str(mon.group).substr(0, 40)
+		if str(mon.get("dgrp", "")) != "":
+			nc.dgrp = str(mon.dgrp).left(40)   # (armory chat 23: one of the DM's monster groups)
 		if mon.get("hidden", false):
 			_toggle_hidden(cid)
 	# Player characters go to the start points; anyone left over (or standing in a wall) finds a free cell.
@@ -4345,6 +4697,19 @@ func world_map_view() -> Dictionary:
 	out.realm = Realms.name_of(Realms.realm_of(st)) if Realms.realm_of(st) != "" else ""
 	out.landmarks = Landmarks.atlas_landmarks(st)
 	out.regions = MapStream.atlas_regions(st)
+	out.holds = MapObjects.HOLD.atlas(st)   # armory chat 28: the party's strongholds
+	# Armory chat 19: the parts of the world the DM (or a bought map) has shown: coarse pictures, and their towns.
+	if Adventure.on(state):
+		var rv := PlanetView.reveal_view(st)
+		if not rv.is_empty():
+			out.reveal = rv
+			var have := {}
+			for t in out.towns:
+				have[str(t.name)] = true
+			for t in rv.towns:
+				if not have.has(str(t.name)):
+					have[str(t.name)] = true
+					out.towns.append(t)
 	# The danger of every chunk seen (the window's danger tint), shaped by the land from world generation 4.
 	if Adventure.on(state):
 		var dg := {}
@@ -4556,8 +4921,8 @@ func _clear_scenes() -> void:
 # costs a minute at most. Hosting the same name again resumes it (open_campaign).
 
 ## Party-wide settings and the table's clock, kept in `state` and saved with the game.
-const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks", "fey_warp",
-	"quests", "quest_seq", "quest_npc", "cal", "party_follow"]
+const SAVED_STATE := ["advancement", "treasure", "attune_free", "fabricate_free", "allow_extra", "encumbrance", "shop", "clock", "log", "resting", "auto_cover", "loot_spellbooks", "fey_warp", "firearms", "unknown_items",
+	"quests", "quest_seq", "quest_npc", "cal", "party_follow", "wards", "random_curses", "devil_hunt", "shop_maps", "paint_share"]
 
 func _game_state() -> Dictionary:
 	var out := {"auto_monsters": auto_monsters}
@@ -4619,7 +4984,7 @@ func _load_game_state(g) -> void:
 		state.treasure = str(g.treasure)
 	if str(g.get("encumbrance", "")) in ["standard", "variant"]:
 		state.encumbrance = str(g.encumbrance)
-	for k in ["attune_free", "fabricate_free", "allow_extra", "auto_cover", "fey_warp"]:
+	for k in ["attune_free", "fabricate_free", "allow_extra", "auto_cover", "fey_warp", "firearms", "unknown_items", "random_curses"]:
 		if g.has(k):
 			state[k] = bool(g[k])
 	var sh = g.get("shop", {})
@@ -4653,6 +5018,10 @@ func _load_game_state(g) -> void:
 		state.resting = r.duplicate(true)
 	if g.has("auto_monsters"):
 		auto_monsters = bool(g.auto_monsters)
+	Inventory.firearms_on = bool(state.get("firearms", false))
+	Inventory.identify_on = bool(state.get("unknown_items", true))
+	Inventory.CS.random_curses_on = bool(state.get("random_curses", false))
+	Inventory.maps_on = bool(state.get("shop_maps", true))
 
 ## Server: save the game under its name. Returns false if it has no name (a solo game) or the write failed
 ## (see last_save; the DM is told once, and again when saving works).
@@ -5279,12 +5648,21 @@ func _prepare_spells(peer: int, c: Dictionary, lists) -> bool:
 	var now: Array = []
 	for i in Rules.prepare_info(sheet):
 		now.append_array(i.prepared)
+	# Armory chat 17: a TCoE spellbook's study opens one swap only: one spell out, one of its school in.
+	var sw = c.get("prep_swap", null)
+	if sw is Dictionary and not sw.is_empty() and peer != 1:
+		var add_ids: Array = now.filter(func(x): return not x in was)
+		var drop_ids: Array = was.filter(func(x): return not x in now)
+		if add_ids.size() > 1 or drop_ids.size() > 1 or add_ids.any(func(x): return str(Data.spell(x).get("school", "")) != str(sw.get("school", ""))):
+			_tell(peer, "The book's study lets you swap one prepared spell for one %s spell, no more." % str(sw.get("school", "")))
+			return false
 	var added: Array = now.filter(func(x): return not x in was).map(func(x): return str(Data.spell(x).get("name", x)))
 	var dropped: Array = was.filter(func(x): return not x in now).map(func(x): return str(Data.spell(x).get("name", x)))
 	sheets[c.id] = sheet
 	_apply_sheet(c, sheet)
 	c.erase("prep_open")
 	c.erase("prep_new")
+	c.erase("prep_swap")
 	var what: String = "keeps the same spells prepared"
 	if not added.is_empty() or not dropped.is_empty():
 		what = "prepares new spells" + ((": " + ", ".join(added)) if not added.is_empty() else "") \
@@ -5376,8 +5754,11 @@ func _merge_build(c: Dictionary, incoming: Dictionary) -> void:
 		status.emit("%s's own copy of the sheet wasn't used (%s) The game's copy stands." % [c.name, err])
 		return
 	_keep_game_fields(sheet, old)
-	if str(sheet.get("portrait", "")) == "":
+	# A portrait the game holds beats an empty one or the automatic class icon.
+	if str(old.get("portrait", "")) != "" and (str(sheet.get("portrait", "")) == "" or (sheet.get("portrait_auto", false) == true and old.get("portrait_auto", false) != true)):
 		sheet.portrait = str(old.get("portrait", ""))
+		sheet.portrait_template = str(old.get("portrait_template", ""))
+		sheet.erase("portrait_auto")
 	if sheet == old:
 		return
 	var before := Rules.total_level(old)
@@ -5412,7 +5793,34 @@ func _sheet_problem(sheet: Dictionary) -> String:
 
 ## Rebuild a PC's combat stats from a new sheet, keeping where it stands and what has happened to it:
 ## damage taken, spent slots and features, conditions, concentration, initiative.
+## Armory chat 3: an alignment a rule changed in play (lycanthropy, EngineBase.shift_alignment) goes onto the
+## sheet, with the curse and what to give back. True when something changed.
+## The entry `e` ended up in after an identification merged it into a like stack (or `e` itself).
+func _found_entry(c: Dictionary, e: Dictionary) -> Dictionary:
+	if e in Inventory.list(c):
+		return e
+	for o in Inventory.list(c):
+		if Inventory._same_stack(o, e) or (str(o.get("id", "")) == str(e.get("id", "")) and not Inventory.unknown(o)):
+			return o
+	return e
+
+func _sync_alignment(c: Dictionary, sh: Dictionary) -> bool:
+	if not c.get("align_dirty", false):
+		return false
+	c.erase("align_dirty")
+	sh.alignment = str(c.get("alignment", sh.get("alignment", "")))
+	for k in ["align_shift", "lycanthropy"]:
+		if c.get(k, null) is Dictionary and not c[k].is_empty():
+			sh[k] = c[k].duplicate(true)
+		else:
+			sh.erase(k)
+	for k in ["longevity_n", "age_shift"]:
+		if int(c.get(k, 0)) != 0:
+			sh[k] = int(c[k])
+	return true
+
 func _apply_sheet(c: Dictionary, sheet: Dictionary) -> void:
+	_sync_alignment(c, sheet)
 	var fresh := CombatantFactory.from_character(c.id, sheet, int(c.owner))
 	var keep := ["id", "name", "owner", "team", "pos", "hp", "temp_hp", "init", "turn", "effects", "conc", "death", "ai",
 		"form", "dead", "hidden", "ward", "acted", "toggles", "recharge", "summoner", "slots_used", "pact_used", "hd_used", "resources", "orphan"]
@@ -5514,10 +5922,33 @@ func _sync_gear() -> void:
 		if c.kind != "pc" or not sheets.has(c.id) or not c.get("inventory", null) is Array:
 			continue
 		var sh: Dictionary = sheets[c.id]
-		if c.inventory == sh.get("inventory", []) and c.get("coins", {}) == sh.get("coins", {}) and not c.get("gear_dirty", false):
+		if _sync_alignment(c, sh):
+			_store_for_owner(c, sh, "", {})
+			changed = true
+		# Armory chat 14: what the Deck of Many Things left on them, and experience it gave or took.
+		var lg_now = c.get("legend", null)
+		if lg_now is Dictionary and lg_now != sh.get("legend", {}):
+			sh.legend = lg_now.duplicate(true)
+			_store_for_owner(c, sh, "", {})
+			c.gear_dirty = true
+			changed = true
+		if int(c.get("xp_gain", 0)) != 0:
+			var xg := int(c.xp_gain)
+			c.erase("xp_gain")
+			_award_xp([c], xg, false)
+		if int(c.get("xp_level", 0)) > 0:
+			var lv_n := int(c.xp_level)
+			c.erase("xp_level")
+			var cur := int(sh.get("xp", 0))
+			var to_lv := mini(20, Progression.level_for_xp(cur) + lv_n)
+			var need := Progression.xp_for_level(to_lv) - cur
+			if need > 0:
+				_award_xp([c], need, false)
+		if c.inventory == sh.get("inventory", []) and c.get("coins", {}) == sh.get("coins", {}) and c.get("manual_bonus", {}) == sh.get("manual_bonus", {}) and not c.get("gear_dirty", false):
 			continue
 		sh.inventory = c.inventory.duplicate(true)
 		sh.coins = c.get("coins", {}).duplicate()
+		sh.manual_bonus = c.get("manual_bonus", {}).duplicate()
 		Inventory.sync_equipment(sh)
 		c.load_lb = Inventory.carried_lb(c)
 		# Weapons swapped (or an item changed what the character wields): attacks and AC come from the sheet again.
@@ -5569,6 +6000,21 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 	if op in ["add", "coins"] and not dm:
 		return
 	var e := Inventory.find(c, str(req.get("uid", "")))
+	if op == "read_map":
+		# Armory chat 19: a map bought in a town marks the land round it on the 🌍 Map.
+		if e.is_empty() or not Data.item(str(e.get("id", ""))).has("reveal"):
+			return
+		if not MapStream.enabled(state) or not Adventure.on(state):
+			_tell(peer, "This map shows lands far from here: it's no help on this map.")
+			return
+		var shown := PlanetView.read_map(state.stream, e)
+		e.map_read = true
+		c.gear_dirty = true
+		if shown.size == Vector2i.ZERO:
+			_tell(peer, "Everything on that map is already on your 🌍 Map.")
+		else:
+			engine.log_line("[color=#ffd166]%s studies the %s and marks it on the 🌍 Map (%s across).[/color]" % [c.name, Inventory.display_name(e).to_lower(), WorldPainter._miles_text(float(shown.size.x) / WorldSpec.MILE)])
+		return
 	# In a fight (2014 rules, PHB p.146, 190): each weapon drawn or put away is an object interaction, the
 	# first in a turn free and each more the Use an Object action; a shield on or off is an action; taking
 	# something out of a bag of holding is an action. Dropping is free. See Inventory.hand_plan.
@@ -5599,6 +6045,19 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 				return
 			obj_cost = plan.obj
 			cost = "action" if int(plan.actions) > 0 else ""
+	# Armory chat 8: a taste of a potion in a fight is an object interaction (the turn's free one, else an action).
+	if fighting and not dm and op == "taste":
+		if not engine.is_turn_of(c):
+			_tell(peer, "Wait for your turn.")
+			return
+		if c.turn.get("obj_used", false):
+			if not engine.can_pay(c, "action"):
+				_tell(peer, "Tasting it takes an action now, and %s has none left." % c.name)
+				return
+			cost = "action"
+		else:
+			obj_cost = true
+	var unknown_was := Inventory.display_name(e).to_lower() if not e.is_empty() else ""
 	# Magical Tinkering in a fight takes an action.
 	if fighting and not dm and op == "tinker" and str(req.get("prop", "")) != "":
 		if not engine.is_turn_of(c) or not engine.can_pay(c, "action"):
@@ -5629,6 +6088,10 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 		"attune_now": dm or bool(state.get("attune_free", false)), "sheet": sheets[c.id]}
 	# Dropping in play leaves the item on the ground for someone else to pick up.
 	var dropped := {}
+	var was_in := str(e.get("in", "")) if not e.is_empty() else ""
+	if op == "drop" and not dm and not e.is_empty() and Inventory.CS.lock_reason(e) != "":
+		_tell(peer, Inventory.CS.lock_reason(e))
+		return
 	if op == "drop" and state.combatants.has(c.id) and not e.is_empty():
 		dropped = Inventory.take(c, str(e.uid), int(req.get("qty", 0)))
 		if dropped.is_empty():
@@ -5639,6 +6102,18 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 		if err != "":
 			_tell(peer, err)
 			return
+		if c.has("rift"):
+			Inventory.WT.open_rift(engine, c)   # armory chat 12: an extradimensional space put into another
+		# Armory chat 14: a Bag of Devouring eats what's put in it, and may take the hand that reaches in.
+		if c.has("bag_ate"):
+			engine.log_line("[color=#ff9c8f]%s puts %s in the bag, and it is gone: something inside swallowed it.[/color]" % [c.name, str(c.bag_ate)])
+			c.erase("bag_ate")
+		if op == "move" and was_in != "" and str(req.get("into", "")) == "":
+			var bag := Inventory.find(c, was_in)
+			if Inventory.CS.is_devouring(bag):
+				Inventory.CS.reach_in(engine, c, bag)
+		if op == "attune":
+			Inventory.CS.sync_attune(engine, c)
 	if obj_cost:
 		c.turn.obj_used = true
 	if cost == "action":
@@ -5648,6 +6123,9 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 			var probe := {"id": str(req.get("id", "")), "base": str(req.get("base", ""))}
 			var qn := int(req.get("qty", 1))
 			engine.log_line("[color=#ffd166]%s buys %s%s.[/color]" % [c.name, ("%d× " % qn) if qn > 1 else "", Inventory.display_name(probe)])
+			# Armory chat 5: an animal, a cart or a boat comes out to the buyer instead of going in the pack.
+			for i in qn:
+				Hauling.after_buy(engine, c, str(req.get("id", "")))
 		"sell":
 			engine.log_line("[color=#ffd166]%s sells something to the %s.[/color]" % [c.name, str(shop(c.id).get("name", "shop"))])
 		"drop":
@@ -5657,6 +6135,12 @@ func _inventory_op(peer: int, c: Dictionary, req: Dictionary) -> void:
 				engine.log_line("%s readies the %s." % [c.name, Inventory.display_name(e).to_lower()])
 		"swap":
 			engine.log_line("%s swaps weapons: now holding %s." % [c.name, Inventory.set_text(Inventory.held(c, false))])
+		"taste":
+			var now := _found_entry(c, e)
+			engine.log_line("[color=#c8a0ff]%s tastes the %s: it is %s.[/color]" % [c.name, unknown_was.trim_prefix("unknown "), Inventory._a(Inventory.display_name(now))])
+		"study":
+			if e.get("study", false):
+				engine.log_line("[color=#a59cb5]%s will spend the next rest handling the %s to learn what it is.[/color]" % [c.name, unknown_was.trim_prefix("unknown ")])
 		"copy":
 			engine.log_line("[color=#c8a0ff]%s copies a spell: %s[/color]" % [c.name, str(ctx.get("result", ""))])
 			if copy_rest:
@@ -5738,6 +6222,9 @@ func _give(peer: int, c: Dictionary, to: Dictionary, req: Dictionary) -> void:
 	else:
 		var e := Inventory.find(c, str(req.get("uid", "")))
 		if e.is_empty():
+			return
+		if not dm and Inventory.CS.lock_reason(e) != "":
+			_tell(peer, Inventory.CS.lock_reason(e))
 			return
 		var part := Inventory.take(c, str(e.uid), int(req.get("qty", 0)))
 		Inventory.add_entry(to, part)
@@ -5946,7 +6433,7 @@ func _grant_downtime(targets: Array, days: int) -> void:
 func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 	if c.is_empty() or c.kind != "pc" or not sheets.has(c.id) or not can_control(peer, c):
 		return
-	var o := MapObjects.by_id(state, str(req.get("obj", "")))
+	var o := MapObjects.holder(state, str(req.get("obj", "")))
 	if o.is_empty() or not MapObjects.is_storage(o):
 		_tell(peer, "There's no chest there to store things in.")
 		return
@@ -5977,6 +6464,7 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 				c.turn.obj_used = true
 		var got := MapObjects.take_all(store, c)
 		engine.log_line("%s takes %s from the %s." % [c.name, got, MapObjects.name_of(o).to_lower()])
+		_keep_store(o)
 		engine.sfx("pickup", c.id)
 		_drop_empty_pile(o)
 		_commit_gear(c)
@@ -5993,6 +6481,11 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 			if why != "":
 				_tell(peer, why)
 				return
+			# A disk's 500 lb, an animal's carrying capacity (and its packs) (Hauling).
+			var lwhy: String = Hauling.load_problem(engine, o, e, int(req.get("qty", 0)))
+			if lwhy != "":
+				_tell(peer, lwhy)
+				return
 	# Taking from what you opened this very turn rides on the opening's interaction (the loot window).
 	var just_opened: bool = op == "take" and str(c.get("turn", {}).get("opened_obj", "")) == str(o.get("id", ""))
 	if fighting and not dm and not just_opened:
@@ -6006,6 +6499,11 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 			engine.pay(c, "action")
 		else:
 			c.turn.obj_used = true
+	if op == "put" and req.get("coins", null) is Dictionary:
+		var cwhy: String = Hauling.load_problem(engine, o, {}, 0, req.coins)
+		if cwhy != "":
+			_tell(peer, cwhy)
+			return
 	var what := ""
 	if req.get("coins", null) is Dictionary:
 		var moved := Inventory.transfer_coins(src, dst, req.coins)
@@ -6025,9 +6523,17 @@ func _stash(peer: int, c: Dictionary, req: Dictionary) -> void:
 		engine.log_line("%s puts %s in the %s." % [c.name, what, chest])
 	else:
 		engine.log_line("%s takes %s from the %s." % [c.name, what, chest])
+	# Tack in an owned animal's packs is fitted: barding's AC, a military saddle (Hauling).
+	Hauling.refresh_beast(o)
 	engine.sfx("pickup", c.id)
 	_drop_empty_pile(o)
 	_commit_gear(c)
+	_keep_store(o)
+
+## Armory chats 26-27: a chest the party built, or a dug-up cache, keeps what is in it with the world (endless maps).
+func _keep_store(o: Dictionary) -> void:
+	if MapStream.enabled(state) and (o.get("built", false) or str(o.get("k", "")) == "cache") and MapObjects.list(state).has(o):
+		DetailPaint.record_object(engine, o)
 
 ## A loot pile emptied through the loot window is gone (a chest stays, to store things in).
 func _drop_empty_pile(o: Dictionary) -> void:
@@ -6989,16 +7495,21 @@ func _spawn_quest(q: Dictionary) -> void:
 # ================================================================ the calendar (see GameCalendar)
 
 ## Walking outside a fight takes time: the party creatures that walked since event `ev0` (followers too).
-func _walk_time(ev0: int) -> void:
+## `extra`: {"all": feet} more for everyone who walked: a wagon dragged through woods is difficult terrain, so
+## the party's walk takes twice as long for those squares (Hauling.after_moves).
+func _walk_time(ev0: int, extra: Dictionary = {}) -> void:
 	if not is_server() or _backstage:
 		return
 	var feet := {}
 	for i in range(ev0, engine.events.size()):
 		var e = engine.events[i]
-		if e is Dictionary and str(e.get("t", "")) == "move":
+		if e is Dictionary and str(e.get("t", "")) == "move" and not e.get("haul", false):
 			var p: Array = e.get("path", [])
 			if p.size() > 1:
 				feet[str(e.cid)] = float(feet.get(str(e.cid), 0.0)) + float(p.size() - 1) * 5.0
+	if float(extra.get("all", 0.0)) > 0.0:
+		for cid in feet:
+			feet[cid] = float(feet[cid]) + float(extra.all)
 	GameCalendar.walk(engine, feet)
 
 ## Rounds of waiting for "hour", or until "dawn" (05:00), "morning" (08:00), "noon", "dusk" (18:00), "night"
@@ -7084,12 +7595,19 @@ func _spawn_event(sp: Dictionary) -> void:
 	if picks.is_empty():
 		return
 	var center: Vector2i = GameCalendar.party_center(engine)
+	# Armory chat 28: a raid on the party's stronghold comes at its gate, and its garrison turns out.
+	var hold: Dictionary = MapObjects.HOLD.by_id(state, str(sp.get("hold", "")))
+	if hold.is_empty():
+		hold = MapObjects.HOLD.hold_at(engine, center)
+	if str(sp.get("hold", "")) != "" and not hold.is_empty():
+		center = MapObjects.HOLD.gate_out(engine, hold)
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
 	var probe0 := CombatantFactory.from_monster("probe", str(picks[0].mid))
 	var anchor := Vector2i(-1, -1)
+	var at_gate := str(sp.get("hold", "")) != "" and not hold.is_empty()
 	for tries in 80:
-		var rad := rng.randi_range(9, 15) if tries < 50 else rng.randi_range(4, 8)
+		var rad := (rng.randi_range(9, 15) if tries < 50 else rng.randi_range(4, 8)) if not at_gate else rng.randi_range(0, 5)
 		var ang := rng.randf() * TAU
 		var p := center + Vector2i((Vector2(cos(ang), sin(ang)) * rad).round())
 		if engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR and _fits(probe0, p, "", true) and MapObjects.at(state, p).is_empty():
@@ -7122,12 +7640,18 @@ func _spawn_event(sp: Dictionary) -> void:
 	GameCalendar.arrived(state, sp, ids)
 	engine.log_line("[color=#ff9c8f][b]%s[/b] %s[/color]" % [str(sp.arrive), ("— " + str(sp.name)) if str(sp.kind) == "boss" else "(%s)" % str(sp.name)])
 	engine.events.append({"t": "cal_alert", "text": str(sp.arrive), "kind": "arrive"})
+	# Armory chat 29: raiders from 5th level bring a battering ram to the stronghold's gate.
+	if at_gate:
+		MapObjects.SIEGE.raid_ram(engine, hold, ids, int(sp.get("level", 1)))
+	var guards: Array = MapObjects.HOLD.muster(engine, hold) if not hold.is_empty() else []
+	if not guards.is_empty():
+		engine.log_line("[color=#ffd166]🏰 The garrison of %s turns out: %d guards fight beside you.[/color]" % [str(hold.name), guards.size()])
 	if state.in_combat:
-		for id in ids:
+		for id in ids + guards:
 			_join_initiative(engine.C(str(id)))
 		return
 	if Adventure.on(state):
-		var only: Array = ids.duplicate()
+		var only: Array = ids.duplicate() + guards
 		for c in engine.all_combatants():
 			if c.get("team", "") == "party" and c.has("pos") and engine.alive(c) and Vector2(c.pos).distance_to(Vector2(anchor)) <= 30.0:
 				only.append(str(c.id))

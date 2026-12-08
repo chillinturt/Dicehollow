@@ -50,7 +50,7 @@ const SNOW := 22       # MapGenerator.G_BIOME + the "snow" theme
 const ROCK := 27       # MapGenerator.G_BIOME + the "stone" theme
 ## What a site kind is built as (StructureBuilder kinds).
 const BUILD_AS := {"inn": "house", "magic": "shop", "bazaar": "shop", "runesmith": "shop", "bowyer": "shop", "grove": "chapel",
-	"tinker": "shop", "trophy": "shop", "night_market": "shop", "trader": "shop", "ancestors": "temple", "shaman": "house", "mill": "house"}
+	"tinker": "shop", "trophy": "shop", "night_market": "shop", "trader": "shop", "gunsmith": "shop", "siege_works": "shop", "ancestors": "temple", "shaman": "house", "mill": "house"}
 ## Site kinds that are places to visit besides inns and shops (someone there sells services; a shaman's hut counts
 ## as an inn).
 const HALLS := ["grove", "ancestors", "shaman"]
@@ -216,7 +216,7 @@ static func site_building(g, want: String, lot: Rect2i, side: String, people: St
 			nm = "%s's Curios" % NameGen.first_name(g.rng, NameGen.race_for(g.rng, style))
 		elif kind == "bazaar":
 			nm = "Grand Bazaar of %s" % town if town != "" else "Grand Bazaar"
-		elif kind in ["runesmith", "bowyer", "grove", "tinker", "trophy", "trader", "night_market", "ancestors", "shaman"]:
+		elif kind in ["runesmith", "bowyer", "grove", "tinker", "trophy", "trader", "night_market", "gunsmith", "siege_works", "ancestors", "shaman"]:
 			nm = NameGen.place(g.rng, kind, style)
 		elif kind == "shop" and own != "" and style == "northfolk":
 			nm = NameGen.place(g.rng, "outfitter", style)

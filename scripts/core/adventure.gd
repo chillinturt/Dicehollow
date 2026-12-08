@@ -57,8 +57,8 @@ const TOWN_LAYOUTS := {
 	},
 }
 ## Site kind -> Inventory.SHOPS kind (a grand bazaar is a magic shop with the shop record's "bazaar" flag).
-const SHOP_OF := {"shop": "general", "smithy": "smith", "apothecary": "alchemist", "magic": "magic", "bazaar": "magic", "runesmith": "runesmith", "bowyer": "bowyer",
-	"tinker": "tinker", "trophy": "trophy", "night_market": "night", "trader": "trader"}
+const SHOP_OF := {"shop": "general", "smithy": "smith", "stable": "stable", "apothecary": "alchemist", "magic": "magic", "bazaar": "magic", "runesmith": "runesmith", "bowyer": "bowyer",
+	"tinker": "tinker", "trophy": "trophy", "night_market": "night", "trader": "trader", "gunsmith": "gunsmith", "siege_works": "siege"}
 const RESTS := ["safe", "inn"]
 
 ## Where an adventure begins (generator setting "adventure_start"). Every start but "classic" builds the first
@@ -104,7 +104,11 @@ static func _home(st: Dictionary) -> Vector2:
 ## The world seed, mixed with the realm the stream is in (world generation 9, Realms): every realm below the
 ## surface is a world of its own, and every cache keyed on this keeps the realms apart.
 static func _seed(st: Dictionary) -> int:
+	WorldSpec.touch(st)   # armory chat 18: a world with another spec clears every world cache first
 	var sd := int(st.get("set", {}).get("seed", 0))
+	var sp = st.get("spec", null)
+	if sp is Dictionary and sp.has("nseed"):
+		sd = int(sp.nseed)   # (a finite world may draw its land from a seed of its own: WorldSpec.prepare)
 	var realm := str(st.get("realm", ""))
 	return sd if realm == "" else hash([sd, "realm", realm])
 
@@ -120,7 +124,19 @@ static func _fey(st: Dictionary) -> bool:
 ## The seed the land itself is worked out from: the surface's in the Feywild (its biomes, waters, hills, woods and
 ## cave openings mirror the world above, square for square), the realm's own below.
 static func _lseed(st: Dictionary) -> int:
-	return int(st.get("set", {}).get("seed", 0)) if _fey(st) else _seed(st)
+	if _fey(st):
+		WorldSpec.touch(st)
+		var sp = st.get("spec", null)
+		return int(sp.nseed) if sp is Dictionary and sp.has("nseed") else int(st.get("set", {}).get("seed", 0))
+	return _seed(st)
+
+## Armory chat 18 (WorldSpec): forget everything worked out for a world, when a world with another spec comes into
+## use (the noise fields themselves depend only on the seed and are kept).
+static func clear_world_caches() -> void:
+	for c in [_town_cache, _biome_cache, _river_worlds, _survey_cache, _road_worlds, _form_worlds, _pocket_cache, _people_cache, _merchant_cache,
+			Lairs._cache, Lairs._plans, Landmarks._cache, Landmarks._plans, Sites._cache, Feywild._cross_cache, Feywild._twi_cache,
+			Realms._cross_cache, TownLayouts._plans]:
+		c.clear()
 
 static func _base(st: Dictionary) -> String:
 	return str(st.get("set", {}).get("terrain", "forest"))
@@ -214,6 +230,12 @@ static func region_town(st: Dictionary, r: Vector2i) -> Vector2i:
 
 static func _place_town(st: Dictionary, r: Vector2i) -> Vector2i:
 	if _below(st):
+		# Armory chat 22: a city the DM stamped below (or a region kept free of them), and none where a painted lair stands.
+		var rpin := LandPaint.town_pin(st, r)
+		if not rpin.is_empty():
+			return rpin.t
+		if PlacePaint.blocks(st, r, "town"):
+			return NO_TOWN
 		return Realms.place_city(st, r)
 	if _fey(st):
 		# A surface elf town's moon-gate opens into an eladrin court on the very same ground (Feywild).
@@ -223,9 +245,17 @@ static func _place_town(st: Dictionary, r: Vector2i) -> Vector2i:
 	var t0 := first_town(st)
 	if r == _region_of(_chunk_of(_home(st))) or r == _region_of(t0):
 		return NO_TOWN
+	if WorldSpec.quiet_region(st, r):
+		return NO_TOWN   # armory chat 18: by a finite world's edge or a wrapped world's date line
+	# Armory chat 20 (poll): a town the World Painter's paint came near stays where it stood.
+	var pin := LandPaint.town_pin(st, r)
+	if not pin.is_empty():
+		return pin.t   # (armory chat 22: in the Feywild, a town the DM stamped there)
+	if PlacePaint.blocks(st, r, "town"):
+		return NO_TOWN   # armory chat 21: a painted lair, landmark or mine holds this region
 	var rng := RandomNumberGenerator.new()
-	rng.seed = hash([_seed(st), r.x, r.y, "town"])
-	if rng.randf() >= TOWN_CHANCE:
+	rng.seed = town_roll_seed(st, r)
+	if rng.randf() >= WorldSpec.town_chance(st, r):
 		return NO_TOWN
 	if gen(st) < 3:
 		var corner := r * REGION + Vector2i(1, 1)
@@ -240,6 +270,12 @@ static func _place_town(st: Dictionary, r: Vector2i) -> Vector2i:
 			if _town_fits(st, c, true) and (not strict or _town_lakeless(st, c)):
 				return c
 	return NO_TOWN
+
+## The seed of region r's town roll (and where in the region it stands). Armory chat 19: the World Painter's
+## "reroll towns" mixes the spec's towns salt in.
+static func town_roll_seed(st: Dictionary, r: Vector2i) -> int:
+	var ts: int = WorldSpec.salt(st, "towns")
+	return hash([_seed(st), r.x, r.y, "town"]) if ts == 0 else hash([_seed(st), r.x, r.y, "town", ts])
 
 ## Whether a town's 2 × 2 chunks fit at `corner`: off the first map and a start's set pieces, on dry land (a coast
 ## town is fine); `gen3`: also a chunk clear of the first town.
@@ -261,7 +297,7 @@ static func _town_lakeless(st: Dictionary, corner: Vector2i) -> bool:
 	for sy in 3:
 		for sx in 3:
 			var p := Vector2(corner * MapStream.CHUNK) + Vector2(5.0 + sx * 15.0, 5.0 + sy * 15.0)
-			if n[3].get_noise_2d(p.x, p.y) > 0.4:
+			if n[3].get_noise_2d(p.x, p.y) + WorldSpec.lake_add(st, p) > 0.4:
 				return false
 	return true
 
@@ -374,9 +410,11 @@ static var _land_cache := {}
 static var _biome_cache := {}
 
 ## The land's noise fields of world seed `wseed`: [temperature, moisture, height, graveyard, cave, home edge].
-static func _land(wseed: int) -> Array:
-	if _land_cache.has(wseed):
-		return _land_cache[wseed]
+static func _land(wseed: int, gain := -1.0) -> Array:
+	# (Armory chat 18: a world spec's ruggedness gives the height field another fractal gain, cached apart.)
+	var ckey = wseed if gain < 0.0 else hash([wseed, gain])
+	if _land_cache.has(ckey):
+		return _land_cache[ckey]
 	var mk := func(salt: String, freq: float, octaves: int) -> FastNoiseLite:
 		var n := FastNoiseLite.new()
 		n.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
@@ -388,18 +426,31 @@ static func _land(wseed: int) -> Array:
 	var out := [mk.call("temp", 0.0032, 3), mk.call("moist", 0.004, 3), mk.call("height", 0.004, 4), mk.call("grave", 0.02, 1),
 		mk.call("cave", 0.012, 2), mk.call("edge", 0.03, 1)]
 	# Gentle hills, not a field of bumps: rivers can run a long way downhill.
-	out[2].fractal_gain = 0.35
+	out[2].fractal_gain = 0.35 if gain < 0.0 else gain
 	if _land_cache.size() > 16:
 		_land_cache.clear()
-	_land_cache[wseed] = out
+	_land_cache[ckey] = out
 	return out
 
 ## The height field at world point p (about -1 to 1): hills and mountains, falling toward the sea. Seeded,
 ## never stored. (Chat 3 of the world plan turns it into a height in 5 ft steps.)
 static func height_value(st: Dictionary, p: Vector2) -> float:
 	var n: Array = _land(_lseed(st))
-	var sea: float = _noises(_lseed(st))[0].get_noise_2d(p.x, p.y)
-	return n[2].get_noise_2d(p.x, p.y) * 0.9 + clampf(sea - SEA_LEVEL, -0.4, 0.5) * 0.45
+	var sea := _sea_raw(st, p)
+	var hn: float = n[2].get_noise_2d(p.x, p.y)
+	if WorldSpec.on(st):
+		# Armory chat 18: the spec's ruggedness (its own height noise, blended in over a patch) and mountains.
+		var g: float = WorldSpec.gain(st)
+		if g >= 0.0:
+			hn = lerpf(hn, _land(_lseed(st), g)[2].get_noise_2d(p.x, p.y), WorldSpec.weight(st, p))
+		hn += (WorldSpec.height_add(st, p) + LandPaint.height(st, p)) / 0.9   # (armory chat 20: raised and lowered land)
+	return hn * 0.9 + clampf(sea - SEA_LEVEL, -0.4, 0.5) * 0.45
+
+## The sea noise at world point p as the world spec shapes it (continents, edges, the water dial), without the
+## dry ground kept around where the party set out (sea_value adds that).
+static func _sea_raw(st: Dictionary, p: Vector2) -> float:
+	var raw: float = _noises(_lseed(st))[0].get_noise_2d(p.x, p.y)
+	return WorldSpec.sea(st, p, raw)
 
 ## The biome the generator's own terrain is (around where the party set out).
 static func home_biome(st: Dictionary) -> String:
@@ -433,7 +484,35 @@ static func biome_at(st: Dictionary, p: Vector2) -> String:
 	var hv := height_value(st, p)
 	var t: float = n[0].get_noise_2d(p.x, p.y)
 	var m: float = n[1].get_noise_2d(p.x, p.y)
-	if hv > CAVE_H and n[4].get_noise_2d(p.x, p.y) < CAVE_N:
+	var cv: float = n[4].get_noise_2d(p.x, p.y)
+	var gv: float = n[3].get_noise_2d(p.x, p.y)
+	var tadd := 0.0
+	var co := Vector2.ZERO
+	if WorldSpec.on(st):
+		# Armory chat 19: a rerolled climate reads the temperature and moisture fields somewhere else.
+		co = WorldSpec.coff(st)
+		if co != Vector2.ZERO:
+			var cw: float = WorldSpec.weight(st, p)
+			t = lerpf(t, n[0].get_noise_2d(p.x + co.x, p.y + co.y), cw)
+			m = lerpf(m, n[1].get_noise_2d(p.x + co.x, p.y + co.y), cw)
+			co *= cw
+		# Armory chat 18: the spec's climate (temperature, moisture, latitude), caves and barrow-lands; a wrapped
+		# world's date-line sea is plain water, and its polar caps are ice.
+		if WorldSpec.in_seam(st, p):
+			return "forest"
+		# Armory chat 20: a land the DM painted here.
+		var pb := LandPaint.biome(st, p)
+		if pb != "":
+			return pb
+		var cl: Array = WorldSpec.climate(st, p)
+		if float(cl[4]) >= 0.5:
+			return "tundra"
+		tadd = float(cl[0])
+		t += tadd
+		m += float(cl[1])
+		cv += float(cl[2])
+		gv += float(cl[3])
+	if hv > CAVE_H and cv < CAVE_N:
 		return "cave"
 	if hv > MOUNT_H:
 		return "tarns" if m > MOIST_WET else "mountain"
@@ -442,18 +521,18 @@ static func biome_at(st: Dictionary, p: Vector2) -> String:
 	if m < MOIST_DRY:
 		return "badlands"
 	if m > MOIST_WET:
-		return "swamp" if t > COLD + SWAMP_WARM and _warm_around(n[0], p) else "forest"
-	if n[3].get_noise_2d(p.x, p.y) > GRAVE_N:
+		return "swamp" if t > COLD + SWAMP_WARM and _warm_around(n[0], p + co, tadd) else "forest"
+	if gv > GRAVE_N:
 		return "graveyard"
 	return "forest"
 
 ## Whether no cold (arctic) ground lies within about 40 squares of p: a swamp needs that, so snow and swamp
-## never meet.
-static func _warm_around(temp: FastNoiseLite, p: Vector2) -> bool:
+## never meet. `tadd`: what a world spec adds to the temperature there.
+static func _warm_around(temp: FastNoiseLite, p: Vector2, tadd := 0.0) -> bool:
 	for r in [20.0, 40.0]:
 		for k in 8:
 			var q: Vector2 = p + Vector2.RIGHT.rotated(TAU * (k + 0.5 * int(r > 30.0)) / 8.0) * float(r)
-			if temp.get_noise_2d(q.x, q.y) < COLD + 0.04:
+			if temp.get_noise_2d(q.x, q.y) + tadd < COLD + 0.04:
 				return false
 	return true
 
@@ -532,6 +611,13 @@ static func _trace_near(st: Dictionary, ck: Vector2i) -> Dictionary:
 	if w.ready.has(ck):
 		return w
 	w.ready[ck] = true
+	if not w.has("painted"):
+		# Armory chat 21: the rivers the DM drew (World Painter), traced from their spring or along their path.
+		w.painted = true
+		for rec in PlacePaint.rivers(st):
+			var pr := PlacePaint.river_course(st, rec)
+			if (pr.pts as PackedVector2Array).size() >= 2:
+				_river_add(w, pr)
 	var reach := ceili(float(RIVER_STEP * RIVER_STEPS) / RIVER_CELL)
 	var c0 := Vector2i(floori(float(ck.x * MapStream.CHUNK) / RIVER_CELL), floori(float(ck.y * MapStream.CHUNK) / RIVER_CELL))
 	for dy in range(-reach, reach + 1):
@@ -541,28 +627,33 @@ static func _trace_near(st: Dictionary, ck: Vector2i) -> Dictionary:
 				continue
 			w.done[cell] = true
 			var rng := RandomNumberGenerator.new()
-			rng.seed = hash([_lseed(st), cell.x, cell.y, "springs"])
-			for i in RIVER_SPRINGS:
+			rng.seed = hash([_lseed(st), cell.x, cell.y, "springs"]) if WorldSpec.salt(st, "rivers") == 0 \
+					else hash([_lseed(st), cell.x, cell.y, "springs", WorldSpec.salt(st, "rivers")])   # armory chat 19: rerolled rivers
+			for i in WorldSpec.springs(st, Vector2(cell * RIVER_CELL) + Vector2.ONE * (RIVER_CELL * 0.5)):
 				var p := Vector2(cell * RIVER_CELL) + Vector2(rng.randf(), rng.randf()) * RIVER_CELL
 				if height_value(st, p) < SPRING_H or p.distance_to(_home(st)) < HOME_DRY + 40.0:
 					continue
 				var r := _trace(st, p)
 				if r.pts.size() < 6:
 					continue
-				var idx: int = w.rivers.size()
-				w.rivers.append(r)
-				var seen := {}
-				for q in r.pts:
-					var qc := Vector2i(floori(q.x / MapStream.CHUNK), floori(q.y / MapStream.CHUNK))
-					for ny in range(-1, 2):
-						for nx in range(-1, 2):
-							var k := "%d,%d" % [qc.x + nx, qc.y + ny]
-							if not seen.has(k):
-								seen[k] = true
-								if not w.near.has(k):
-									w.near[k] = []
-								w.near[k].append(idx)
+				_river_add(w, r)
 	return w
+
+## Add river r ({"pts", "lake"}) to river world w, listed by the chunks it passes near.
+static func _river_add(w: Dictionary, r: Dictionary) -> void:
+	var idx: int = w.rivers.size()
+	w.rivers.append(r)
+	var seen := {}
+	for q in r.pts:
+		var qc := Vector2i(floori(q.x / MapStream.CHUNK), floori(q.y / MapStream.CHUNK))
+		for ny in range(-1, 2):
+			for nx in range(-1, 2):
+				var k := "%d,%d" % [qc.x + nx, qc.y + ny]
+				if not seen.has(k):
+					seen[k] = true
+					if not w.near.has(k):
+						w.near[k] = []
+					w.near[k].append(idx)
 
 ## A river's course from spring p: always to lower ground, a step at a time, until it reaches the sea, cannot go
 ## lower (a lake forms) or grows too long.
@@ -571,9 +662,8 @@ static func _trace(st: Dictionary, p: Vector2) -> Dictionary:
 	var h := height_value(st, p)
 	var dir := Vector2.ZERO
 	var lake := false
-	var n: Array = _noises(_lseed(st))
 	for i in RIVER_STEPS:
-		if n[0].get_noise_2d(p.x, p.y) < SEA_LEVEL:
+		if _sea_raw(st, p) < SEA_LEVEL:
 			break
 		var best := Vector2.ZERO
 		var best_h := h
@@ -697,6 +787,9 @@ static func _name_key(st: Dictionary, wp: Vector2) -> Array:
 static func _name_of_key(st: Dictionary, key: Array) -> String:
 	if key.is_empty():
 		return ""
+	var own := PlacePaint.name_for(st, key)
+	if own != "":
+		return own   # armory chat 21: a name the DM gave the land
 	var parts: Array = NAME_PARTS[key[0]]
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([_seed(st), key[0], key[1].x, key[1].y, "regionname"])
@@ -791,8 +884,7 @@ static func _noises(wseed: int) -> Array:
 static func sea_value(st: Dictionary, p: Vector2) -> float:
 	if _below(st):
 		return 1.0   # no sea below the surface
-	var n: Array = _noises(_lseed(st))
-	var v: float = n[0].get_noise_2d(p.x, p.y)
+	var v := _sea_raw(st, p)
 	var dh := p.distance_to(_home(st))
 	return v + 0.8 * clampf((260.0 - dh) / 120.0, 0.0, 1.0)
 
@@ -843,11 +935,16 @@ static func water_kind(st: Dictionary, wx: int, wy: int, dry: Array) -> int:
 		return W_LAND
 	var n: Array = _noises(_lseed(st))
 	var p := Vector2(wx + 0.5, wy + 0.5)
+	if WorldSpec.in_seam(st, p):
+		return W_SEA   # armory chat 18: a wrapped world's date-line sea, open water from shore to shore
 	var dd := _dry_dist(p, dry)
 	var v := sea_value(st, p)
 	if v < SEA_LEVEL:
 		if dd < DRY_MARGIN:
 			return W_SAND
+		# Armory chat 20: sea the DM painted is open water (no islets of the generator's in it).
+		if WorldSpec.on(st) and LandPaint.water(st, p) > 0.5:
+			return W_SHALLOW if v > SEA_LEVEL - 0.04 else W_SEA
 		# Islands: a few here and there, many where the archipelago field is high.
 		var arch := clampf(n[2].get_noise_2d(p.x, p.y) * 1.6 + 0.2, 0.0, 1.0)
 		var t := lerpf(0.62, 0.1, arch)
@@ -866,7 +963,7 @@ static func water_kind(st: Dictionary, wx: int, wy: int, dry: Array) -> int:
 		return W_SAND
 	if dd < DRY_MARGIN or p.distance_to(_home(st)) < HOME_DRY:
 		return W_LAND
-	var lv: float = n[3].get_noise_2d(p.x, p.y)
+	var lv: float = n[3].get_noise_2d(p.x, p.y) + WorldSpec.lake_add(st, p)
 	if v < BEACH_TOP + 0.1:
 		lv -= 0.3   # no lakes right behind a beach
 	if lv > 0.46:
@@ -978,9 +1075,11 @@ static func town_links(st: Dictionary, t: Vector2i) -> Array:
 		var da := _town_centre(st, a).distance_squared_to(c)
 		var db := _town_centre(st, b).distance_squared_to(c)
 		return da < db or (da == db and _vless(a, b)))
-	var out: Array = cands.slice(0, 2)
-	if cands.size() > 2 and _town_centre(st, cands[2]).distance_to(c) <= LINK_THIRD:
-		out.append(cands[2])
+	# (Armory chat 18: a world spec's road dial joins one, two or three nearest, and reaches further for one more.)
+	var lk: Array = WorldSpec.links(st, c)
+	var out: Array = cands.slice(0, int(lk[0]))
+	if cands.size() > int(lk[0]) and _town_centre(st, cands[int(lk[0])]).distance_to(c) <= float(lk[1]):
+		out.append(cands[int(lk[0])])
 	# And the nearest town that lies nearer the first town than this one, so every road network joins up with
 	# the one the party set out on.
 	var t0c := _town_centre(st, first_town(st))
@@ -990,6 +1089,10 @@ static func town_links(st: Dictionary, t: Vector2i) -> Array:
 			if not o in out:
 				out.append(o)
 			break
+	# Armory chat 21: the roads the DM drew from town to town (World Painter).
+	for o in PlacePaint.road_links(st, t):
+		if not o in out:
+			out.append(o)
 	if w.links.size() > 8192:
 		w.links.clear()
 	w.links[t] = out
@@ -1014,6 +1117,7 @@ static func _edge(st: Dictionary, a: Vector2i, b: Vector2i) -> Dictionary:
 	var hi := Vector2i(maxi(a.x, b.x), maxi(a.y, b.y)) + Vector2i(2, 2)
 	var box := Rect2i(lo, hi - lo).grow(ROAD_MARGIN)
 	var e := {"key": k, "a": a, "b": b, "box": box, "cbox": box.grow(1)}
+	PlacePaint.preset_edge(st, e)   # armory chat 21: a road the DM drew freehand between these towns keeps its line
 	if w.edges.size() > 4096:
 		w.edges.clear()
 	w.edges[k] = e
@@ -1033,6 +1137,11 @@ static func roads_near_region(st: Dictionary, r: Vector2i) -> Array:
 			var e := _edge(st, a, b)
 			if seen.has(e.key) or not (e.cbox as Rect2i).intersects(area):
 				continue
+			seen[e.key] = true
+			out.append(e)
+	for e in PlacePaint.edges(st, w):
+		# (Armory chat 21: painted roads, those out into the wilds too.)
+		if not seen.has(e.key) and (e.cbox as Rect2i).intersects(area):
 			seen[e.key] = true
 			out.append(e)
 	out.sort_custom(func(x, y): return str(x.key) < str(y.key))
@@ -1089,8 +1198,10 @@ static func _road_cost(st: Dictionary, c: Vector2i) -> float:
 	var cost := float(ROAD_BIOME_COST.get(biome_at(st, mid), 1.5))
 	if sv < BEACH_TOP + 0.02:
 		cost = maxf(cost, 1.0) * 1.4
-	elif _noises(_lseed(st))[3].get_noise_2d(mid.x, mid.y) > 0.42:
+	elif _noises(_lseed(st))[3].get_noise_2d(mid.x, mid.y) + WorldSpec.lake_add(st, mid) > 0.42:
 		cost += 5.0
+	if WorldSpec.rim_at(st, Vector2i(mid)):
+		return ROAD_BLOCK   # armory chat 18: past a finite world's edge
 	return cost
 
 ## Whether the first map was generated whole (a classic start), not from chunks: roads keep off it.
@@ -1311,6 +1422,16 @@ static func _towns_ahead(st: Dictionary, e: Dictionary, s: float, forward: bool)
 			out.append([t, ahead])
 	return out
 
+## "The road from Thornby to Ashford"; a painted road with an end out in the wilds: "The road to Thornby", "A road
+## through the wilds" (armory chat 21).
+static func road_title(st: Dictionary, e: Dictionary) -> String:
+	var ends: Array = [e.a, e.b].filter(func(t): return t != NO_TOWN)
+	if ends.size() == 2:
+		return "The road from %s to %s" % [town_name(st, e.a), town_name(st, e.b)]
+	if ends.size() == 1:
+		return "The road to %s" % town_name(st, ends[0])
+	return "A road through the wilds"
+
 ## "2 miles", "1½ miles", "1,500 ft": a road distance (squares) as a signpost gives it.
 static func road_distance_text(squares: float) -> String:
 	var feet := squares * 5.0
@@ -1360,6 +1481,8 @@ static func road_posts(st: Dictionary, ck: Vector2i) -> Array:
 		# Where it leaves each of its towns.
 		for end in 2:
 			var town: Vector2i = e.a if end == 0 else e.b
+			if town == NO_TOWN:
+				continue   # (armory chat 21: a painted road's end out in the wilds)
 			var trect := Rect2(Vector2(town * MapStream.CHUNK), Vector2.ONE * (2 * MapStream.CHUNK)).grow(2.0)
 			var idx := -1
 			var ks: Array = range(pts.size()) if end == 0 else range(pts.size() - 1, -1, -1)
@@ -1462,6 +1585,24 @@ static func road_way(st: Dictionary, ck: Vector2i) -> Dictionary:
 		return {}   # no roadside inns in the tunnels below
 	if not roads_on(st) or town_of(st, ck) != NO_TOWN or site_of(st, ck) != "" or not Lairs.at_chunk(st, ck).is_empty():
 		return {}
+	if not PlacePaint.site(st, ck).is_empty():
+		return {}   # (armory chat 21: a painted site has this chunk)
+	var pw := PlacePaint.way(st, ck)
+	if not pw.is_empty():
+		# Armory chat 21: a roadside inn or milestone shrine the DM placed, beside the nearest road through the chunk.
+		var best := {}
+		var bd := INF
+		var inner := Rect2(Vector2(ck * MapStream.CHUNK), Vector2.ONE * MapStream.CHUNK).grow(-3.0)
+		for e in roads_near(st, ck):
+			for q in (e.pts as PackedVector2Array):
+				# (the road's own points inside the chunk, nearest the click, off its very edge)
+				if not inner.has_point(q) or q.distance_to(Vector2(pw.w)) >= bd:
+					continue
+				var ns: Array = _road_nearest(e, q)
+				var at: Array = _road_at(e, float(ns[1]))
+				bd = q.distance_to(Vector2(pw.w))
+				best = {"kind": "inn" if str(pw.kind) == "way_inn" else "shrine", "at": at[0], "dir": at[1], "road": e, "s": float(ns[1]), "painted": str(pw.id)}
+		return best
 	for e in roads_near(st, ck):
 		for wr in _ways_raw(st, e):
 			var p: Vector2 = wr[1]
@@ -1580,6 +1721,8 @@ static func travel_options(st: Dictionary, origin: Dictionary) -> Array:
 		var sp: float = origin.s
 		for end in [[e.a, sp, 0.0], [e.b, _road_len(e) - sp, _road_len(e)]]:
 			var tt: Vector2i = end[0]
+			if tt == NO_TOWN:
+				continue   # (armory chat 21: a painted road's end out in the wilds)
 			if not dist.has(tt) or float(end[1]) < float(dist[tt]):
 				dist[tt] = float(end[1])
 				prev[tt] = [null, e, sp, float(end[2])]
@@ -1761,7 +1904,7 @@ static func _trim_cache(d: Dictionary, n: int) -> void:
 
 ## How thick the trees grow at world point p, 0 (a clearing) to 1 (a grove).
 static func woods_at(st: Dictionary, p: Vector2) -> float:
-	return clampf(0.5 + _forms(_lseed(st))[0].get_noise_2d(p.x, p.y) * 1.25, 0.0, 1.0)
+	return clampf(0.5 + _forms(_lseed(st))[0].get_noise_2d(p.x, p.y) * 1.25 + WorldSpec.woods_add(st, p), 0.0, 1.0)
 
 # ---------------------------------------------------------------- ridges and passes
 
@@ -2059,8 +2202,8 @@ static func ring_danger(st: Dictionary, wp: Vector2) -> int:
 	if _below(st):
 		return Realms.danger(st, wp)   # each realm below has its own band
 	if _fey(st):
-		return mini(ring_danger(Realms.view(st, ""), wp) + Feywild.DANGER_UP, MAX_DANGER)   # (poll: the surface's + 1)
-	return clampi(1 + int(wp.distance_to(_home(st)) / DANGER_STEP), 1, MAX_DANGER)
+		return clampi(ring_danger(Realms.view(st, ""), wp) + Feywild.up(st) + LandPaint.layer_danger(st, wp), 1, MAX_DANGER)   # (poll: the surface's + 1; armory chat 22: a dial)
+	return clampi(1 + int(wp.distance_to(_home(st)) / WorldSpec.danger_step(st, wp)), 1, MAX_DANGER)
 
 ## How the land moves danger in chunk ck: {"mod": the sum, "why": [[change, reason]...]} (world generation 4).
 static func danger_mod(st: Dictionary, ck: Vector2i) -> Dictionary:
@@ -2273,14 +2416,22 @@ static func pocket_in_region(st: Dictionary, r: Vector2i) -> Dictionary:
 static func _place_pocket(st: Dictionary, r: Vector2i) -> Dictionary:
 	if r == _region_of(_chunk_of(_home(st))) or r == _region_of(first_town(st)):
 		return {}
+	if WorldSpec.quiet_region(st, r):
+		return {}
+	# Armory chat 21: a mine the DM placed (World Painter); none of the generator's where another painted thing stands.
+	var pc := PlacePaint.in_region(st, "cave", r)
+	if not pc.is_empty():
+		return _painted_pocket(st, r, pc)
+	if PlacePaint.blocks(st, r, "cave"):
+		return {}
 	if float(absi(hash([_seed(st), r.x, r.y, "pocket roll"])) % 100000) / 100000.0 >= POCKET_CHANCE:
 		return {}
 	if region_terrain(st, r) != "mountain":
 		return {}
 	# A town's region keeps its town: read its roll (as _place_town does) rather than place it.
 	var trng := RandomNumberGenerator.new()
-	trng.seed = hash([_seed(st), r.x, r.y, "town"])
-	if trng.randf() < TOWN_CHANCE:
+	trng.seed = town_roll_seed(st, r)
+	if trng.randf() < WorldSpec.town_chance(st, r):
 		return {}
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([_seed(st), r.x, r.y, "pocket"])
@@ -2296,6 +2447,32 @@ static func _place_pocket(st: Dictionary, r: Vector2i) -> Dictionary:
 			return {"key": "%d,%d" % [r.x, r.y], "ck": [ck.x, ck.y], "n": [n.x, n.y], "rect": rect, "clan": clan,
 				"mouth": [rect.position.x, rect.position.y + 10], "name": "the %s Mines" % clan}
 	return {}
+
+## The mine the DM placed in region r (PlacePaint record pc): its mouth in the chunk clicked, the caves east of it
+## (pc.cw chunks wide, 2 deep), kept inside the region; {} where a town stands or over the first map (the warnings say
+## so). (It reads the towns' pins, not their placing: a town's placing looks at the mines.) "painted": the record's id.
+static func _painted_pocket(st: Dictionary, r: Vector2i, pc: Dictionary) -> Dictionary:
+	var n := Vector2i(clampi(int(pc.get("cw", 2)), 2, 3), 2)
+	var mouth := _chunk_of(Vector2(pc.w))
+	mouth.x = clampi(mouth.x, r.x * REGION, r.x * REGION + REGION - 1 - n.x)
+	mouth.y = clampi(mouth.y, r.y * REGION, r.y * REGION + REGION - n.y)
+	var ck := mouth + Vector2i(1, 0)
+	var pin := LandPaint.town_pin(st, r)
+	if not pin.is_empty() and pin.t != NO_TOWN:
+		return {}
+	for dy in n.y:
+		for dx in range(-1, n.x):
+			var c := ck + Vector2i(dx, dy)
+			if _over_first(st, c) or _start_site(st, c) != "":
+				return {}
+	var rect := Rect2i(ck * MapStream.CHUNK, n * MapStream.CHUNK)
+	var clan := str(pc.get("name", ""))
+	if clan == "":
+		var nrng := RandomNumberGenerator.new()
+		nrng.seed = hash([_seed(st), r.x, r.y, "pocket name"])
+		clan = NameGen.pick(nrng, ["Glitterdeep", "Stonewhistle", "Copperlode", "Deepdelver", "Gemflicker", "Quartzkettle", "Mosslamp", "Tinkerdeep"])
+	return {"key": "%d,%d" % [r.x, r.y], "ck": [ck.x, ck.y], "n": [n.x, n.y], "rect": rect, "clan": clan,
+		"mouth": [rect.position.x, rect.position.y + 10], "name": "the %s Mines" % clan, "painted": str(pc.id)}
 
 ## Whether a pocket of n chunks at ck (and its mouth chunk west of it) fits: off the first map and a start's set
 ## pieces, clear of the first town, on dry land.
@@ -2640,13 +2817,21 @@ static func _ambush(st: Dictionary, p: Dictionary, cells: PackedByteArray, w: in
 
 ## One magic item of `rarity` (not a healing potion), as a loot / reward entry, or [] when there are none.
 static func magic_item(rng: RandomNumberGenerator, rarity: String) -> Array:
-	var pool: Array = Data.items.values().filter(func(d): return Inventory.is_magic(d) and str(d.get("rarity", "")) == rarity and not str(d.id).ends_with("_healing"))
+	var pool: Array = Data.items.values().filter(func(d): return Inventory.lootable(d) and str(d.get("rarity", "")) == rarity and not str(d.id).ends_with("_healing"))
 	pool.sort_custom(func(a, b): return str(a.id) < str(b.id))
 	if pool.is_empty():
 		return []
 	return [Inventory.make_magic(rng, str(pool[rng.randi() % pool.size()].id))]
 
 static func town_name(st: Dictionary, t: Vector2i) -> String:
+	if _fey(st) and Feywild.court_under(st, _region_of(t)) == t:
+		# Armory chat 22: a court seat the DM placed may carry the court's own name.
+		var seat := PlacePaint.town_at(Realms.view(st, ""), t)
+		if str(seat.get("cname", "")) != "":
+			return str(seat.cname)
+	var stamped := PlacePaint.town_at(st, t)
+	if not stamped.is_empty() and str(stamped.name) != "":
+		return str(stamped.name)   # armory chat 21: the name the DM gave it
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([_seed(st), t.x, t.y, "townname"])
 	return NameGen.town_name(rng, town_style(st, t))
@@ -2678,6 +2863,9 @@ static func town_people(st: Dictionary, t: Vector2i) -> String:
 		return style
 	if _fey(st) and Feywild.court_under(st, _region_of(t)) == t:
 		return "eladrin"   # a moon-gate's court
+	var pin := LandPaint.town_pin_at(st, t)
+	if not pin.is_empty() and str(pin.people) != "":
+		return str(pin.people)   # (armory chat 20: kept as it was before the paint; chat 21: a stamped town's people, "" = the generator's pick)
 	var key := hash([_seed(st), gen(st), t.x, t.y, style])
 	if _people_cache.has(key):
 		return _people_cache[key]
@@ -2699,11 +2887,20 @@ static func town_people(st: Dictionary, t: Vector2i) -> String:
 			pool = pool.filter(func(id): return bool(TownPeoples.info(str(id)).get("builds_cities", false)))
 		if pool.is_empty():
 			pool = ["eladrin"] if _fey(st) else ["dwarf"]
-	var b := biome_at(st, _town_centre(st, t))
+	var tc := _town_centre(st, t)
+	var b := biome_at(st, tc)
 	var weights: Array = []
 	var total := 0.0
+	# Armory chat 18: a world spec's peoples mix weights each people (0 = none of theirs in this world).
+	var spec: bool = WorldSpec.on(st)
+	if spec:
+		var keep: Array = pool.filter(func(id): return WorldSpec.people_mult(st, str(id), tc) > 0.0)
+		if not keep.is_empty():
+			pool = keep
 	for id in pool:
 		var w := TownPeoples.biome_weight(str(id), b)
+		if spec:
+			w *= WorldSpec.people_mult(st, str(id), tc)
 		weights.append(w)
 		total += w
 	var out := "human"
@@ -2799,7 +2996,32 @@ static func shop_adj(s: Dictionary, t: Vector2i, people: String) -> int:
 			return 100
 		if Feywild.favoured(s, t):
 			adj -= Feywild.FAVOUR_OFF
+	# Armory chat 3: a people run by evil (drow, duergar) is kinder to an evil party, harder on a good one.
+	adj += party_lean_adj(s, TownPeoples.lean(people))
 	return adj
+
+## Armory chat 3: the price change in percent a place run by one side of good and evil (`lean` "e" or "g") makes
+## for the party as it is now: -Rules.ALIGN_PRICE when more of its characters are on that side than against it,
+## +Rules.ALIGN_PRICE the other way round, 0 when even (or `lean` is "").
+static func party_lean_adj(s: Dictionary, lean: String) -> int:
+	if lean == "":
+		return 0
+	var score := 0
+	for c in s.get("combatants", {}).values():
+		if c is Dictionary and str(c.get("kind", "")) == "pc" and str(c.get("team", "party")) == "party":
+			score += Rules.lean_favour(str(c.get("alignment", "")), lean)
+	return -Rules.ALIGN_PRICE * signi(score)
+
+## The deity whose temple (or grove, or hall) serves town `t` (armory chat 3): seeded per town, of the town's
+## people. Its alignment sets the price of the town's healing services for each character (Rules.align_price).
+static func town_deity(st: Dictionary, t: Vector2i) -> String:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([_seed(st), t.x, t.y, "deity"])
+	for i in 3:
+		rng.randi()
+	var people := town_people(st, t) if peoples_on(st) else ""
+	var style := TownPeoples.style_of(people) if people != "" else str(st.get("set", {}).get("style", "human"))
+	return NameGen.deity(rng, style)
 
 ## A dragonborn clan's colour (world generation 6): its dragon, the damage type it sets and its banners' colour,
 ## seeded per town. Its curio shop always has a potion of resistance, and its ancestors' hall sells protection
@@ -2828,11 +3050,13 @@ static func at_mead_hall(s: Dictionary, c: Dictionary) -> bool:
 static func danger_world(st: Dictionary, wp: Vector2) -> int:
 	if _fey(st):
 		# World generation 10: the Feywild is the surface's danger at the same spot, one more (poll 5).
-		return mini(danger_world(Realms.view(st, ""), wp) + Feywild.DANGER_UP, MAX_DANGER)
+		return clampi(danger_world(Realms.view(st, ""), wp) + Feywild.up(st) + LandPaint.layer_danger(st, wp), 1, MAX_DANGER)   # (armory chat 22: the up dial, painted danger)
 	var ring := ring_danger(st, wp)
+	# Armory chat 20: danger the DM painted up or down.
+	var pd := LandPaint.danger(st, wp)
 	if not landforms_on(st):
-		return ring
-	return ring + int(_danger_shape(st, wp)[0])
+		return clampi(ring + pd, 1, MAX_DANGER)
+	return clampi(ring + int(_danger_shape(st, wp)[0]) + pd, 1, MAX_DANGER)
 
 ## Danger level at a cell of the map.
 static func danger_at(s: Dictionary, p: Vector2i) -> int:
@@ -2912,7 +3136,7 @@ static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 		var mm := town_magic_max(st, t, bazaar)
 		# A night market deals one rarity above the town's best (at +25%: its people's "markup").
 		if kind == "night":
-			mm = Inventory.RARITIES[mini(Inventory.RARITIES.find(mm) + 1, Inventory.RARITIES.size() - 1)]
+			mm = Inventory.RARITIES[mini(Inventory.RARITIES.find(mm) + 1, Inventory.RARITIES.find("rare"))]
 		# World generation 5: the shop's people (its town's, or its own in a market quarter) shapes its stock.
 		var people := site_people(st, site) if peoples_on(st) else ""
 		var mods: Dictionary = TownPeoples.shop_mods(people, kind) if people != "" else {}
@@ -2921,7 +3145,7 @@ static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 			+ ([night_period(s)] if kind == "night" else []))
 		var top_mm := mm
 		if float(mods.get("rarity_up", 0.0)) > 0.0:
-			top_mm = Inventory.RARITIES[mini(Inventory.RARITIES.find(mm) + 1, Inventory.RARITIES.size() - 1)]
+			top_mm = Inventory.RARITIES[mini(Inventory.RARITIES.find(mm) + 1, Inventory.RARITIES.find("rare"))]
 		var v: Dictionary = Inventory.vary_stock(Inventory.shop_stock(kind, top_mm), rng, kind, mm, bazaar, mods)
 		for pair in Inventory.town_extras(kind, mm, rng, mods):
 			if not pair[0] in v.stock:
@@ -2935,6 +3159,15 @@ static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 				v.qty[str(m[0])] = maxi(int(v.qty.get(str(m[0]), 0)), rng.randi_range(int(m[1]), int(m[2])))   # at least that many
 		var sh := {"open": true, "kind": kind, "name": str(site.name), "markup": 100, "buyback": 50, "magic_buyback": 25,
 			"magic_max": mm, "stock": v.stock, "qty": v.qty, "town": str(site.get("town", "")), "tc": [t.x, t.y]}
+		# Armory chat 19: maps of the land round the town (none in the Feywild's courts, whose land won't hold still).
+		if kind in ["general", "trader"] and Inventory.maps_on and not _fey(st):
+			var tsz := town_size(st, t) if t != NO_TOWN else "village"
+			for mp in [["map_local", 3, "village"], ["map_region", 1, "town"], ["map_land", 1, "city"]]:
+				if ["village", "town", "city"].find(tsz) >= ["village", "town", "city"].find(str(mp[2])):
+					if not str(mp[0]) in sh.stock:
+						sh.stock.append(str(mp[0]))
+					sh.qty[str(mp[0])] = int(mp[1])
+			sh.map_at = [t.x * MapStream.CHUNK + MapStream.CHUNK, t.y * MapStream.CHUNK + MapStream.CHUNK]
 		if bazaar:
 			sh.bazaar = true
 		if mods.has("markup"):
@@ -2959,6 +3192,9 @@ static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 		shops[key].scrolls = town_scrolls(s.stream, t)
 		for i in 10:
 			shops[key].stock.erase("spell_scroll_%d" % i)
+	# Armory chat 17: the season's travelling merchant of very rare wares, when this bazaar's city has them.
+	if make and bool(shops[key].get("bazaar", false)):
+		season_stock(s, shops[key], _site_town(s.stream, site))
 	# Kin pay less, outsiders more (world generation 5): worked out for the party as it is now.
 	if str(shops[key].get("people", "")) != "":
 		var adj := shop_adj(s, _site_town(s.stream, site), str(shops[key].people))
@@ -2968,6 +3204,74 @@ static func shop_for(s: Dictionary, c: Dictionary, make := false) -> Dictionary:
 			else:
 				shops[key].adj = adj
 	return shops[key]
+
+## Armory chat 17 (poll): each season one city with a grand bazaar in every wide stretch of country (a block of
+## MERCHANT_BLOCK x MERCHANT_BLOCK regions, about what a shopkeeper's rumours cover) hosts a travelling merchant who
+## sells a few very rare magic items at full price. The only place very rare magic is ever sold.
+const MERCHANT_BLOCK := 11
+static var _merchant_cache := {}
+
+## The season number since the world began (0 = the first Spring).
+static func season_no(s: Dictionary) -> int:
+	return int((GameCalendar.day(s) - 1) / GameCalendar.season_days(s))
+
+## The city that hosts season `n`'s travelling merchant in town `t`'s stretch of country (NO_TOWN if it has no
+## city with a grand bazaar).
+static func season_merchant(st: Dictionary, n: int, t: Vector2i) -> Vector2i:
+	var rg := _region_of(t)
+	var b := Vector2i(floori(float(rg.x) / MERCHANT_BLOCK), floori(float(rg.y) / MERCHANT_BLOCK))
+	var ck := hash([_seed(st), b, n, _below(st), _fey(st)])
+	if _merchant_cache.has(ck):
+		return _merchant_cache[ck]
+	var cities: Array = towns_in(st, b * MERCHANT_BLOCK, b * MERCHANT_BLOCK + Vector2i(MERCHANT_BLOCK - 1, MERCHANT_BLOCK - 1)).filter(
+		func(c): return town_size(st, c) == "city" and town_has(st, c, "bazaar"))
+	cities.sort_custom(func(a, c): return a.x < c.x or (a.x == c.x and a.y < c.y))
+	var out := NO_TOWN
+	if not cities.is_empty():
+		var rng := RandomNumberGenerator.new()
+		rng.seed = hash([_seed(st), b, n, "merchant"])
+		out = cities[rng.randi() % cities.size()]
+	if _merchant_cache.size() > 256:
+		_merchant_cache.clear()
+	_merchant_cache[ck] = out
+	return out
+
+## The very rare items the season's travelling merchant brings (3 to 5, one of each; never scrolls or legendary).
+static func merchant_wares(st: Dictionary, n: int, t: Vector2i) -> Array:
+	var pool: Array = []
+	for d in Data.items.values():
+		if str(d.get("rarity", "")) == "very_rare" and Inventory.lootable(d) and not d.has("scroll") and int(d.get("price", 0)) > 0:
+			pool.append(str(d.id))
+	pool.sort()
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([_seed(st), t.x, t.y, n, "wares"])
+	var out: Array = []
+	for i in rng.randi_range(3, 5):
+		if pool.is_empty():
+			break
+		out.append(pool.pop_at(rng.randi() % pool.size()))
+	return out
+
+## Puts this season's travelling merchant's wares in bazaar `sh` of town `t` (or takes last season's away).
+static func season_stock(s: Dictionary, sh: Dictionary, t: Vector2i) -> void:
+	var n := season_no(s)
+	if int(sh.get("vr_season", -1)) == n:
+		return
+	for id in sh.get("vr_items", []):
+		sh.stock.erase(id)
+		sh.qty.erase(id)
+	sh.erase("vr_items")
+	sh.erase("merchant")
+	sh.vr_season = n
+	if season_merchant(s.stream, n, t) != t:
+		return
+	var wares := merchant_wares(s.stream, n, t)
+	for id in wares:
+		if not id in sh.stock:
+			sh.stock.append(id)
+		sh.qty[id] = 1
+	sh.vr_items = wares
+	sh.merchant = true
 
 ## The stock of a pedlar's cart or a hermit's herbs (a site of kind "pitch"): a few common goods picked for the
 ## world seed and the place, a few of each, bought back at 40%.
@@ -3025,9 +3329,23 @@ static func _site_town(st: Dictionary, site: Dictionary) -> Vector2i:
 
 ## How big town `t` is: "village", "town" or "city" (the same every time for a world). The first town is a town;
 ## further out cities grow likelier (10% plus 2.5% a danger level, at most 40%) and villages rarer.
+## Whether town t has a town wall: a city of a people who wall their cities (TownPeoples rule "walls"), unless the DM
+## stamped it with a wall or without one (armory chat 21; a people with a planned layout keeps its own plan).
+static func town_walls(st: Dictionary, t: Vector2i) -> bool:
+	var stamped := PlacePaint.town_at(st, t)
+	var wl := str(stamped.get("walls", "auto")) if not stamped.is_empty() else "auto"
+	if wl == "on":
+		return true
+	if wl == "off":
+		return false
+	return town_size(st, t) == "city" and TownPeoples.has_rule(town_people(st, t), "walls")
+
 static func town_size(st: Dictionary, t: Vector2i) -> String:
 	if t == first_town(st):
 		return "town"
+	var pin := LandPaint.town_pin_at(st, t)
+	if not pin.is_empty() and str(pin.size) != "":
+		return str(pin.size)   # (armory chat 20: kept as it was before the paint; chat 21: a stamped town's size, "" = the generator's pick)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([_seed(st), t.x, t.y, "size"])
 	if _fey(st):
@@ -3083,6 +3401,26 @@ static func town_blocks(st: Dictionary, t: Vector2i, rel: Vector2i) -> Array:
 			var hi: int = houses[qr.randi() % houses.size()]
 			var who: String = others[qr.randi() % others.size()]
 			out[hi] = "%s@%s" % [str(TownPeoples.info(who).quarter), who]
+	# Armory chat 6: with firearms on (a DM switch), a town now and then has a gunsmith in place of a house; cities more often.
+	if Inventory.firearms_on and size in ["town", "city"]:
+		var gr := RandomNumberGenerator.new()
+		gr.seed = hash([_seed(st), t.x, t.y, rel.x, rel.y, "gunsmith"])
+		if gr.randf() < (0.12 if size == "city" else 0.04):
+			for i in out.size():
+				if out[i] == "house":
+					out[i] = "gunsmith"
+					break
+	# Armory chat 29: a siege works in place of a house, in some city chunks and now and then in a dwarf or duergar town
+	# (the forts of the world).
+	var fort := people in ["dwarf", "duergar"]
+	if size == "city" or (fort and size == "town"):
+		var sr := RandomNumberGenerator.new()
+		sr.seed = hash([_seed(st), t.x, t.y, rel.x, rel.y, "siege_works"])
+		if sr.randf() < (0.15 if size == "city" else 0.08):
+			for i in out.size():
+				if out[i] == "house":
+					out[i] = "siege_works"
+					break
 	return out
 
 ## Whether town `t` has a building of kind `kind` ("magic", "bazaar", "smithy"...).
@@ -3093,15 +3431,17 @@ static func town_has(st: Dictionary, t: Vector2i, kind: String) -> bool:
 				return true
 	return false
 
-## The rarest magic town `t` sells: uncommon near the start, rare from danger 5, very rare from danger 10; a
-## village one step lower, a grand bazaar (`bazaar`) one step higher (legendary at danger 10 and beyond).
+## The rarest magic town `t` sells (armory chat 17): common and uncommon in villages and towns (a village near
+## the start only common), rare in a city's curio shop from danger 5 and always in its grand bazaar (`bazaar`).
+## Very rare magic is only at the season's travelling merchant (season_merchant); legendary is never sold.
 static func town_magic_max(st: Dictionary, t: Vector2i, bazaar := false) -> String:
 	var d := _town_danger(st, t)
-	var i := 1 if d < 5 else (2 if d < 10 else 3)
-	if bazaar:
-		i += 1
-	elif town_size(st, t) == "village":
-		i -= 1
+	var size := town_size(st, t)
+	var i := 1
+	if bazaar or (size == "city" and d >= 5):
+		i = 2
+	elif size == "village" and d < 5:
+		i = 0
 	# World generation 6: a people may cap it (halflings sell nothing above uncommon).
 	if not bazaar and peoples_on(st):
 		var cap := TownPeoples.max_rarity(town_people(st, t))
@@ -3197,7 +3537,8 @@ static func scroll_rumour(s: Dictionary, p: Vector2i, sid: String) -> String:
 		return "Nobody here knows that spell."
 	var nm := str(sp.get("name", sid))
 	var lv := int(sp.get("level", 0))
-	if lv >= 9:
+	# Armory chat 17: shops stop at rare magic, so scrolls above 5th level are never sold (hoards and the casters who know them).
+	if lv > int(Inventory.SCROLL_TOP.get("rare", 5)):
 		return "\"A scroll of %s? Magic that strong is never for sale. You'd have to find one.\"" % nm
 	if not Inventory.is_scroll_spell(sp):
 		return "\"Scrolls of %s? Nobody around here sells those.\"" % nm
@@ -3417,7 +3758,10 @@ static func rest_problem(eng: EngineBase, long: bool) -> String:
 			var d: Vector2i = o.pos - p.pos
 			if maxi(absi(d.x), absi(d.y)) <= SIGHT + 4 and eng.los(o, p):
 				return "Not with enemies nearby (%s)." % str(o.name)
-	if long and str(s.stream.get("rest", "safe")) == "inn" and not party.any(func(p): return at_inn(s, p)) and not Sites.at_camp(s):
+	# (Armory chat 27: a shelter the party built, a roof or a lean-to, counts too.)
+	# (Armory chat 28: so does the party's own stronghold, staffed and undamaged.)
+	if long and str(s.stream.get("rest", "safe")) == "inn" and not party.any(func(p): return at_inn(s, p)) and not Sites.at_camp(s) and not MapObjects.BLD.party_sheltered(eng) \
+			and MapObjects.HOLD.party_home(eng).is_empty():
 		return "Long rests are taken at an inn on this map: find a town."
 	return ""
 
@@ -3475,6 +3819,8 @@ static func notes(eng: EngineBase) -> Array:
 				if TownPeoples.has_rule(people, "clan_colour"):
 					var clan := clan_colour(st, t)
 					head += " Its banners are %s: a %s clan." % [str(clan.name), str(clan.name)]
+			if size == "city" and season_merchant(st, season_no(s), t) == t:
+				head += " A travelling merchant with very rare wares has a stall in the grand bazaar this season."
 			out.append("[color=#ffd166][b]%s[/b] No monsters walk these streets.%s[/color]" % [head,
 				(" Here: %s. Walk inside a shop to trade; rest at the inn." % ", ".join(names)) if not names.is_empty() else ""])
 	# A night market walked into by day: shut until evening.
@@ -3504,7 +3850,7 @@ static func notes(eng: EngineBase) -> Array:
 				st.seen_road = str(e.key)
 				var sp: float = _road_nearest(e, wp)[1]
 				var lines := _sign_text(st, _towns_ahead(st, e, sp, true) + _towns_ahead(st, e, sp, false), wp)
-				out.append("[color=#d9c08a]🛣 The road from %s to %s%s.[/color]" % [town_name(st, e.a), town_name(st, e.b), (": " + "; ".join(lines)) if not lines.is_empty() else ""])
+				out.append("[color=#d9c08a]🛣 %s%s.[/color]" % [road_title(st, e), (": " + "; ".join(lines)) if not lines.is_empty() else ""])
 	var was := int(st.get("seen_danger", 1))
 	if dl != was and _fey(st):
 		# The Feywild: the world above's danger at this spot, one more.

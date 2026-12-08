@@ -36,6 +36,9 @@ func run_turn(c: Dictionary) -> void:
 			eng.execute(c.id, "dodge", {})
 		return
 	_command_beast(c)
+	# Armory chat 29 (poll): a creature beside a siege engine of its own side works it, and stays at its post.
+	if MapObjects.SIEGE.ai_turn(eng, c):
+		return
 	if use_resources:
 		_pre_buffs(c)
 	for a in eng.get_actions(c):
@@ -448,6 +451,9 @@ func _target_value(c: Dictionary, t: Dictionary, dmg: float) -> float:
 		v += 6.0
 	if t.kind == "pc" and t.hp <= 0:
 		return 0.5  # don't waste attacks on downed characters (mostly)
+	# Libram of Souls and Flesh (armory chat 17): an undead takes the wizard for one of its own.
+	if Inventory.FN.ai_ignores(c, t):
+		return 0.0
 	# Sanctuary: the attack only happens if the attacker passes its WIS save.
 	for e in t.effects:
 		if e.get("tag", "") == "sanctuary" and eng.hostile(c, t):
