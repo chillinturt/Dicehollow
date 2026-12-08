@@ -2743,6 +2743,11 @@ func get_actions(c: Dictionary) -> Array:
 	out.append(_act("help_check", "Help (check)", "basic", "action", "ally_other", 5,
 		"Help an ally within 5 ft with a task: its next ability check has advantage%s." % (" (made before your next turn)" if s.in_combat else ""), {"cat": "basic"}))
 	out.append(_act("hide", "Hide", "basic", lim, "self", 0, "Out of every enemy's clear sight (heavily obscured, three-quarters cover or more, or out of view), make a Stealth check against their passive Perception to become hidden. The roll stands until you're found.", {"cat": "basic"}))
+	# Taking your time (DMG p.237, Multiple Ability Checks): out of a fight, with nobody watching, ten times the
+	# time (a minute) succeeds as well as a try can, so the Stealth total counts the d20 as a 20.
+	if not s.in_combat:
+		out.append(_act("hide_careful", "Hide carefully (1 min)", "basic", "action", "self", 0,
+			"The whole party, summons and companions included, takes a minute to find the best spots: each Stealth total counts the d20 as a 20 (yours is %d), as if every one tried until it came up. Only out of a fight; anyone an enemy is watching, or who has nowhere to hide, stays as they are. The minute passes on the clock." % careful_hide_total(c), {"cat": "basic"}))
 	# Ready (PHB p.193): an attack or a spell held back until a trigger, answered with the reaction.
 	out.append(_ready_action(c, out))
 	# Guidance added by hand to the check just made (with the question switched off, roll until a good one).
@@ -2833,6 +2838,14 @@ func get_actions(c: Dictionary) -> Array:
 			if hb != " ":
 				a.enabled = false
 				a.reason = hb.strip_edges()
+	for a in out:
+		if a.enabled and str(a.id) == "hide_careful":
+			var cb: String = careful_hide_block(c)
+			if cb != "" and not careful_hide_group(c).go.is_empty():
+				cb = ""   # you can't do better, but someone in the party can
+			if cb != "":
+				a.enabled = false
+				a.reason = cb
 	# Economy & incapacitation. An incapacitated creature can't take actions, bonus actions or
 	# reactions, free features included; it can still stand up if it has the movement.
 	for a in out:
@@ -3008,6 +3021,8 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 	var dc: int = int(o.get("dc", 0))
 	var vs: int = int(o.get("vs", -1))
 	var hidden: bool = bool(o.get("hidden", false))
+	# Taking ten times the time (DMG p.237): the d20 counts as a 20, so nothing is rolled or spent on it.
+	var t20: bool = bool(o.get("take20", false))
 	var show_dc: bool = bool(o.get("show_dc", true))
 	var label: String = str(o.get("label", skill.replace("_", " ").capitalize() if skill != "" else ab.to_upper()))
 	var against: Dictionary = o.get("against", {})
@@ -3080,7 +3095,7 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 		c.turn.erase("elegant")
 		has_adv = true
 		why.append("Elegant Maneuver: adv")
-	if c.get("effects", []).any(func(e): return e.get("tag", "") == "help_check"):
+	if not t20 and c.get("effects", []).any(func(e): return e.get("tag", "") == "help_check"):
 		has_adv = true
 		why.append("helped: adv")
 		var helper: Dictionary = C(str(c.effects.filter(func(e): return e.get("tag", "") == "help_check")[0].get("src", "")))
@@ -3088,7 +3103,7 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 		if not helper.is_empty():
 			log_line("  %s has help from %s: advantage." % [nm(c), nm(helper)])
 	# Silvery Barbs' gift: advantage on the next attack roll, ability check or saving throw.
-	if c.get("effects", []).any(func(e): return e.get("one_roll", false)):
+	if not t20 and c.get("effects", []).any(func(e): return e.get("one_roll", false)):
 		has_adv = true
 		remove_effects_where(c, func(e): return e.get("one_roll", false))
 	if exhaustion(c) >= 1 or has_cond(c, "poisoned") or has_cond(c, "frightened"):
@@ -3097,14 +3112,16 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 	elif ab in ["str", "dex", "con"] and Inventory.encumbrance_of(s, c).get("dis", false):
 		has_dis = true
 		why.append("heavy load: dis")
-	if not hidden and spend_inspiration(c, label.to_lower() + " check"):
+	if not hidden and not t20 and spend_inspiration(c, label.to_lower() + " check"):
 		has_adv = true
 	var adv: int = 1 if has_adv and not has_dis else (-1 if has_dis and not has_adv else 0)
 	# Drunkard's Luck (Drunken Master 11th): 2 ki cancel the disadvantage.
+	if t20:
+		adv = 0
 	if adv < 0 and not hidden and drunkards_luck(c, "%s makes a %s check with disadvantage." % [str(c.get("name", "?")), label], false):
 		adv = 0
 	# --- the roll
-	var r: Dictionary = Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
+	var r: Dictionary = {"roll": 20, "rolls": [20]} if t20 else Dice.roll_d20(adv, c.get("tags", {}).has("halfling_lucky"))
 	if (skill != "" or tool != "") and c.get("features", {}).has("reliable_talent") and int(r.roll) < 10 and (prof if tool != "" else skill_proficient(c, skill)):
 		r = {"roll": 10, "rolls": [10]}
 	# Silver Tongue (College of Eloquence 3rd): on a Persuasion or Deception check a d20 of 9 or lower counts as a 10.
@@ -3123,7 +3140,7 @@ func ability_check(c: Dictionary, o: Dictionary) -> Dictionary:
 		tot = maxi(tot, int(c.get("scores", {}).get("str", 10)))
 	var known: bool = dc > 0 or vs >= 0
 	var target: int = dc if dc > 0 else vs + 1
-	if not hidden:
+	if not hidden and not t20:
 		# Silvery Barbs (an enemy's reaction) on a success it can see: reroll, keep the lower d20.
 		# An automatic caster spends it on a contest, or in a fight on a check that only just succeeded.
 		if known and tot >= target and _silvery_barbs(c, against, 60, not against.is_empty() or (bool(s.get("in_combat", false)) and tot - target < 5),
@@ -4973,6 +4990,8 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array, cell_v = null) -> void
 			if c.has("last_check"):
 				c.last_check.hide = true
 			_resolve_hide(c, int(hs.total), str(hs.note))
+		"hide_careful":
+			hide_carefully(c)
 		"use_guidance":
 			use_guidance_on_last(c)
 
@@ -4995,6 +5014,66 @@ func hide_block(c: Dictionary) -> String:
 		if not o.is_empty() and conscious(o) and hostile(o, c) and keeps_track(o, c):
 			return "%s noticed you and is watching where you are: get out of its sight first" % nm(o)
 	return ""
+
+## The Stealth total a careful hide gives `c`: the d20 counted as a 20, plus the usual bonus (Pass without Trace...).
+func careful_hide_total(c: Dictionary) -> int:
+	return 20 + skill_bonus(c, "stealth")
+
+## Why `c` can't hide carefully now ("" when it can): only out of a fight, from somewhere it could hide (hide_block),
+## with no enemy keeping track of it (failing would cost something then, DMG p.237), and not when it's already
+## hidden at least that well.
+func careful_hide_block(c: Dictionary) -> String:
+	if s.in_combat:
+		return "Not in a fight: there's no time to take"
+	var ht: int = careful_hide_total(c)
+	if c.get("hidden", false) and c.has("hide_total"):
+		if int(c.hide_total) >= ht:
+			return "Already hidden with Stealth %d: taking your time can't beat that" % int(c.hide_total)
+	else:
+		var hb: String = hide_block(c)
+		if hb != "":
+			return hb
+	for o in enemies_of(c):
+		if conscious(o) and keeps_track(o, c):
+			return "%s can see where you are: get out of its sight before you take your time" % nm(o)
+	return ""
+
+## Who a careful hide by `c` takes along: every conscious ally on its side and in its space (the party, summons,
+## familiars, companions, mounts), `c` first. {"go": [creatures that can hide carefully], "skip": {id: why not}}.
+func careful_hide_group(c: Dictionary) -> Dictionary:
+	var go: Array = []
+	var skip: Dictionary = {}
+	var group: Array = [c]
+	for o in allies_of(c, false):
+		if conscious(o) and same_space(c, o):
+			group.append(o)
+	for o in group:
+		var why: String = careful_hide_block(o)
+		if why == "":
+			go.append(o)
+		else:
+			skip[o.id] = why
+	return {"go": go, "skip": skip}
+
+## Hide carefully: the whole party takes the same minute (a rest in progress books it for each), then every one
+## that can hide makes its Stealth check with the d20 counted as a 20. One press, everybody ready.
+func hide_carefully(c: Dictionary) -> void:
+	var g: Dictionary = careful_hide_group(c)
+	if g.go.is_empty():
+		return
+	pass_time(10)
+	log_line("%s takes a minute to hide carefully%s." % [nm(c), " with the party" if g.go.size() + g.skip.size() > 1 else ""])
+	for o in g.go:
+		_rest_spend(o, 60, "hiding carefully")
+		var r: Dictionary = ability_check(o, {"skill": "stealth", "label": "Stealth (careful)", "take20": true, "log": false, "dice": o.id == c.id})
+		if o.has("last_check"):
+			o.last_check.hide = true
+		o.hidden = false   # a fresh try: the new total replaces the old one
+		_resolve_hide(o, int(r.total), " (took a minute: d20 as 20)")
+	for oid in g.skip.keys():
+		if str(g.skip[oid]).begins_with("Already hidden"):
+			continue
+		log_line("  %s stays as they are: %s." % [nm(C(str(oid))), str(g.skip[oid])])
 
 ## Whether `o` still perceives where `t` is (a line of sight, not blinded, not darkness, fog or invisibility in
 ## the way): cover alone doesn't make a creature that spotted you lose track of you.
@@ -12707,7 +12786,7 @@ func _gate_beast_companion(c: Dictionary, out: Array) -> void:
 		if attackish and cmd != "attack":
 			a.enabled = false
 			a.reason = "Waits for %s to command an attack" % boss
-		elif a.id in ["dash", "disengage", "help", "help_check", "hide"] and cmd == "":
+		elif a.id in ["dash", "disengage", "help", "help_check", "hide", "hide_careful"] and cmd == "":
 			a.enabled = false
 			a.reason = "Waits for %s's command (it can still move and Dodge)" % boss
 

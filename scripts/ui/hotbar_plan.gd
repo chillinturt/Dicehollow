@@ -16,7 +16,7 @@ extends RefCounted
 const GROUPS := {
 	"dash": "dash", "b_dash": "dash", "er_dash": "dash",
 	"disengage": "disengage", "b_disengage": "disengage",
-	"hide": "hide", "b_hide": "hide",
+	"hide": "hide", "b_hide": "hide", "hide_careful": "hide",
 	"help": "help", "help_check": "help",
 	"shove_prone": "shove", "shove_push": "shove",
 	# Armory chat 26: digging, one Build entry (only for a character carrying a shovel or a miner's pick).
@@ -42,6 +42,7 @@ const BAR_ITEMS := ["inv:drink:", "inv:kit:", "inv:throw:", "inv:bolt:", "inv:br
 const BAR_TOGGLES := ["use_insp"]
 ## Labels for the choice a press of Help or Shove asks.
 const CHOICE_LABELS := {"help": "Help with an attack", "help_check": "Help with a check",
+	"hide_careful": "Hide carefully: the whole party takes a minute, every d20 counts as a 20",
 	"shove_prone": "Knock prone", "shove_push": "Push away",
 	"bld_dig": "Dig (a hole, deeper, a tunnel, or dig up a cache)", "bld_shaft": "Dig a shaft down to the Underdark", "bld_fill": "Fill in a hole (or bury a cache)",
 	"bld_cover": "Cover a pit (a hidden trap)", "bld_bury": "Bury a cache",
@@ -152,8 +153,9 @@ static func _merge(e: Dictionary) -> void:
 		e.pick = on[0] if on.size() >= 1 else {}
 		e.split = false
 	else:
-		# Bonus copies first, then the action (or Haste's action).
-		vs.sort_custom(func(x, y): return (0 if str(x.cost) == "bonus" else 1) < (0 if str(y.cost) == "bonus" else 1))
+		# Bonus copies first, then the action (or Haste's action). Out of a fight Hide carefully comes before both:
+		# a press takes the minute and counts the d20 as a 20, the ▾ still rolls a quick Hide.
+		vs.sort_custom(func(x, y): return _rank(x) < _rank(y))
 		var on2: Array = vs.filter(func(v): return v.enabled)
 		e.pick = on2[0] if not on2.is_empty() else {}
 		e.choose = false
@@ -168,6 +170,11 @@ static func _merge(e: Dictionary) -> void:
 		shown.enabled = false
 	e.a = shown
 
+static func _rank(a: Dictionary) -> int:
+	if str(a.id) == "hide_careful":
+		return 0
+	return 1 if str(a.cost) == "bonus" else 2
+
 static func _merged_desc(e: Dictionary) -> String:
 	var vs: Array = e.variants
 	var g: String = str(e.id)
@@ -176,8 +183,12 @@ static func _merged_desc(e: Dictionary) -> String:
 		for v in vs:
 			parts.append("%s: %s" % [str(CHOICE_LABELS.get(str(v.id), v.name)), str(v.desc)])
 		return "\n".join(parts)
-	var base: Array = vs.filter(func(v): return str(v.cost) != "bonus")
+	var base: Array = vs.filter(func(v): return str(v.cost) != "bonus" and str(v.id) != "hide_careful")
 	var desc: String = str((base[0] if not base.is_empty() else vs[0]).desc)
+	var careful: Array = vs.filter(func(v): return str(v.id) == "hide_careful")
+	if not careful.is_empty() and careful[0].enabled:
+		return str(careful[0].desc) + "
+Press ▾ to roll a quick Hide instead."
 	var bonus: Array = vs.filter(func(v): return str(v.cost) == "bonus")
 	if not bonus.is_empty():
 		desc += "\nUses your bonus action (%s) while it is free, so your action stays for an attack; then your action. Press ▾ to spend your action instead." % str(bonus[0].name)
