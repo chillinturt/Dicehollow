@@ -3649,12 +3649,14 @@ static func tick(eng: EngineBase) -> Dictionary:
 		return {}
 	var party := _party(eng)
 	var foes := _foes(eng)
-	# A monster's hit points as of the last look: losing some means someone attacked it.
+	# A monster's hit points as of the last look: losing some means someone attacked it. So does being shot at
+	# or made to save by a party creature, hit or miss (EngineBase.adv_struck).
 	var hurt := {}
 	for o in foes:
-		if int(o.hp) < int(o.get("adv_hp", o.hp)):
+		if int(o.hp) < int(o.get("adv_hp", o.hp)) or o.get("adv_struck", false):
 			hurt[o.id] = true
 		o.adv_hp = int(o.hp)
+		o.erase("adv_struck")
 	if s.get("in_combat", false):
 		if not s.get("fight_only", false):
 			return {}

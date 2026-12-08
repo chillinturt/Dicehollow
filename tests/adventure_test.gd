@@ -263,6 +263,18 @@ func _fights() -> void:
 	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
 	check(st.in_combat and hero.id in st.order and friend.id in st.order, "an ally near the fight's start is in it from the start")
 	Session.request({"type": "dm_end_combat"})
+	# A miss gives the archer away too: an attack roll alone (no damage dealt) starts the fight.
+	var hp_before := int(blind.hp)
+	Session.engine.roll_attack(hero, blind, {"to_hit": -50, "melee": false, "range": 80, "long_range": 320})
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(int(blind.hp) == hp_before and st.in_combat and blind.id in st.order, "a missed shot starts the fight")
+	check(not blind.has("adv_struck"), "the attacked mark is cleared after the look")
+	Session.request({"type": "dm_end_combat"})
+	# A save forced by a party creature counts the same.
+	Session.engine.saving_throw(blind, "dex", 1, hero)
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(st.in_combat and blind.id in st.order, "forcing a save on a monster starts the fight")
+	Session.request({"type": "dm_end_combat"})
 	# Slain in one shot before any fight starts: the experience still comes, once, shared by the party.
 	_clear_monsters()
 	var sniped := _goblin(hero.pos + Vector2i(5, 0), "F")

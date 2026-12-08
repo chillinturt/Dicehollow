@@ -116,6 +116,13 @@ func nm(c: Dictionary) -> String:
 	return "[color=%s]%s[/color]" % [col, c.get("name", "?")]
 
 ## Enemies Abound: `a` regards every other creature as an enemy.
+## Adventure mode: a party creature attacked enemy `t` or forced a save on it, hit or miss. Adventure.tick reads
+## the mark after the request and starts the fight (or brings its group into the one under way), even when
+## nothing was hurt: a missed arrow gives the archer away as surely as a hit.
+func adv_struck(a: Dictionary, t: Dictionary) -> void:
+	if str(a.get("team", "")) == "party" and str(t.get("team", "")) == "enemy" and Adventure.on(s):
+		t["adv_struck"] = true
+
 func hostile(a: Dictionary, b: Dictionary) -> bool:
 	return a.team != b.team or (a.get("id", "") != b.get("id", "") and _sees_all_as_enemies(a))
 
@@ -2097,6 +2104,8 @@ func best_save(t: Dictionary, abilities: Array) -> String:
 
 ## Returns true on success. src may be {} for environmental effects.
 func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts := {}) -> bool:
+	if not src.is_empty():
+		adv_struck(src, t)
 	var spell: bool = opts.get("spell", false)
 	var magic: bool = spell or opts.get("magic", false)
 	if ability in ["str", "dex"]:
@@ -2881,6 +2890,7 @@ func roll_attack(a: Dictionary, t: Dictionary, atk: Dictionary, opts := {}) -> D
 	if aimed.is_empty():
 		return {"hit": false, "crit": false, "nat": 0, "total": 0, "ac": eff_ac(t), "adv": 0, "sanctuary": true, "target": t}
 	t = aimed
+	adv_struck(a, t)
 	_break_sanctuary(a, t)
 	duel_turns_on(a, t, "attacked")
 	if hostile(a, t) and not opts.get("fixed_target", false) and temporal_shunt(a, t, 0):
