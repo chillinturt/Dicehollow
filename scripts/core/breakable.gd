@@ -204,14 +204,16 @@ static func area_walls(eng: EngineBase, cells: Array) -> Array:
 	return out
 
 ## Every wall square within ft of square `center` (Earthquake shakes the ground under walls the caster can't see).
-static func radius_walls(eng: EngineBase, center: Vector2i, ft: int) -> Array:
+## corner: centre is the grid intersection on that square's top-left corner (a point-aimed sphere, DMG p.251).
+static func radius_walls(eng: EngineBase, center: Vector2i, ft: int, corner := false) -> Array:
 	var out: Array = []
-	var r := float(ft) / 5.0
-	var n := int(r) + 1
-	for y in range(center.y - n, center.y + n + 1):
-		for x in range(center.x - n, center.x + n + 1):
+	# Squares within ft the grid way (diagonals 5 ft), so the shaken ground is a square.
+	var n := ft / 5
+	var hi := n - 1 if corner else n
+	for y in range(center.y - n, center.y + hi + 1):
+		for x in range(center.x - n, center.x + hi + 1):
 			var p := Vector2i(x, y)
-			if eng.in_bounds(p) and eng.cell(p) == WALL and Vector2(p - center).length() <= r + 0.01:
+			if eng.in_bounds(p) and eng.cell(p) == WALL:
 				out.append(p)
 	return out
 

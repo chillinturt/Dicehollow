@@ -3630,9 +3630,10 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 					out.append(eng._act("inv:zone:" + uid, "Scatter %s%s" % [nm, cnt], "object", "action", "point", 5, str(d.get("desc", "")),
 						{"cat": "basic", "uid": uid, "area": ZONES[str(use.zone)].area}))
 				"burst":
-					# Bombs and gunpowder (DMG): an explosion at a point, a Dexterity save for half.
+					# Bombs and gunpowder (DMG): an explosion at a point, a Dexterity save for half. A thrown or set
+					# explosive lies in one square, so "within 5 ft of it" is measured from that square ("at": "square").
 					out.append(eng._act("inv:burst:" + uid, ("Light %s" if str(d.id) != "bomb" else "Throw %s") % nm + cnt, "object", "action", "point", int(use.get("range", 20)), str(d.get("desc", "")),
-						{"cat": "basic", "uid": uid, "area": {"shape": "sphere", "size": int(use.get("radius", 5))}}))
+						{"cat": "basic", "uid": uid, "area": {"shape": "sphere", "size": int(use.get("radius", 5)), "at": "square"}}))
 				"net":
 					out.append(eng._act("inv:net:" + uid, "Throw Net%s" % cnt, "object", "action", "enemy", int(use.get("long_range", 15)),
 						"%s (Ranged attack %s.)" % [str(d.get("desc", "")), Rules.fmt_mod(_net_to_hit(c))], {"cat": "basic", "uid": uid}))
@@ -3685,7 +3686,7 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 					out.append(om)
 				"bead":
 					out.append(eng._act("inv:bead:" + uid, "Throw %s%s" % [nm, cnt], "object", "action", "point", int(use.get("range", 60)), dsc,
-						{"cat": "attack", "uid": uid, "area": {"shape": "sphere", "size": int(use.get("radius", 10))}}))
+						{"cat": "attack", "uid": uid, "area": {"shape": "sphere", "size": int(use.get("radius", 10)), "at": "square"}}))
 				"pigments":
 					var left := int(e.get("charges", 0))
 					var pa0 := eng._act("inv:paint:" + uid, "Paint with %s (%d sq ft left)" % [nm, left], "object", "free", "point", 5, dsc, {"cat": "basic", "uid": uid})
@@ -4678,7 +4679,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			if eng.s.in_combat:
 				eng.pay(c, "action")
 			take(c, str(e.uid), 1)
-			var bcells: Array = eng.area_cells(c, {"shape": "sphere", "size": int(bu.get("radius", 5))}, cell, false)
+			var bcells: Array = eng.area_cells(c, {"shape": "sphere", "size": int(bu.get("radius", 5)), "at": "square"}, cell, false)
 			eng.log_line("%s %s." % [eng.nm(c), str(bu.get("verb", "sets off an explosive"))])
 			eng.fx("bolt", c.pos, cell, "#ff8a2a", bcells, "fire")
 			for o in eng.all_combatants():
@@ -5110,7 +5111,7 @@ static func _empty_pigments(eng: CombatEngine, c: Dictionary, e: Dictionary) -> 
 ## inside are shut in a sphere of force for a minute (effect tag "force_sphere", shared "sphere" id: nothing passes
 ## its wall, see EngineBase.sphere_of), the rest are pushed out of it.
 static func _bead_of_force(eng: CombatEngine, c: Dictionary, u: Dictionary, cell: Vector2i) -> void:
-	var cells: Array = eng.area_cells(c, {"shape": "sphere", "size": int(u.get("radius", 10))}, cell, false)
+	var cells: Array = eng.area_cells(c, {"shape": "sphere", "size": int(u.get("radius", 10)), "at": "square"}, cell, false)
 	var sid := eng.new_id("sph")
 	eng.log_line("%s throws a bead of force: it bursts, and a shimmering sphere snaps into place." % eng.nm(c))
 	eng.fx("burst", c.pos, cell, "#b8c8ff", cells, "")

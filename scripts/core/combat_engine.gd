@@ -279,7 +279,7 @@ func begin_turn(c: Dictionary) -> void:
 	for z in s.zones.duplicate():
 		if str(z.get("spell", "")) == "earthquake" and str(z.get("src", "")) == str(c.id) and not z.get("hidden", false):
 			var zc = z.get("center", null)
-			var qw: Array = MapObjects.BRK.radius_walls(self, zc, int(z.get("area", {}).get("size", 100))) if zc is Vector2i else []
+			var qw: Array = MapObjects.BRK.radius_walls(self, zc, int(z.get("area", {}).get("size", 100)), corner_area(z.get("area", {}))) if zc is Vector2i else []
 			MapObjects.BRK.quake(self, c, z.get("cells", []) + qw, int(z.get("dc", 10)))
 	c.acted = true
 	c.turn_round = int(s.round)
@@ -1334,7 +1334,7 @@ func _resolve_area_effect(src: Dictionary, t: Dictionary, data: Dictionary, dc: 
 	if not ok and alive(t):
 		var center: Vector2 = center_of(src) if src.has("pos") else Vector2(t.pos)
 		if zone.has("center") and zone.center is Vector2i:
-			center = Vector2(zone.center) + Vector2(0.5, 0.5)
+			center = Vector2(zone.center) if corner_area(zone.get("area", {}), bool(zone.get("self_area", false))) else Vector2(zone.center) + Vector2(0.5, 0.5)
 		_forced_move(src, t, data, center, upl)
 		# Stinking Cloud: the creature spends its action retching.
 		if data.get("lose_action", false) and is_current(t) and t.get("turn", {}).has("action"):
@@ -1493,7 +1493,7 @@ func _flee(t: Dictionary, from: Dictionary) -> void:
 ## A burst of damage around a cell (Ice Knife's shards, Hail of Thorns, Lightning Arrow):
 ## {radius, save, half_on_save, damage: [...], upcast: dice per slot level}.
 func _burst(c: Dictionary, spell_id: String, at: Vector2i, data: Dictionary, dc: int, upl: int) -> void:
-	var cells = area_cells(c, {"shape": "sphere", "size": int(data.get("radius", 5))}, at, false)
+	var cells = area_cells(c, {"shape": "sphere", "size": int(data.get("radius", 5)), "at": "square"}, at, false)
 	fx("area", at, at, _dmg_color(data.get("damage", [{"type": "force"}])), cells, _dmg_sfx(data.get("damage", [])))
 	# The burst's damage is rolled once for every creature it catches.
 	var rolls: Array = []
@@ -2767,6 +2767,18 @@ func get_actions(c: Dictionary) -> Array:
 			st.enabled = false
 			st.reason = "Not enough movement (needs %d ft)" % stand_cost(c) if eff_speed(c) > 0 else "Your speed is 0"
 		out.append(st)
+	elif c.hp > 0:
+		# Dropping prone (PHB p.190-191): costs no speed and no action, any time on your turn.
+		var dp = _act("drop_prone", "Drop Prone", "basic", "free", "self", 0,
+			"Drop prone for free (no speed used). Ranged attacks against you have disadvantage and melee attacks from within 5 ft have advantage. Standing up again costs half your speed (%d ft)." % stand_cost(c),
+			{"cat": "basic"})
+		if c.has("mount"):
+			dp.enabled = false
+			dp.reason = "Dismount first"
+		elif in_rope(c):
+			dp.enabled = false
+			dp.reason = "Drop out of the Rope Trick first"
+		out.append(dp)
 	# Rope Trick: the entrance stays open, so creatures climb in and drop out as they like.
 	if in_rope(c):
 		out.append(_act("rope_out", "Drop Down", "basic", "free", "self", 0, "Drop out of the Rope Trick space to the ground under the rope (no movement cost; moving does it too). Attacks and spells can't cross the entrance, so come out to use them.", {"cat": "basic"}))
@@ -4677,18 +4689,18 @@ func _execute(c: Dictionary, aid: String, params: Dictionary) -> bool:
 			log_line("[color=#888]A %s can only live in water, and there is no water near that point.[/color]" % str(wf.get("name", "creature")).to_lower())
 			return false
 	var from_dup: bool = a.kind == "spell" and a.target == "point" and _cast_from_duplicate(c, cellp, int(a.range), {})
-	if not from_dup and a.kind == "spell" and a.target == "point" and ((int(a.range) > 0 and dist_to_cell(c, cellp) > int(a.range)) or not los_cells(c.pos, cellp)) and _cast_from_mind(c, a, cellp, {}):
+	if not from_dup and a.kind == "spell" and a.target == "point" and ((int(a.range) > 0 and dist_to_point(c, cellp, aim_area(a)) > int(a.range)) or not los_to_point(c.pos, cellp, aim_area(a))) and _cast_from_mind(c, a, cellp, {}):
 		from_dup = true
 		_via_mind = true
-	if not from_dup and a.kind == "spell" and a.target == "point" and ((int(a.range) > 0 and dist_to_cell(c, cellp) > int(a.range)) or not los_cells(c.pos, cellp)) and _cast_from_spirit(c, a, cellp, {}):
+	if not from_dup and a.kind == "spell" and a.target == "point" and ((int(a.range) > 0 and dist_to_point(c, cellp, aim_area(a)) > int(a.range)) or not los_to_point(c.pos, cellp, aim_area(a))) and _cast_from_spirit(c, a, cellp, {}):
 		from_dup = true
 		_via_spirit = true
 	if a.get("no_los", false):
 		from_dup = true   # the action checks its own reach (moving the Manifest Mind)
-	if a.target == "point" and int(a.range) > 0 and dist_to_cell(c, cellp) > int(a.range) and not from_dup:
+	if a.target == "point" and int(a.range) > 0 and dist_to_point(c, cellp, aim_area(a)) > int(a.range) and not from_dup:
 		log_line("[color=#888]That point is out of range.[/color]")
 		return false
-	if a.target == "point" and not los_cells(c.pos, cellp) and not from_dup:
+	if a.target == "point" and not los_to_point(c.pos, cellp, aim_area(a)) and not from_dup:
 		log_line("[color=#888]No line of sight to that point.[/color]")
 		return false
 	# Mighty Fortress: refuse a point it can't rise on before the slot and the 500 gp go.
@@ -4931,6 +4943,11 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array, cell_v = null) -> void
 			log_line("%s dashes." % nm(c))
 		"stand":
 			stand_up(c)
+		"drop_prone":
+			if not has_cond(c, "prone"):
+				add_effect(c, {"name": "Prone", "cond": "prone", "src": c.id, "rounds": 9999, "tick_cid": "none"})
+				log_line("%s drops prone." % nm(c))
+				sync_move(c)
 		"rope_in":
 			enter_rope(c, rope_for(c))
 		"rope_out":
@@ -6806,7 +6823,9 @@ func _repeat_actions(c: Dictionary) -> Array:
 		if rp.get("stack", false) and int(e.get("rounds", 0)) > 600:
 			desc += " Spoils in about %d hours." % (int(e.rounds) / 600)
 		var a = _act("rp:" + str(e.eid), str(rp.get("label", sp.name)), "feature", str(rp.get("cost", "action")), tgt, rng, desc,
-			{"cat": "spell", "eid": e.eid, "area": sub.get("area", {}), "max_targets": int(sub.get("max_targets", 1)), "repeat": true, "spell": sp.id})
+			{"cat": "spell", "eid": e.eid, "area": sub.get("area", {}), "max_targets": int(sub.get("max_targets", 1)), "repeat": true, "spell": sp.id,
+			# Moving a zone: the UI previews and snaps it like the spell's own area (a corner for spheres).
+			"zone_area": sp.get("combat", {}).get("area", {}) if sub.get("move_zone", false) else {}})
 		if tgt == "self" and sub.get("area", {}).is_empty():
 			a.target = "self"
 		if s.in_combat and not rp.get("same_turn", false) and int(e.get("cast_serial", -1)) == int(c.get("turn", {}).get("serial", -2)):
@@ -7515,7 +7534,7 @@ func _spell_zone(c: Dictionary, sp: Dictionary, cbd: Dictionary, ctx: Dictionary
 	log_line("  %s fills the area." % sp.name)
 	# Armory chat 25: Earthquake shakes every structure in its area (Breakable.quake), now and on each of the caster's turns.
 	if str(sp.get("id", "")) == "earthquake":
-		MapObjects.BRK.quake(self, c, cells + MapObjects.BRK.radius_walls(self, ctx.cell, int(cbd.get("area", {}).get("size", 100))), int(ctx.dc))
+		MapObjects.BRK.quake(self, c, cells + MapObjects.BRK.radius_walls(self, ctx.cell, int(cbd.get("area", {}).get("size", 100)), corner_area(cbd.get("area", {}))), int(ctx.dc))
 
 ## Spells you keep using on later turns (Witch Bolt's action, Heat Metal's bonus action): remember the
 ## target on the caster's concentration, so the action is offered until the spell ends.
@@ -13496,7 +13515,7 @@ func _art_sorc_feature(c: Dictionary, a: Dictionary, t: Dictionary, cellp: Vecto
 			var cn: Dictionary = creature_at(cellp)
 			var cdc: int = int(caster_entry(c, "artificer").get("dc", best_spell_dc(c)))
 			log_line("[color=#ffb347]%s detonates the %s![/color]" % [nm(c), str(cn.name)])
-			fx("burst", cn.pos, cn.pos, "#ffb347", area_cells(cn, {"shape": "sphere", "size": 20}, cn.pos, false), "boom")
+			fx("burst", cn.pos, cn.pos, "#ffb347", area_cells(cn, {"shape": "sphere", "size": 20, "at": "square"}, cn.pos, false), "boom")
 			var hit: Array = all_combatants().filter(func(o): return o.id != cn.id and alive(o) and o.has("pos") and dist(o, cn) <= 20)
 			_vanish(cn, "")
 			for o in hit:
@@ -14877,13 +14896,13 @@ func symbol_activate(o: Dictionary, by: Dictionary) -> void:
 	for dx in range(-SYMBOL_REACH, SYMBOL_REACH + 1):
 		for dy in range(-SYMBOL_REACH, SYMBOL_REACH + 1):
 			var q: Vector2i = o.pos + Vector2i(dx, dy)
-			if in_bounds(q) and cell(q) != WALL and Vector2(dx, dy).length() <= SYMBOL_REACH + 0.5:
+			if in_bounds(q) and cell(q) != WALL:
 				cells.append(q)
 	fx("burst", o.pos, o.pos, str(info.color), cells, "")
 	log_line("[color=#c9a0ff]  The symbol of %s blazes: 60 ft around it are caught for 10 minutes (%s, DC %d %s save).[/color]" % [kind, str(info.text), int(o.get("dc", 15)), str(info.save).to_upper()])
 	var z := {"zid": new_id("z"), "src": str(o.get("by", "")), "spell": "symbol", "name": "Symbol (%s)" % str(info.name), "cells": cells,
 		"data": {"trigger": "end_turn", "symbol": kind, "save": str(info.save)}, "dc": int(o.get("dc", 15)), "upl": 0, "conc": false,
-		"rounds": SYMBOL_ROUNDS, "color": str(info.color), "center": o.pos, "area": {"shape": "sphere", "size": 60}}
+		"rounds": SYMBOL_ROUNDS, "color": str(info.color), "center": o.pos, "area": {"shape": "sphere", "size": 60, "at": "square"}}
 	s.zones.append(z)
 	var src: Dictionary = C(str(o.get("by", "")))
 	for t in all_combatants():

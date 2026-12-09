@@ -270,8 +270,8 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			if combat:
 				eng.pay(c, "action")
 			spend(eng, c, e, 1)
-			var zc: Array = eng.area_cells(c, {"shape": "sphere", "size": 30}, c.pos, false)
-			eng.s.zones.append({"zid": eng.new_id("z"), "src": c.id, "spell": "", "name": "Insect swarm", "cells": zc, "center": c.pos, "area": {"shape": "sphere", "size": 30},
+			var zc: Array = eng.area_cells(c, {"shape": "sphere", "size": 30, "at": "square"}, c.pos, false)
+			eng.s.zones.append({"zid": eng.new_id("z"), "src": c.id, "spell": "", "name": "Insect swarm", "cells": zc, "center": c.pos, "area": {"shape": "sphere", "size": 30, "at": "square"},
 				"data": {"trigger": "none", "obscure": "fog"}, "dc": 0, "upl": 0, "conc": false, "rounds": 100, "color": "#8a9a5a", "item": true})
 			eng.fx("burst", c.pos, c.pos, "#8a9a5a", zc, "buff")
 			eng.log_line("%s raps the staff: a humming swarm of insects fills 30 feet around them for 10 minutes, heavily obscuring it (%s)." % [eng.nm(c), _left(e)])
@@ -511,7 +511,7 @@ static func retributive_strike(eng: CombatEngine, c: Dictionary, e: Dictionary, 
 	var nm := Inventory.display_name(e)
 	Inventory.take(c, str(e.uid), 1)
 	c.gear_dirty = true
-	eng.fx("burst", at.pos, at.pos, "#ffffff", eng.area_cells(at, {"shape": "sphere", "size": 30}, at.pos, false), "fire")
+	eng.fx("burst", at.pos, at.pos, "#ffffff", eng.area_cells(at, {"shape": "sphere", "size": 30, "at": "square"}, at.pos, false), "fire")
 	eng.log_line("[color=#ffd166]%s breaks the %s: %s of magic explode outward in a 30-foot sphere![/color]" % [eng.nm(c), nm, _plural(n, "charge")])
 	var away := planes_next == 1 if planes_next > 0 else randf() < 0.5
 	planes_next = 0
@@ -851,7 +851,7 @@ static func _gems(eng: CombatEngine, c: Dictionary, at: Vector2i) -> void:
 		eng.log_line("  The gems scatter on the ground (%d gp worth, there to be picked up)." % n)
 
 static func _shimmer(eng: CombatEngine, c: Dictionary) -> void:
-	eng.fx("burst", c.pos, c.pos, "#ffe8ff", eng.area_cells(c, {"shape": "sphere", "size": 30}, c.pos, false), "buff")
+	eng.fx("burst", c.pos, c.pos, "#ffe8ff", eng.area_cells(c, {"shape": "sphere", "size": 30, "at": "square"}, c.pos, false), "buff")
 	eng.log_line("  A burst of shimmering, colourful light flares 30 feet around %s." % eng.nm(c))
 	for o in eng.all_combatants():
 		if not eng.alive(o) or not o.has("pos") or int(o.get("hp", 0)) <= 0 or eng.dist(c, o) > 30 or eng.has_cond(o, "blinded"):

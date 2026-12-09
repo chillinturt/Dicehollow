@@ -3883,7 +3883,7 @@ func _hot_button(a: Dictionary, n: int) -> Button:
 	b.disabled = not a.enabled and a.kind != "toggle"
 	var tipt = "%s\n%s" % [a.name, a.desc]
 	if a.cost != "free":
-		tipt += "\nCost: %s" % {"attack": "one attack (uses your action)", "action": "action", "bonus": "bonus action", "reaction": "reaction", "haste": "Haste action", "free": "free (uses movement)" if a.id == "stand" else "free"}.get(a.cost, a.cost)
+		tipt += "\nCost: %s" % {"attack": "one attack (uses your action)", "action": "action", "bonus": "bonus action", "reaction": "reaction", "haste": "Haste action", "free": "free (uses movement)" if a.id == "stand" else ("free (no movement)" if a.id == "drop_prone" else "free")}.get(a.cost, a.cost)
 	if int(a.get("range", 0)) > 0:
 		tipt += "   Range: %d ft" % int(a.range)
 	if a.get("concentration", false):
@@ -4849,6 +4849,7 @@ func _refresh_highlights() -> void:
 	if mode == "target":
 		var a: Dictionary = pending.action
 		map_view.range_center = eng.center_of(c) * CELL
+		map_view.range_side = int(sqrt(eng.occupied_cells(c).size()))
 		map_view.range_ft = int(a.range)
 		for o in Session.vstate.combatants.values():
 			if _valid_target(c, a, o):
@@ -4896,6 +4897,7 @@ func _preview_at(cell: Vector2i) -> void:
 	map_view.path_cells = []
 	map_view.path_danger = false
 	map_view.area_cells = []
+	map_view.aim_corner = map_view.NO_CORNER
 	tip.visible = false
 	if c.is_empty() and mode == "":
 		# Nobody to play (yet): hovering a creature still says who it is.
@@ -4915,11 +4917,14 @@ func _preview_at(cell: Vector2i) -> void:
 	elif mode == "target":
 		map_view.area_color = Color(1, 0.5, 0.2)
 		var a: Dictionary = pending.action
-		var area: Dictionary = a.get("area", {})
+		var area: Dictionary = _aim_area(a)
+		var pt: Vector2i = _aim_point(a, cell)
 		if a.target in ["point", "self_area"] or (a.target == "self" and not area.is_empty()):
 			if not area.is_empty():
 				var from_self: bool = a.target == "self_area" or area.get("shape", "") in ["cone", "line", "emanation"]
-				map_view.area_cells = eng.area_cells(c, area, cell, from_self)
+				map_view.area_cells = eng.area_cells(c, area, pt, from_self)
+				if EngineBase.corner_area(area, from_self) and a.target == "point":
+					map_view.aim_corner = pt
 				var hits: Array = eng.creatures_in_cells(map_view.area_cells, c.id if from_self else "").filter(_seen)
 				var foes = hits.filter(func(o): return eng.hostile(c, o)).size()
 				var friends = hits.size() - foes
@@ -4929,7 +4934,7 @@ func _preview_at(cell: Vector2i) -> void:
 				_show_tip(txt, Color("#ff9c8f") if friends > 0 else UIKit.GOLD)
 			else:
 				map_view.area_cells = [cell]
-			if a.target == "point" and int(a.range) > 0 and eng.dist_to_cell(c, cell) > int(a.range) and not a.get("no_los", false) and not (a.get("kind", "") == "spell" and eng._cast_from_mind(c, a, cell, {})):
+			if a.target == "point" and int(a.range) > 0 and eng.dist_to_point(c, pt, area) > int(a.range) and not a.get("no_los", false) and not (a.get("kind", "") == "spell" and eng._cast_from_mind(c, a, cell, {})):
 				_show_tip("[color=#ff9c8f]Out of range[/color] (%d ft max)" % int(a.range), UIKit.BAD)
 		elif a.target == "object":
 			var ob: Dictionary = MapObjects.target_at(eng, c, a, cell) if Fog.cell_visible(fog_view, eng, cell) else {}
@@ -5435,9 +5440,27 @@ func _brush_cells(cell: Vector2i) -> Array:
 
 # ================================================================ input
 
+## The pointer's last map position (mouse or finger), for snapping point-aimed spheres to a grid corner.
+var pointer_world := Vector2.ZERO
+
 func _cell_under_mouse() -> Vector2i:
 	var p = get_global_mouse_position()
+	pointer_world = p
 	return Vector2i(floori(p.x / CELL), floori(p.y / CELL))
+
+## The area an aimed action would place (a zone being moved previews the spell's own area).
+func _aim_area(a: Dictionary) -> Dictionary:
+	var area: Dictionary = a.get("area", {})
+	return area if not area.is_empty() else a.get("zone_area", {})
+
+## Where a point-aimed sphere would start: the grid intersection nearest the pointer (DMG p.251), named by the
+## square on its bottom-right (EngineBase.corner_area). Other actions aim at the square itself.
+func _aim_point(a: Dictionary, cell: Vector2i) -> Vector2i:
+	if a.get("target", "") != "point" or not EngineBase.corner_area(_aim_area(a)):
+		return cell
+	if Vector2i(floori(pointer_world.x / CELL), floori(pointer_world.y / CELL)) != cell:
+		return cell   # not from the pointer (a token click): the square's top-left corner
+	return Vector2i(roundi(pointer_world.x / CELL), roundi(pointer_world.y / CELL))
 
 func _unhandled_input(event: InputEvent) -> void:
 	# Lining up the background: the map's clicks, Ctrl+wheel and arrow keys move the picture, not tokens.
@@ -5640,6 +5663,7 @@ func _screen_to_world(p: Vector2) -> Vector2:
 
 func _touch_cell(p: Vector2) -> Vector2i:
 	var w := _screen_to_world(p)
+	pointer_world = w
 	return Vector2i(floori(w.x / CELL), floori(w.y / CELL))
 
 ## Fingers on the map. One finger: tap = click, drag = pan, hold = cancel the action / look at the square.
@@ -6114,7 +6138,7 @@ func _target_click(cell: Vector2i) -> void:
 	var c = eng.C(control_cid)
 	var a: Dictionary = pending.action
 	if a.target in ["point", "self_area", "self"]:
-		_send_action(a, {"cell": cell, "slot": pending.slot, "opts": pending.opts, "targets": []})
+		_send_action(a, {"cell": _aim_point(a, cell), "slot": pending.slot, "opts": pending.opts, "targets": []})
 		return
 	if a.target == "object":
 		if not map_view.object_cells.has(cell):

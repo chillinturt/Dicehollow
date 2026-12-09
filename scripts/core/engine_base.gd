@@ -477,6 +477,50 @@ func dist_to_cell(a: Dictionary, p: Vector2i) -> int:
 		best = mini(best, cheb(p, q))
 	return best * 5
 
+## Spheres and cylinders aimed at a point start at a grid intersection (DMG p.251, "Areas of Effect"): the target
+## cell then names the intersection at its top-left corner, and a radius of r squares covers 2r x 2r squares.
+## Areas marked "at": "square" (Flaming Sphere, bursts around a creature or object) stay centred on one square.
+static func corner_area(area: Dictionary, from_self := false) -> bool:
+	return not from_self and str(area.get("shape", "")) in ["sphere", "cylinder"] and str(area.get("at", "")) != "square" and int(area.get("size", 0)) >= 5
+
+## The area an aimed action places: its own, or for moving a zone (Dawn, Whirlwind) the spell's area.
+static func aim_area(a: Dictionary) -> Dictionary:
+	var area: Dictionary = a.get("area", {})
+	return area if not area.is_empty() else a.get("zone_area", {})
+
+## The four squares that touch intersection p (the top-left corner of square p).
+static func corner_squares(p: Vector2i) -> Array:
+	return [p, p - Vector2i(1, 0), p - Vector2i(0, 1), p - Vector2i(1, 1)]
+
+## Feet from creature a to a point target: a corner is as near as the nearest square touching it.
+func dist_to_point(a: Dictionary, p: Vector2i, area: Dictionary, from_self := false) -> int:
+	if not corner_area(area, from_self):
+		return dist_to_cell(a, p)
+	var best := 9999
+	for q in corner_squares(p):
+		best = mini(best, dist_to_cell(a, q))
+	return best
+
+## Line of sight from square `from` to a point target (a corner is seen when any open square touching it is).
+func los_to_point(from: Vector2i, p: Vector2i, area: Dictionary, from_self := false) -> bool:
+	if not corner_area(area, from_self):
+		return los_cells(from, p)
+	for q in corner_squares(p):
+		if in_bounds(q) and not blocks_sight(q) and los_cells(from, q):
+			return true
+	return false
+
+## Line of effect from an exact map point (a grid intersection) to the centre of square b; walls block.
+func los_from_point(pa: Vector2, b: Vector2i) -> bool:
+	var pb = Vector2(b) + Vector2(0.5, 0.5)
+	var steps = int(ceil(pa.distance_to(pb) * 3.0))
+	for i in range(1, steps):
+		var p = pa.lerp(pb, float(i) / steps)
+		var cp = Vector2i(floori(p.x), floori(p.y))
+		if cp != b and blocks_sight(cp):
+			return false
+	return true
+
 func center_of(c: Dictionary) -> Vector2:
 	var sz = occupied_cells(c).size()
 	var side = int(sqrt(sz))
@@ -557,11 +601,15 @@ func area_cells(origin_c: Dictionary, area: Dictionary, target_cell: Vector2i, f
 	var tc = Vector2(target_cell) + Vector2(0.5, 0.5)
 	match shape:
 		"sphere", "cylinder":
-			var r = size_ft / 5.0
-			for x in range(target_cell.x - int(r) - 1, target_cell.x + int(r) + 2):
-				for y in range(target_cell.y - int(r) - 1, target_cell.y + int(r) + 2):
+			# The grid counts every diagonal as 5 ft (PHB p.192), so a radius is measured the way movement and
+			# range are: a sphere or cylinder covers every square within its radius of the centre, a square.
+			# Aimed at a point it starts at the intersection on target_cell's top-left corner: 2r x 2r squares.
+			var r: int = size_ft / 5
+			var hi: int = r - 1 if corner_area(area, from_self) else r
+			for x in range(target_cell.x - r, target_cell.x + hi + 1):
+				for y in range(target_cell.y - r, target_cell.y + hi + 1):
 					var p = Vector2i(x, y)
-					if in_bounds(p) and (Vector2(p) + Vector2(0.5, 0.5)).distance_to(tc) <= r + 0.01:
+					if in_bounds(p):
 						out.append(p)
 		"cube", "square":
 			var n = maxi(1, size_ft / 5)
@@ -587,13 +635,15 @@ func area_cells(origin_c: Dictionary, area: Dictionary, target_cell: Vector2i, f
 			if dir == Vector2.ZERO:
 				dir = Vector2.RIGHT
 			var half_angle = atan(0.5) + 0.02
-			for x in range(int(origin.x - length) - 1, int(origin.x + length) + 2):
-				for y in range(int(origin.y - length) - 1, int(origin.y + length) + 2):
+			# Length counted in squares from the creature's edge, diagonals 5 ft like everything else.
+			var edge: float = (sqrt(occupied_cells(origin_c).size()) - 1.0) * 0.5
+			for x in range(int(origin.x - length - edge) - 1, int(origin.x + length + edge) + 2):
+				for y in range(int(origin.y - length - edge) - 1, int(origin.y + length + edge) + 2):
 					var p = Vector2i(x, y)
 					if not in_bounds(p) or p in occupied_cells(origin_c):
 						continue
 					var v = (Vector2(p) + Vector2(0.5, 0.5)) - origin
-					if v.length() <= length + 0.35 and absf(v.angle_to(dir)) <= half_angle + (0.45 / maxf(v.length(), 0.5)):
+					if maxf(absf(v.x), absf(v.y)) - edge <= length + 0.01 and absf(v.angle_to(dir)) <= half_angle + (0.45 / maxf(v.length(), 0.5)):
 						out.append(p)
 		"line":
 			var length2 = size_ft / 5.0
@@ -601,7 +651,9 @@ func area_cells(origin_c: Dictionary, area: Dictionary, target_cell: Vector2i, f
 			var dir2 = (tc - origin).normalized()
 			if dir2 == Vector2.ZERO:
 				dir2 = Vector2.RIGHT
-			var end = origin + dir2 * length2
+			# A 100-ft line reaches 20 squares whichever way it points (diagonals count 5 ft), from the creature's edge.
+			var edge2: float = (sqrt(occupied_cells(origin_c).size()) - 1.0) * 0.5
+			var end = origin + dir2 * (length2 + edge2) / maxf(absf(dir2.x), absf(dir2.y))
 			for x in range(int(minf(origin.x, end.x)) - 1, int(maxf(origin.x, end.x)) + 2):
 				for y in range(int(minf(origin.y, end.y)) - 1, int(maxf(origin.y, end.y)) + 2):
 					var p = Vector2i(x, y)
@@ -620,6 +672,8 @@ func area_cells(origin_c: Dictionary, area: Dictionary, target_cell: Vector2i, f
 			if los_dir == Vector2.ZERO:
 				los_dir = Vector2.RIGHT
 			var along = Vector2(-los_dir.y, los_dir.x)
+			# Its length counts squares the grid way too: a 60-ft wall run diagonally still spans 12 squares.
+			half_len /= maxf(absf(along.x), absf(along.y))
 			var a0 = tc - along * half_len
 			var a1 = tc + along * half_len
 			var reach_c: int = int(half_len + thick) + 2
@@ -641,6 +695,9 @@ func area_cells(origin_c: Dictionary, area: Dictionary, target_cell: Vector2i, f
 					if in_bounds(p) and not p in occ:
 						out.append(p)
 	# Walls stop areas: drop cells without line of effect from the origin point.
+	if corner_area(area, from_self):
+		var corner := Vector2(target_cell)
+		return out.filter(func(p): return not blocks_sight(p) and los_from_point(corner, p))
 	var src_cell = target_cell if (shape in ["sphere", "cylinder", "wall"] or (shape in ["cube", "square"] and not from_self)) else Vector2i(floori(origin.x), floori(origin.y))
 	return out.filter(func(p): return not blocks_sight(p) and los_cells(src_cell, p))
 

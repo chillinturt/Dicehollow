@@ -864,8 +864,8 @@ static func tick(eng: EngineBase) -> void:
 		if r != int(z.get("area", {}).get("size", SMOKE_START)):
 			var src: Dictionary = eng.C(str(z.get("src", "")))
 			if not src.is_empty():
-				z.cells = eng.area_cells(src, {"shape": "sphere", "size": r}, z.center, false)
-				z.area = {"shape": "sphere", "size": r}
+				z.cells = eng.area_cells(src, {"shape": "sphere", "size": r, "at": "square"}, z.center, false)
+				z.area = {"shape": "sphere", "size": r, "at": "square"}
 
 static func turn_start(eng: EngineBase, _c: Dictionary) -> void:
 	tick(eng)
@@ -937,9 +937,9 @@ static func _smoke(eng: CombatEngine, c: Dictionary, e: Dictionary) -> bool:
 		e.erase("smoke")
 		eng.log_line("%s speaks the word and stoppers the bottle: the smoke begins to thin." % eng.nm(c))
 		return true
-	var zc: Array = eng.area_cells(c, {"shape": "sphere", "size": SMOKE_START}, c.pos, false)
+	var zc: Array = eng.area_cells(c, {"shape": "sphere", "size": SMOKE_START, "at": "square"}, c.pos, false)
 	var zid: String = eng.new_id("z")
-	eng.s.zones.append({"zid": zid, "src": c.id, "spell": "", "name": "Eversmoking Bottle", "cells": zc, "center": c.pos, "area": {"shape": "sphere", "size": SMOKE_START},
+	eng.s.zones.append({"zid": zid, "src": c.id, "spell": "", "name": "Eversmoking Bottle", "cells": zc, "center": c.pos, "area": {"shape": "sphere", "size": SMOKE_START, "at": "square"},
 		"data": {"trigger": "none", "obscure": "fog"}, "dc": 0, "upl": 0, "conc": false, "rounds": 99999, "color": "#b0b0b8", "item": true, "wt_bottle": str(e.uid), "wt_from": _clock(eng)})
 	e.smoke = zid
 	eng.fx("burst", c.pos, c.pos, "#b0b0b8", zc, "buff")

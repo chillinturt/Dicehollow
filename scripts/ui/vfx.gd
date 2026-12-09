@@ -245,7 +245,8 @@ static func area(root: Node, center: Vector2, cells: Array, col: Color, style: S
 	for p in cells:
 		var r = Rect2(Vector2(p) * CELL, Vector2(CELL, CELL))
 		rects.append(r)
-		far = maxf(far, r.get_center().distance_to(center))
+		var off: Vector2 = (r.get_center() - center).abs()
+		far = maxf(far, maxf(off.x, off.y))
 	var flash = style == "lightning" or style == "radiant" or style == "thunder"
 	_fx(root, Vector2.ZERO, 0.75, func(n, k):
 		var a = (k / 0.12) if k < 0.12 else 1.0 - (k - 0.12) / 0.88
@@ -255,10 +256,12 @@ static func area(root: Node, center: Vector2, cells: Array, col: Color, style: S
 		for r in rects:
 			n.draw_rect(r.grow(-2), fill)
 			n.draw_rect(r.grow(-2), Color(col.lightened(0.3), 0.5 * a), false, 1.5)
+		# A square shockwave: areas spread the grid way, diagonals 5 ft.
 		var ring_r = 10.0 + (far + CELL * 0.5) * _ease_out(minf(1.0, k * 1.6))
-		n.draw_arc(center, ring_r, 0, TAU, 48, Color(col.lightened(0.4), 0.9 * (1.0 - k)), 4.0)
+		n.draw_rect(Rect2(center - Vector2(ring_r, ring_r), Vector2(ring_r, ring_r) * 2.0), Color(col.lightened(0.4), 0.9 * (1.0 - k)), false, 4.0)
 		if style == "thunder":
-			n.draw_arc(center, ring_r * 0.7, 0, TAU, 40, Color(1, 1, 1, 0.6 * (1.0 - k)), 2.5), 39)
+			var r7: float = ring_r * 0.7
+			n.draw_rect(Rect2(center - Vector2(r7, r7), Vector2(r7, r7) * 2.0), Color(1, 1, 1, 0.6 * (1.0 - k)), false, 2.5), 39)
 	# Particles over a sample of the cells, so a big area doesn't spawn hundreds of emitters.
 	var picks: Array = rects.duplicate()
 	picks.shuffle()

@@ -3994,7 +3994,7 @@
   "combat": {
    "target": "point",
    "area": {
-    "shape": "sphere",
+    "shape": "sphere", "at": "square",
     "size": 30
    },
    "zone": {
@@ -4301,7 +4301,7 @@
   "combat": {
    "target": "point",
    "area": {
-    "shape": "sphere",
+    "shape": "sphere", "at": "square",
     "size": 5
    },
    "save": "dex",

@@ -517,14 +517,17 @@ func _eval_area(c: Dictionary, a: Dictionary, reach: Dictionary, dmg: Array, dc:
 	for o_cell in origins:
 		c.pos = o_cell
 		var aims: Array = []
+		# A point-aimed sphere starts at a grid corner: try each corner of every enemy's square.
+		var corners: bool = EngineBase.corner_area(area, from_self)
 		for t in eng.enemies_of(c):
-			aims.append(t.pos)
+			for k in ([Vector2i.ZERO, Vector2i(1, 0), Vector2i(0, 1), Vector2i(1, 1)] if corners else [Vector2i.ZERO]):
+				aims.append(t.pos + k)
 		if area.get("shape", "") == "emanation":
 			aims = [c.pos]
 		for aim in aims:
-			if not from_self and eng.dist_to_cell(c, aim) > int(a.range):
+			if not from_self and eng.dist_to_point(c, aim, area) > int(a.range):
 				continue
-			if not from_self and not eng.los_cells(c.pos, aim):
+			if not from_self and not eng.los_to_point(c.pos, aim, area):
 				continue
 			var cells = eng.area_cells(c, area, aim, from_self)
 			var ev = 0.0

@@ -38,6 +38,10 @@ var usable_cells: Array = []
 var use_hover := Vector2i(-1, -1)
 var range_center := Vector2.ZERO
 var range_ft := 0
+const NO_CORNER := Vector2i(-99999, -99999)
+## A point-aimed sphere's grid intersection (the top-left corner of this square), marked while aiming.
+var aim_corner := NO_CORNER
+var range_side := 1  # squares across the creature the range is measured from
 var hover := Vector2i(-1, -1)
 var show_spawns := false
 ## Place names (taverns, shops, the town) drawn over the map.
@@ -500,8 +504,10 @@ func _draw() -> void:
 				var cen = (Vector2(c.pos) + Vector2(c.sz, c.sz) * 0.5) * CELL
 				var rad = (float(a.get("radius", 10)) / 5.0 + c.sz * 0.5) * CELL
 				var col2 = Color("#fff2a8") if a.has("temp_hp") else Color("#c8a0ff")
-				draw_circle(cen, rad, Color(col2, 0.07))
-				draw_arc(cen, rad, 0, TAU, 64, Color(col2, 0.5), 2)
+				# Auras reach squares the grid way (diagonals 5 ft): a square around the creature.
+				var ar := Rect2(cen - Vector2(rad, rad), Vector2(rad, rad) * 2.0)
+				draw_rect(ar, Color(col2, 0.07))
+				draw_rect(ar, Color(col2, 0.5), false, 2)
 	_draw_npcs()
 	if show_labels:
 		MapDecor.draw_labels(self, state.get("labels", []), Vector2.ZERO, CELL)
@@ -516,11 +522,18 @@ func _draw() -> void:
 	for p in reach_cells:
 		if not reach_cells[p].get("occupied", false):
 			draw_rect(cell_rect(p).grow(-2), Color(0.35, 0.65, 1.0, 0.13))
-	# Weapon/spell range ring.
+	# Weapon/spell range: diagonals count 5 ft, so everything within range is a square around the creature.
 	if range_ft > 0:
-		draw_arc(range_center, (range_ft / 5.0 + 0.5) * CELL, 0, TAU, 96, Color(1, 0.85, 0.4, 0.45), 2)
+		var half: float = (range_ft / 5.0 + range_side * 0.5) * CELL
+		draw_rect(Rect2(range_center - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 0.85, 0.4, 0.45), false, 2)
 	for p in target_cells:
 		draw_rect(cell_rect(p).grow(-3), Color(1, 0.3, 0.25, 0.22))
+	if aim_corner != NO_CORNER and not area_cells.is_empty():
+		var ac := Vector2(aim_corner) * CELL
+		draw_circle(ac, 7.0, Color(0, 0, 0, 0.55))
+		draw_circle(ac, 5.0, Color(1, 0.75, 0.35, 0.95))
+		draw_line(ac - Vector2(12, 0), ac + Vector2(12, 0), Color(1, 0.85, 0.5, 0.8), 1.5)
+		draw_line(ac - Vector2(0, 12), ac + Vector2(0, 12), Color(1, 0.85, 0.5, 0.8), 1.5)
 	# Things in reach to use, and the one under the pointer.
 	for p in usable_cells:
 		if p != use_hover:
