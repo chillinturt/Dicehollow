@@ -4575,6 +4575,7 @@
    "save": "con",
    "effect": {
     "name": "Levitated",
+    "rise": 20,
     "mods": {
      "speed_mult": 0
     },

@@ -886,6 +886,7 @@ func _escape_to_safety(c: Dictionary, ft: int) -> void:
 
 func end_turn() -> void:
 	settle_pending_hit()
+	settle_fliers()
 	var c = current()
 	if c.is_empty():
 		return
@@ -1702,6 +1703,8 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 	var occ: Dictionary = occupancy(c.id)
 	var diff_cache := {}
 	var pass_creatures: bool = mod_any(c, "pass_creatures")
+	# Up in the air a flier passes over creatures whose heads it clears (it still can't stop above them).
+	var high: bool = alt(c) > 0
 	# The Fly spell grants flight through its effect (mods.fly).
 	var flying: bool = (int(c.get("fly", 0)) > 0 and c.form.is_empty()) or mod_sum(c, "fly") > 0 or stormborn_flies(c)
 	# Earthbind: no flying.
@@ -1767,7 +1770,7 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 						else:
 							dif = is_difficult(oc, c)
 							diff_cache[oc] = dif
-					if dif or (occ.has(oc) and not pass_creatures):
+					if dif or (occ.has(oc) and not pass_creatures and not (high and z_apart(c, occ[oc]))):
 						step = 10
 						break
 			if crawl:
@@ -1825,7 +1828,7 @@ func _can_stand_path(c: Dictionary, q: Vector2i, flying: bool, doors := false, o
 		# A hostile creature's space can only be crossed if it is two or more sizes apart from you
 		# (Kinetic Jaunt lets you move through any creature's space; Halfling Nimbleness, through any larger one's).
 		if not o.is_empty() and hostile(o, c) and absi(size_rank(o) - size_rank(c)) < 2 and not mod_any(c, "pass_creatures") \
-				and not (c.tags.has("halfling_nimbleness") and size_rank(o) > size_rank(c)):
+				and not (c.tags.has("halfling_nimbleness") and size_rank(o) > size_rank(c)) and not z_apart(c, o):
 			return false
 	return true
 
@@ -2231,7 +2234,8 @@ func _charged_at(c: Dictionary, t: Dictionary) -> bool:
 	return (cheb(from, t.pos) - cheb(to, t.pos)) * 5 >= 10
 
 ## Whether o gets an opportunity attack when mover steps from `from` to `to` (it leaves o's reach).
-func _provokes(o: Dictionary, mover: Dictionary, from: Vector2i, to: Vector2i) -> bool:
+## from_alt / to_alt: the mover's height before and after (flying up or down); -1 = where it is now.
+func _provokes(o: Dictionary, mover: Dictionary, from: Vector2i, to: Vector2i, from_alt := -1, to_alt := -1) -> bool:
 	if not alive(o) or not hostile(o, mover) or not same_space(o, mover):
 		return false
 	# Flyby (owl): flying out of an enemy's reach provokes nothing.
@@ -2251,15 +2255,19 @@ func _provokes(o: Dictionary, mover: Dictionary, from: Vector2i, to: Vector2i) -
 	var reach = _reach_of(o)
 	var was_in = false
 	var now_in = false
+	# Height counts too: a flier up out of reach provokes nothing passing overhead, and flying up out of a
+	# foe's reach provokes like walking away from it.
+	var z_was: int = z_ft(mover, o, from_alt)
+	var z_now: int = z_ft(mover, o, to_alt)
 	for p in occupied_cells(o):
 		for q in occupied_cells(mover, from):
-			if cheb(p, q) * 5 <= reach: was_in = true
+			if maxi(cheb(p, q) * 5, z_was) <= reach: was_in = true
 		for q in occupied_cells(mover, to):
-			if cheb(p, q) * 5 <= reach: now_in = true
+			if maxi(cheb(p, q) * 5, z_now) <= reach: now_in = true
 	if not was_in:
 		return false
 	# Hold the Line (Cavalier 10th): moving 5 ft or more while within the cavalier's reach provokes too.
-	if now_in and (not o.get("features", {}).has("hold_the_line") or from == to):
+	if now_in and (not o.get("features", {}).has("hold_the_line") or (from == to and from_alt == to_alt)):
 		return false
 	if (mover.get("feats", []).has("mobile") or mover.features.has("fancy_footwork")) and o.id in mover.get("turn", {}).get("melee_targets", []):
 		return false
@@ -2285,10 +2293,10 @@ func opportunity_threats(c: Dictionary, path: Array) -> Array:
 		from = to
 	return out
 
-func _opportunity_attacks(mover: Dictionary, from: Vector2i, to: Vector2i) -> void:
+func _opportunity_attacks(mover: Dictionary, from: Vector2i, to: Vector2i, from_alt := -1, to_alt := -1) -> void:
 	# Hidden creatures can still make opportunity attacks, so don't use enemies_of() here.
 	for o in all_combatants():
-		if not _provokes(o, mover, from, to):
+		if not _provokes(o, mover, from, to, from_alt, to_alt):
 			continue
 		var sentinel: bool = o.get("feats", []).has("sentinel")
 		var hold: bool = o.get("features", {}).has("hold_the_line")
@@ -2778,7 +2786,15 @@ func get_actions(c: Dictionary) -> Array:
 		elif in_rope(c):
 			dp.enabled = false
 			dp.reason = "Drop out of the Rope Trick first"
+		# Up in the air (PHB p.191): magic or hovering keeps you there; on wings alone you drop.
+		if alt(c) > 0:
+			dp.desc += " You are %d ft up: %s" % [alt(c), "magic (or hovering) holds you aloft, so you stay where you are." if held_aloft(c) else "nothing holds you aloft but your wings, so you will fall!"]
 		out.append(dp)
+	# Flying up and down (PHB p.191).
+	if not in_rope(c):
+		var fa: Dictionary = _fly_alt_action(c)
+		if not fa.is_empty():
+			out.append(fa)
 	# Rope Trick: the entrance stays open, so creatures climb in and drop out as they like.
 	if in_rope(c):
 		out.append(_act("rope_out", "Drop Down", "basic", "free", "self", 0, "Drop out of the Rope Trick space to the ground under the rope (no movement cost; moving does it too). Attacks and spells can't cross the entrance, so come out to use them.", {"cat": "basic"}))
@@ -4573,6 +4589,7 @@ func execute(cid: String, aid: String, params: Dictionary) -> bool:
 		rest_n0 = resting().get("tasks", []).size()
 	var done: bool = _execute(c, aid, params)
 	WS.after_action(self)   # spells a Staff of Charming turns back
+	settle_fliers()   # anyone knocked prone, stopped or out of flight in mid-air falls
 	if not rest_snap.is_empty():
 		_rest_attach(c, rest_snap, rest_n0)
 	_courier_id = ""
@@ -4814,6 +4831,13 @@ func _execute(c: Dictionary, aid: String, params: Dictionary) -> bool:
 		"legendary":
 			return _legendary(c, a, targets, cellp)
 		"basic":
+			# Fly Up / Down: the height picked from the action's choices.
+			if a.id == "fly_alt":
+				var want = params.get("opts", {}).get("alt", null)
+				if want == null or not fly_to_alt(c, int(str(want))):
+					log_line("[color=#888]%s can't fly there.[/color]" % nm(c))
+					return false
+				return true
 			_basic(c, a, targets, cell_v)
 	return true
 
@@ -4946,7 +4970,7 @@ func _basic(c: Dictionary, a: Dictionary, targets: Array, cell_v = null) -> void
 		"drop_prone":
 			if not has_cond(c, "prone"):
 				add_effect(c, {"name": "Prone", "cond": "prone", "src": c.id, "rounds": 9999, "tick_cid": "none"})
-				log_line("%s drops prone." % nm(c))
+				log_line("%s drops prone%s." % [nm(c), (" in mid-air, %d ft up" % alt(c)) if alt(c) > 0 else ""])
 				sync_move(c)
 		"rope_in":
 			enter_rope(c, rope_for(c))
@@ -6339,6 +6363,10 @@ func _make_effect(src: Dictionary, sp: Dictionary, e: Dictionary, dc: int, save_
 		out.outlived = true
 	if e.get("save_ends", false) and save_ab != "":
 		out.save_ends = {"ability": save_ab, "dc": dc}
+	# Levitate: the target rises (up to 20 ft) and hangs there (see EngineBase.add_effect, settle_fliers).
+	if int(e.get("rise", 0)) > 0:
+		out.rise = int(e.rise)
+		out.levitate = true
 	# Knocked prone lasts until the creature stands up, not until a timer runs out.
 	if out.cond == "prone":
 		out.rounds = 9999
@@ -7227,7 +7255,7 @@ func _spell_targets_area(c: Dictionary, sp: Dictionary, cbd: Dictionary, ctx: Di
 	ctx.cells = cells
 	var color = _dmg_color(cbd.get("damage", [{"type": "force"}]))
 	fx("area", c.pos, ctx.cell, color, cells, _dmg_sfx(cbd.get("damage", [])))
-	var victims = creatures_in_cells(cells, c.id if from_self else "")
+	var victims = creatures_in_cells(cells, c.id if from_self else "", area_band(origin, area, ctx.cell, from_self))
 	# "Each creature of your choice" areas (Word of Radiance, Destructive Wave) spare the caster's side.
 	if cbd.get("enemies_only", false):
 		victims = victims.filter(func(v): return hostile(c, v))
@@ -11579,6 +11607,7 @@ func begin_short_rest() -> void:
 	if s.in_combat:
 		end_combat()
 	_end_all_ropes()
+	_land_all()
 	# A short rest takes an hour: spells and effects of an hour or less run out (Spirit Guardians,
 	# Spiritual Weapon, Shield of Faith, Bless...); 8-hour ones (Mage Armor, Aid) carry on.
 	for c in all_combatants():
@@ -11724,13 +11753,192 @@ func interrupt_rest() -> bool:
 ## Creatures `ids` fall `feet` feet (PHB p.183): 1d6 bludgeoning per 10 ft, 20d6 at most, and they land prone
 ## unless they avoid the damage. Feather Fall (reaction, 60 ft, up to five falling creatures) is offered first:
 ## to each faller who knows it, then to anyone on its side within 60 ft. Returns the ids that floated down.
+# ================================================================ flying up and down (PHB p.191)
+# A creature with a flying speed can rise and sink: every foot up or down costs a foot of its movement, and leaving
+# a foe's reach that way provokes an opportunity attack like walking away. Up in the air (see EngineBase "altitude")
+# reach, range and areas count the height. "If a flying creature is knocked prone, has its speed reduced to 0, or
+# is otherwise deprived of the ability to move, the creature falls, unless it has the ability to hover or it is
+# being held aloft by magic, such as by the fly spell." So a creature on the Fly spell can lie prone in mid-air
+# (attacks within 5 ft get advantage, from farther off disadvantage) and stays up; a bird knocked prone drops.
+
+## Has a flying speed it can use right now (Earthbind and shapes without wings take it away).
+func can_fly_now(c: Dictionary) -> bool:
+	if mod_any(c, "no_fly"):
+		return false
+	return (int(c.get("fly", 0)) > 0 and c.get("form", {}).is_empty()) or mod_sum(c, "fly") > 0 or stormborn_flies(c)
+
+## Stays up when prone, held or stopped: it hovers (beholders, will-o'-wisps, ghosts, a spirit's flight) or magic
+## holds it aloft (the Fly spell and other magical flight from an effect). Wings (bird, Dragon Wings) don't.
+func held_aloft(c: Dictionary) -> bool:
+	if c.get("hover", false) or has_tag(c, "hover"):
+		return true
+	for e in c.get("effects", []):
+		if e.get("hover", false) or e.get("levitate", false):
+			return true
+		if float(e.get("mods", {}).get("fly", 0)) > 0 and not str(e.get("tag", "")) in ["wings"]:
+			return true
+	return false
+
+## Held up by Levitate.
+func levitating(c: Dictionary) -> bool:
+	for e in c.get("effects", []):
+		if e.get("levitate", false):
+			return true
+	return false
+
+## Why `c` would drop out of the sky now ("" = it stays up).
+func fall_reason(c: Dictionary) -> String:
+	if levitating(c):
+		return ""
+	if not can_fly_now(c):
+		return "no longer able to fly"
+	if held_aloft(c):
+		return ""
+	if has_cond(c, "prone"):
+		return "knocked prone"
+	if is_incapacitated(c) or int(c.get("hp", 0)) <= 0:
+		return "unable to move"
+	if has_cond(c, "grappled") or has_cond(c, "restrained") or eff_speed(c) <= 0 \
+			or (s.in_combat and c.get("turn", {}) is Dictionary and c.get("turn", {}).get("speed_zero", false)):
+		return "speed reduced to 0"
+	return ""
+
+## The creature that rises or sinks when `c` flies up or down: itself, or the mount it steers ({} = can't).
+func _alt_mover(c: Dictionary) -> Dictionary:
+	if c.has("mount") and not mount_of(c).is_empty():
+		return steers(c)
+	return c
+
+## Feet of movement it costs to fly from the current height to `to` (crawling while prone doubles it).
+func fly_alt_cost(c: Dictionary, to: int) -> int:
+	var m: Dictionary = _alt_mover(c)
+	if m.is_empty():
+		return 0
+	var ft: int = absi(to - alt(m))
+	return ft * 2 if _crawling(m) else ft
+
+## The "Fly Up / Down" action: pick a height; the choices list what the movement left pays for.
+func _fly_alt_action(c: Dictionary) -> Dictionary:
+	var m: Dictionary = _alt_mover(c)
+	if m.is_empty() or (not can_fly_now(m) and alt(m) <= 0):
+		return {}
+	var now: int = alt(m)
+	var left: int = move_left(c)
+	var top: int = alt_max()
+	var marks: Array = [0, 5, 10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 300, 500]
+	for k in [now - 5, now + 5, now - 10, now + 10]:
+		if not k in marks:
+			marks.append(k)
+	marks.sort()
+	var choices: Array = []
+	for h in marks:
+		if h < 0 or h > top or h == now:
+			continue
+		var cost: int = fly_alt_cost(c, h)
+		if s.in_combat and cost > left:
+			continue
+		var label: String = "Land" if h == 0 else ("Fly up to %d ft" % h if h > now else "Fly down to %d ft" % h)
+		choices.append([str(h), label + ("  (%d ft of movement)" % cost if s.in_combat else "")])
+	var desc: String = "You are %s. A flying creature can rise and sink: each foot up or down costs a foot of movement. Up in the air, height counts toward reach and range: 10 ft up, a creature with a 5-ft reach can't hit you in melee, and flying up out of a foe's reach provokes an opportunity attack.%s If you're knocked prone, held or stopped while up, you fall unless you hover or magic holds you aloft (the Fly spell)." % [
+		("on the ground" if now <= 0 else "%d ft up" % now), (" The ceiling here is 20 ft (up to %d ft)." % top) if top < ALT_MAX_OPEN else ""]
+	var a = _act("fly_alt", "Fly Up / Down", "basic", "free", "self", 0, desc,
+		{"cat": "basic", "choices": choices, "choice_key": "alt", "choice_title": "Fly to what height? (now %s)" % ("on the ground" if now <= 0 else "%d ft" % now), "alt_now": now})
+	if not can_fly_now(m):
+		a.enabled = false
+		a.reason = "You can't fly right now"
+	elif has_cond(m, "prone") and not held_aloft(m):
+		a.enabled = false
+		a.reason = "Stand up first"
+	elif s.in_combat and (has_cond(m, "grappled") or has_cond(m, "restrained") or left <= 0):
+		a.enabled = false
+		a.reason = "Your speed is 0" if eff_speed(m) <= 0 or has_cond(m, "grappled") or has_cond(m, "restrained") else "No movement left"
+	elif choices.is_empty():
+		a.enabled = false
+		a.reason = "No movement left"
+	return a
+
+## Fly `c` (or the mount it steers) to `to` feet up. Pays the movement, and foes whose reach it leaves get their
+## opportunity attacks first (a Sentinel hit stops it where it is). Returns false if it couldn't.
+func fly_to_alt(c: Dictionary, to: int) -> bool:
+	var m: Dictionary = _alt_mover(c)
+	if m.is_empty() or not can_fly_now(m):
+		return false
+	# Prone on wings alone: no taking off until it stands (magic or hovering lets it crawl through the air).
+	if has_cond(m, "prone") and not held_aloft(m):
+		return false
+	to = clampi(to, 0, alt_max())
+	var now: int = alt(m)
+	if to == now:
+		return true
+	var cost: int = fly_alt_cost(c, to)
+	if s.in_combat:
+		if has_cond(m, "grappled") or has_cond(m, "restrained") or cost > move_left(c):
+			return false
+		if not m.get("turn", {}).is_empty() and m.turn.get("speed_zero", false):
+			return false
+	_opportunity_attacks(m, m.pos, m.pos, now, to)
+	if not alive(m) or int(m.hp) <= 0 or (s.in_combat and m.get("turn", {}).get("speed_zero", false)):
+		settle_fliers()
+		return false
+	if s.in_combat and m.get("turn", {}) is Dictionary and not m.turn.is_empty():
+		m.turn.moved = int(m.turn.get("moved", 0)) + cost
+	m.alt = to
+	if to <= 0:
+		m.erase("alt")
+	log_line("%s %s." % [nm(m), "lands" if to <= 0 else ("flies up to %d ft" % to if to > now else "flies down to %d ft" % to)])
+	float_text(m.id, "Landed" if to <= 0 else "%d ft up" % to, "#8fd0ff")
+	sync_move(m)
+	if m != c:
+		sync_move(c)
+	settle_fliers()
+	return true
+
+## Fliers that can't stay up come down: hovering and magic keep a creature aloft through prone, grapples and the
+## like; wings don't (PHB p.191). The dead just drop. Above a low ceiling they bump down to it. Runs after every
+## action, move and turn.
+func settle_fliers() -> void:
+	var top: int = alt_max()
+	for c in all_combatants():
+		var z: int = int(c.get("alt", 0))
+		if z <= 0:
+			continue
+		if c.get("dead", false) or not alive(c):
+			c.erase("alt")
+			continue
+		if z > top:
+			c.alt = top
+			z = top
+		# Levitate over: "the target floats gently to the ground" (unless it can fly on its own).
+		if c.get("lev_alt", false) and not levitating(c):
+			c.erase("lev_alt")
+			if not can_fly_now(c):
+				c.erase("alt")
+				log_line("%s floats gently to the ground." % nm(c))
+				continue
+		var why: String = fall_reason(c)
+		if why == "":
+			continue
+		c.erase("alt")
+		log_line("[color=#ff9c8f]%s is %s %d ft up and falls![/color]" % [nm(c), why, z])
+		var rider: Dictionary = rider_of(c) if c.has("rider") else {}
+		var ids: Array = [c.id]
+		if not rider.is_empty():
+			ids.append(rider.id)
+		fall(ids, z, true)
+
+## Everyone settles on the ground for a rest (before spells that kept them up run out).
+func _land_all() -> void:
+	for c in all_combatants():
+		c.erase("alt")
+
 ## Can `f` stay aloft when the ground goes: a flying speed, and free to use it.
 func _flies_clear(f: Dictionary) -> bool:
 	var flying: bool = (int(f.get("fly", 0)) > 0 and f.get("form", {}).is_empty()) or mod_sum(f, "fly") > 0 or stormborn_flies(f)
 	return flying and alive(f) and int(f.get("hp", 0)) > 0 and not is_incapacitated(f) \
 		and not has_cond(f, "prone") and not has_cond(f, "restrained") and not has_cond(f, "grappled")
 
-func fall(ids: Array, feet: int) -> Array:
+## no_fly: they are falling because they can't fly (out of the sky), so flying clear isn't on offer.
+func fall(ids: Array, feet: int, no_fly := false) -> Array:
 	var fallers: Array = []
 	for id in ids:
 		var f: Dictionary = C(str(id))
@@ -11776,7 +11984,7 @@ func fall(ids: Array, feet: int) -> Array:
 			float_text(f.id, "Feather Fall", "#c8a0ff")
 			continue
 		# A creature that can fly just stays in the air (unless it is prone, held or can't act).
-		if _flies_clear(f):
+		if not no_fly and _flies_clear(f):
 			log_line("%s flies clear of the drop." % nm(f))
 			float_text(f.id, "Flies", "#8fd0ff")
 			continue
@@ -11882,6 +12090,7 @@ func begin_long_rest() -> void:
 	if s.in_combat:
 		end_combat()
 	_end_all_ropes()
+	_land_all()
 	var who: Array = []
 	for c in all_combatants():
 		if c.death.dead or c.dead:

@@ -161,6 +161,9 @@ static func from_monster(id: String, mid: String) -> Dictionary:
 	c.ac = int(m.get("ac", 10))
 	c.speed = int(m.get("speed", 30))
 	c.fly = int(m.get("fly", 0))
+	# Hovering (beholder, will-o'-wisp, ghost): it stays up when knocked prone or stopped (PHB p.191).
+	if m.get("hover", false):
+		c.hover = true
 	c.swim = int(m.get("swim", 0))
 	# Quipper, sea horse: no land speed, so it never leaves the water.
 	if c.speed <= 0 and c.swim > 0:

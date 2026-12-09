@@ -108,9 +108,14 @@ func _draw() -> void:
 	var team_col = Color("#4aa3ff") if data.get("team", "") == "party" else Color("#ff5a4a")
 	var col = Color(data.get("color", "#777777"))
 	# Shadow: soft, on the ground; it stays put and shrinks a little while the token bobs.
-	var lift := _bob()
-	draw_circle(c + Vector2(3, 5), r + 3 - lift * 0.4, Color(0, 0, 0, 0.18))
-	draw_circle(c + Vector2(3, 5), r + 1 - lift * 0.4, Color(0, 0, 0, 0.3))
+	# Up in the air (flying up, PHB p.191) the token rides higher over a smaller, fainter shadow.
+	var up: int = int(data.get("alt", 0))
+	var air: float = minf(16.0, 6.0 + up * 0.2) if up > 0 else 0.0
+	var lift := _bob() + air
+	var shade: float = 0.55 if up > 0 else 1.0
+	var shrink: float = r * 0.25 if up > 0 else 0.0
+	draw_circle(c + Vector2(3, 5), r + 3 - lift * 0.4 - shrink, Color(0, 0, 0, 0.18 * shade))
+	draw_circle(c + Vector2(3, 5), r + 1 - lift * 0.4 - shrink, Color(0, 0, 0, 0.3 * shade))
 	draw_set_transform(_jitter + Vector2(0, -lift))
 	if is_current:
 		var g = 0.5 + 0.5 * sin(_pulse)
@@ -187,6 +192,18 @@ func _draw() -> void:
 		if not _draw_glyph(str(badges[i][0]), bp):
 			var txt := str(badges[i][0]) if str(badges[i][0]) == "C" else str(badges[i][0]).substr(0, 2).capitalize()
 			draw_string(ThemeDB.fallback_font, bp + Vector2(-6, 4), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.BLACK)
+	# Height tag: a small up-arrow and the feet above the ground.
+	if up > 0:
+		var txt2 := "%d ft" % up
+		var font2 = ThemeDB.fallback_font
+		var tw: float = font2.get_string_size(txt2, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x
+		var box := Rect2(Vector2(size - tw - 22, size - 30), Vector2(tw + 18, 15))
+		draw_rect(box, Color(0.05, 0.12, 0.2, 0.85))
+		draw_rect(box, Color("#8fd0ff"), false, 1.0)
+		var ax: float = box.position.x + 7
+		var ay: float = box.position.y + 7.5
+		draw_colored_polygon(PackedVector2Array([Vector2(ax - 4, ay + 3), Vector2(ax + 4, ay + 3), Vector2(ax, ay - 4)]), Color("#8fd0ff"))
+		draw_string(font2, Vector2(box.position.x + 13, box.position.y + 11.5), txt2, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
 	if data.get("dead", false) or data.get("death", {}).get("dead", false):
 		draw_line(c - Vector2(r, r) * 0.6, c + Vector2(r, r) * 0.6, Color("#ff3030"), 5)
 		draw_line(c + Vector2(-r, r) * 0.6, c + Vector2(r, -r) * 0.6, Color("#ff3030"), 5)

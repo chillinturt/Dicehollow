@@ -1266,6 +1266,11 @@ func _broadcast(events: Array) -> void:
 	# (a DM-applied condition or a reaction may have changed the mover's speed).
 	# Riders stay on their mounts, and summons that have vanished or run out leave the map.
 	engine.settle_mounts()
+	# Fliers knocked prone, stopped or out of flight in mid-air fall (PHB p.191).
+	var before_fall: int = engine.events.size()
+	engine.settle_fliers()
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before_fall))
 	if state.in_combat:
 		engine.sync_move(engine.current())
 	# Armory chat 13: a plane shift (Cubic Gate, Amulet of the Planes) takes the whole party to another realm.

@@ -3883,7 +3883,7 @@ func _hot_button(a: Dictionary, n: int) -> Button:
 	b.disabled = not a.enabled and a.kind != "toggle"
 	var tipt = "%s\n%s" % [a.name, a.desc]
 	if a.cost != "free":
-		tipt += "\nCost: %s" % {"attack": "one attack (uses your action)", "action": "action", "bonus": "bonus action", "reaction": "reaction", "haste": "Haste action", "free": "free (uses movement)" if a.id == "stand" else ("free (no movement)" if a.id == "drop_prone" else "free")}.get(a.cost, a.cost)
+		tipt += "\nCost: %s" % {"attack": "one attack (uses your action)", "action": "action", "bonus": "bonus action", "reaction": "reaction", "haste": "Haste action", "free": "free (uses movement)" if a.id in ["stand", "fly_alt"] else ("free (no movement)" if a.id == "drop_prone" else "free")}.get(a.cost, a.cost)
 	if int(a.get("range", 0)) > 0:
 		tipt += "   Range: %d ft" % int(a.range)
 	if a.get("concentration", false):
@@ -5099,6 +5099,8 @@ func _creature_tip(o: Dictionary) -> String:
 		conds.append("concentrating on %s" % _bb(str(o.conc.name)))
 	if not conds.is_empty():
 		txt += "\n[color=#e0a0ff]%s[/color]" % ", ".join(conds)
+	if eng.alt(o) > 0:
+		txt += "\n[color=#8fd0ff]Flying %d ft up[/color]%s" % [eng.alt(o), "" if mine.is_empty() or mine.id == o.id else "  [color=#a59cb5](%d ft from you)[/color]" % eng.dist(mine, o)]
 	if o.has("mount") and not eng.mount_of(o).is_empty():
 		txt += "\n[color=#ffd166]Riding %s[/color]" % _bb(str(eng.mount_of(o).name))
 	elif o.has("rider") and not eng.rider_of(o).is_empty():

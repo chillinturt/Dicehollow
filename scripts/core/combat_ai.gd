@@ -41,6 +41,7 @@ func run_turn(c: Dictionary) -> void:
 		return
 	if use_resources:
 		_pre_buffs(c)
+	_match_height(c)
 	for a in eng.get_actions(c):
 		if a.id == "magic_stone_pickup" and a.enabled:
 			var pick = _eval_feature(c, a, {})
@@ -162,6 +163,19 @@ func _do(c: Dictionary, plan: Dictionary) -> bool:
 			return false
 	var params = {"targets": plan.get("targets", []), "cell": plan.get("aim", c.pos), "slot": plan.get("slot", 0), "opts": plan.get("opts", {})}
 	return eng.execute(c.id, plan.aid, params)
+
+## A flier meets its foe at its height (PHB p.191): up after one that flew out of reach, back down to fight one on
+## the ground. Shooters stay where they are.
+func _match_height(c: Dictionary) -> void:
+	if not allow_move or c.has("mount") or not eng.can_fly_now(c):
+		return
+	var near: Dictionary = _nearest_enemy(c)
+	if near.is_empty() or _prefers_range(c):
+		return
+	var want: int = clampi(eng.alt(near), 0, eng.alt_max())
+	if want == eng.alt(c) or eng.fly_alt_cost(c, want) > eng.move_left(c):
+		return
+	eng.execute(c.id, "fly_alt", {"opts": {"alt": str(want)}})
 
 func _nearest_enemy(c: Dictionary) -> Dictionary:
 	var best = {}

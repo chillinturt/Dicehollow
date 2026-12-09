@@ -463,19 +463,66 @@ func creature_at(p: Vector2i, exclude := "") -> Dictionary:
 func cheb(a: Vector2i, b: Vector2i) -> int:
 	return maxi(absi(a.x - b.x), absi(a.y - b.y))
 
-## Distance in feet between two creatures (closest occupied cells, 5e diagonal = 5 ft).
+## Distance in feet between two creatures (closest occupied cells, 5e diagonal = 5 ft). Height counts the same
+## way (PHB p.191, flying): a creature 15 ft up is 15 ft from a Medium one standing under it.
 func dist(a: Dictionary, b: Dictionary) -> int:
 	var best = 9999
 	for p in occupied_cells(a):
 		for q in occupied_cells(b):
 			best = mini(best, cheb(p, q))
-	return best * 5
+	return maxi(best * 5, z_ft(a, b))
 
-func dist_to_cell(a: Dictionary, p: Vector2i) -> int:
+## Feet from creature a to square p (a square on the ground, or `pz` feet up).
+func dist_to_cell(a: Dictionary, p: Vector2i, pz := 0) -> int:
 	var best = 9999
 	for q in occupied_cells(a):
 		best = mini(best, cheb(p, q))
-	return best * 5
+	return maxi(best * 5, _z_gap(alt(a), height_ft(a), pz, 5))
+
+# ================================================================ altitude
+# Flying creatures move up and down as well as across (PHB p.191). `c.alt` is how many feet above the ground the
+# bottom of its space is (0 or missing = on the ground). Height is counted the grid way, like the diagonals: a
+# creature 10 ft up is 10 ft from a Medium creature below it, so a 5-ft reach can't touch it. Spaces stay one
+# creature per square: a flier may pass over others but can't stop above them.
+
+## Feet above the ground. A rider is as high as its mount.
+func alt(c: Dictionary) -> int:
+	if c.has("mount"):
+		var m: Dictionary = mount_of(c)
+		if not m.is_empty():
+			return int(m.get("alt", 0))
+	return int(c.get("alt", 0))
+
+## How tall a creature's space is: 5 ft for Medium and smaller, 10 ft for Large, and so on.
+func height_ft(c: Dictionary) -> int:
+	return maxi(1, int(sqrt(occupied_cells(c).size()))) * 5
+
+## Vertical feet between two spaces: 0 when they overlap in height, else the gap plus 5 (stacked spaces = 5 ft).
+static func _z_gap(a0: int, ah: int, b0: int, bh: int) -> int:
+	if a0 >= b0 + bh:
+		return a0 - b0 - bh + 5
+	if b0 >= a0 + ah:
+		return b0 - a0 - ah + 5
+	return 0
+
+## Vertical distance between creatures a and b (a_alt: as if a were that high instead).
+func z_ft(a: Dictionary, b: Dictionary, a_alt := -1) -> int:
+	var za: int = alt(a) if a_alt < 0 else a_alt
+	var zb: int = alt(b)
+	if za == 0 and zb == 0:
+		return 0
+	return _z_gap(za, height_ft(a), zb, height_ft(b))
+
+## Highest a creature may fly: no limit worth tracking outdoors, a 20-ft ceiling underground and indoors.
+const ALT_MAX_OPEN := 500
+const ALT_MAX_COVERED := 15
+
+func alt_max() -> int:
+	return ALT_MAX_COVERED if str(s.get("theme", "")) in COVERED_THEMES else ALT_MAX_OPEN
+
+## Whether two creatures' spaces are apart in height (a flier passing over a creature's head).
+func z_apart(a: Dictionary, b: Dictionary) -> bool:
+	return z_ft(a, b) > 0
 
 ## Spheres and cylinders aimed at a point start at a grid intersection (DMG p.251, "Areas of Effect"): the target
 ## cell then names the intersection at its top-left corner, and a radius of r squares covers 2r x 2r squares.
@@ -495,7 +542,9 @@ static func corner_squares(p: Vector2i) -> Array:
 ## Feet from creature a to a point target: a corner is as near as the nearest square touching it.
 func dist_to_point(a: Dictionary, p: Vector2i, area: Dictionary, from_self := false) -> int:
 	if not corner_area(area, from_self):
-		return dist_to_cell(a, p)
+		# Aimed at a flier: the point is up where it is.
+		var t: Dictionary = creature_at(p)
+		return dist_to_cell(a, p, 0 if t.is_empty() else alt(t))
 	var best := 9999
 	for q in corner_squares(p):
 		best = mini(best, dist_to_cell(a, q))
@@ -701,17 +750,76 @@ func area_cells(origin_c: Dictionary, area: Dictionary, target_cell: Vector2i, f
 	var src_cell = target_cell if (shape in ["sphere", "cylinder", "wall"] or (shape in ["cube", "square"] and not from_self)) else Vector2i(floori(origin.x), floori(origin.y))
 	return out.filter(func(p): return not blocks_sight(p) and los_cells(src_cell, p))
 
-func creatures_in_cells(cells: Array, exclude_id := "") -> Array:
+## band: the feet of height the area fills, [low, high) (a creature is in it when its space overlaps). Left out,
+## an area on the ground reaches up about half its width (a 20-ft-radius sphere, 20 ft up).
+func creatures_in_cells(cells: Array, exclude_id := "", band = null) -> Array:
 	var out: Array = []
+	var top := -1
 	for c in all_combatants():
 		# Areas fill the world, not a Rope Trick space hanging above it.
 		if c.id == exclude_id or not alive(c) or rope_space(c) != "":
 			continue
+		var z: int = alt(c)
+		if z > 0:
+			var lo := -9999
+			var hi: int
+			if band is Vector2i:
+				lo = band.x
+				hi = band.y
+			else:
+				if top < 0:
+					top = area_top(cells)
+				hi = top
+			if z >= hi or z + height_ft(c) <= lo:
+				continue
 		for p in occupied_cells(c):
 			if p in cells:
 				out.append(c)
 				break
 	return out
+
+## How high an area on the ground reaches when nothing says otherwise: half its width, at least one square.
+static func area_top(cells: Array) -> int:
+	if cells.is_empty():
+		return 5
+	var x0: int = cells[0].x
+	var x1: int = x0
+	var y0: int = cells[0].y
+	var y1: int = y0
+	for p in cells:
+		x0 = mini(x0, p.x)
+		x1 = maxi(x1, p.x)
+		y0 = mini(y0, p.y)
+		y1 = maxi(y1, p.y)
+	return maxi(5, ceili(maxi(x1 - x0 + 1, y1 - y0 + 1) / 2.0) * 5)
+
+## The height an area fills, [low, high) in feet. Point areas sit on the ground, or up at the flier they were aimed
+## at; areas that start from the caster (cones, lines, emanations) start at the caster's height and tilt toward
+## a flier they are aimed at.
+func area_band(c: Dictionary, area: Dictionary, cell_p: Vector2i, from_self: bool) -> Vector2i:
+	var shape: String = str(area.get("shape", "sphere"))
+	var size_ft: int = int(area.get("size", 5))
+	var t: Dictionary = creature_at(cell_p, str(c.get("id", "")))
+	var tz: int = 0 if t.is_empty() else alt(t)
+	if not from_self:
+		if shape == "cylinder":
+			var h: int = int(area.get("height", size_ft))
+			return Vector2i(tz, tz + maxi(5, h))
+		if shape in ["cube", "square"]:
+			return Vector2i(tz - size_ft / 2, tz + maxi(5, size_ft - size_ft / 2))
+		return Vector2i(tz - size_ft, tz + size_ft + (0 if corner_area(area, false) else 5))
+	var cz: int = alt(c) if c.has("id") else 0
+	var spread: int = 0
+	match shape:
+		"cone":
+			spread = size_ft / 2
+		"line":
+			spread = 0
+		_:
+			spread = size_ft
+	if shape in ["emanation", "aura", "radius"]:
+		return Vector2i(cz - spread, cz + height_ft(c) + spread)
+	return Vector2i(mini(cz, tz) - spread, maxi(cz, tz) + 5 + spread)
 
 # ================================================================ effects
 
@@ -837,6 +945,13 @@ func add_effect(t: Dictionary, e: Dictionary) -> Dictionary:
 	t.effects.append(e)
 	if exh_level:
 		_apply_exhaustion(t)
+	# Levitate (PHB): the creature rises up to 20 ft and hangs there; it floats down when the effect ends.
+	if int(e.get("rise", 0)) > 0 and t.has("pos") and not t.has("mount"):
+		var up: int = maxi(int(t.get("alt", 0)), mini(int(e.rise), alt_max()))
+		if up > int(t.get("alt", 0)):
+			t.alt = up
+			t.lev_alt = true
+			log_line("  %s rises %d ft into the air." % [nm(t), up])
 	# An incapacitated creature loses concentration (stunned, paralysed, asleep, banished...).
 	if cond in ["incapacitated", "paralyzed", "stunned", "unconscious", "petrified", "banished"] and not t.get("conc", {}).is_empty() \
 			and not (e.get("src", "") == t.id and e.get("spell", "") == t.conc.get("spell", "")):
