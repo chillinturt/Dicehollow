@@ -472,6 +472,28 @@ static func max_spell_level_for(c: Dictionary) -> int:
 	var cl = _single_caster_level(t, lv)
 	return Data.SLOT_TABLE[cl].size()
 
+## Dunamancy spells (EGtW ch. 4): on the lists of Chronurgy and Graviturgy wizards only. Any other wizard can
+## still learn one by copying it from a spell scroll (Inventory.copy_problem); a copied one then stays in their
+## book and can be prepared like the rest. Not on the wizard list other casters borrow (Eldritch Knight, Arcane
+## Trickster, Magic Initiate and other feats) unless the character is a dunamancer.
+const DUNAMANCY := ["sapping_sting", "gift_of_alacrity", "magnify_gravity", "fortunes_favor", "immovable_object", "wristpocket",
+	"pulse_wave", "gravity_sinkhole", "temporal_shunt", "gravity_fissure", "tether_essence", "dark_star", "reality_break",
+	"ravenous_void", "time_ravage"]
+const DUNAMANCERS := ["chronurgy", "graviturgy"]
+
+static func is_dunamancy(sid: String) -> bool:
+	return sid in DUNAMANCY
+
+## Whether class entry `c` is a Chronurgy or Graviturgy wizard.
+static func is_dunamancer(c: Dictionary) -> bool:
+	return str(c.get("id", "")) == "wizard" and str(c.get("subclass", "")) in DUNAMANCERS
+
+static func has_dunamancer(ch: Dictionary) -> bool:
+	for c in ch.get("classes", []):
+		if c is Dictionary and is_dunamancer(c):
+			return true
+	return false
+
 static func spell_list_id(c: Dictionary) -> String:
 	var sub = Data.subclass(c.id, str(c.get("subclass", "")))
 	return str(sub.get("spell_list", c.id))
@@ -1976,6 +1998,8 @@ static func feat_spell_pool(ch: Dictionary, fid: String, kind: String) -> Array:
 	var out: Array = []
 	var max_lv := 0 if kind == "cantrip" else (maxi(1, ceili(total_level(ch) / 2.0)) if kind == "ritual" else 1)
 	var src: Array = Data.spells_for_class(cls, max_lv) if cls != "" else Data.spells.values().filter(func(s): return int(s.get("level", 0)) <= max_lv)
+	if not has_dunamancer(ch):
+		src = src.filter(func(s): return not is_dunamancy(str(s.id)))
 	for s in src:
 		var lv := int(s.get("level", 0))
 		if kind == "cantrip" and lv != 0:
@@ -2069,6 +2093,10 @@ static func class_spell_pool(ch: Dictionary, c: Dictionary, max_lv: int) -> Arra
 			ids[sid] = true
 			pool.append(s)
 			added = true
+	if not is_dunamancer(c):
+		# A non-dunamancer keeps (and can prepare) only the dunamancy spells already in the spellbook, copied from scrolls.
+		var book: Array = wizard_spellbook(ch) if str(c.get("id", "")) == "wizard" else []
+		pool = pool.filter(func(s): return not is_dunamancy(str(s.id)) or str(s.id) in book)
 	if added or extra != "":
 		pool.sort_custom(func(a, b): return [int(a.level), str(a.name)] < [int(b.level), str(b.name)])
 	return pool

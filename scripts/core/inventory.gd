@@ -3036,6 +3036,8 @@ static func copy_problem(sheet: Dictionary, h: Dictionary, e: Dictionary, in_com
 		return "Cantrips aren't written in a spellbook."
 	if not "wizard" in sp.get("classes", []):
 		return "%s isn't a wizard spell." % str(sp.get("name", ""))
+	if Rules.is_dunamancy(sid) and not Rules.is_dunamancer(wiz) and e.get("book", null) is Array:
+		return "%s is a dunamancy spell: only a Chronurgy or Graviturgy wizard can learn it from a book. Copy it from a spell scroll instead." % str(sp.get("name", ""))
 	if lv > Rules.max_spell_level_for(wiz):
 		return "You can't copy a level %d spell until you have level %d spell slots." % [lv, lv]
 	if sid in Rules.wizard_spellbook(sheet):
