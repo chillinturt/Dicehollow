@@ -1,6 +1,6 @@
 extends Node
 ## Dunamancy spells (EGtW): only Chronurgy and Graviturgy wizards pick them; any other wizard learns one only by
-## copying it from a spell scroll, and can then prepare it.
+## copying it from a spell scroll or another wizard's spellbook, and can then prepare it.
 ## Run: Godot --headless --path . res://tests/dunamancy_test.tscn   (exit code 1 on failure)
 
 var fails := 0
@@ -69,7 +69,7 @@ func _ready() -> void:
 			info = i
 	check("gift_of_alacrity" in info.get("pool", []), "and it can be prepared")
 	var book := {"uid": "zz_book", "id": "spellbook", "book": ["pulse_wave", "fireball"]}
-	check(Inventory.copy_problem(w, w, book, false, "pulse_wave").contains("dunamancy"), "a non-dunamancer can't learn one from another wizard's book")
+	check(Inventory.copy_problem(w, w, book, false, "pulse_wave") == "", "a non-dunamancer can copy one from another wizard's book too")
 	var chrono := _sheet([{"id": "wizard", "level": 5, "subclass": "chronurgy"}])
 	check(Inventory.copy_problem(chrono, chrono, book, false, "pulse_wave") == "", "a Chronurgist can copy it from a book")
 

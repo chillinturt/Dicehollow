@@ -473,7 +473,7 @@ static func max_spell_level_for(c: Dictionary) -> int:
 	return Data.SLOT_TABLE[cl].size()
 
 ## Dunamancy spells (EGtW ch. 4): on the lists of Chronurgy and Graviturgy wizards only. Any other wizard can
-## still learn one by copying it from a spell scroll (Inventory.copy_problem); a copied one then stays in their
+## still learn one by copying it from a spell scroll or a spellbook (Inventory.copy_problem); a copied one then stays in their
 ## book and can be prepared like the rest. Not on the wizard list other casters borrow (Eldritch Knight, Arcane
 ## Trickster, Magic Initiate and other feats) unless the character is a dunamancer.
 const DUNAMANCY := ["sapping_sting", "gift_of_alacrity", "magnify_gravity", "fortunes_favor", "immovable_object", "wristpocket",
@@ -2094,7 +2094,7 @@ static func class_spell_pool(ch: Dictionary, c: Dictionary, max_lv: int) -> Arra
 			pool.append(s)
 			added = true
 	if not is_dunamancer(c):
-		# A non-dunamancer keeps (and can prepare) only the dunamancy spells already in the spellbook, copied from scrolls.
+		# A non-dunamancer keeps (and can prepare) only the dunamancy spells already in the spellbook, copied from scrolls or books.
 		var book: Array = wizard_spellbook(ch) if str(c.get("id", "")) == "wizard" else []
 		pool = pool.filter(func(s): return not is_dunamancy(str(s.id)) or str(s.id) in book)
 	if added or extra != "":
