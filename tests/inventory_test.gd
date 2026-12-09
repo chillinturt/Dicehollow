@@ -998,6 +998,29 @@ func _items8() -> void:
 			hits += 1
 			break
 	check(hits == 1 and not fighter.effects.any(func(e): return e.get("coat", null) is Dictionary), "the first hit uses up the coating")
+	# Basic poison on three arrows (PHB): each coated arrow carries its own dose, so a miss wastes one.
+	var bowpc := premade("Pip")
+	Inventory.swap_sets(bowpc)
+	var bowman := CombatantFactory.from_character("p5", bowpc, 1)
+	bowman.pos = Vector2i(10, 6)
+	var target := foe("m4", "ogre", Vector2i(13, 6), 400)
+	var beng: CombatEngine = arena([bowman, target]).eng
+	Inventory.add(bowman, "poison_basic", 1)
+	beng.execute(bowman.id, "inv:coatammo:" + uid_of(bowman, "poison_basic"), {})
+	var acoat = func(): return bowman.effects.filter(func(e): return e.get("coat", null) is Dictionary and str(e.coat.get("for", "")) == "ammo")
+	check(acoat.call().size() == 1 and int(acoat.call()[0].get("rounds", 0)) == 10, "a vial of basic poison coats three arrows for 1 minute")
+	var ac0 := int(target.ac)
+	target.ac = 99
+	beng.execute(bowman.id, "atk:w_shortbow", {"targets": [target.id]})
+	check(acoat.call().size() == 1 and int(acoat.call()[0].coat.hits) == 2, "a missed shot spends one coated arrow (two left)")
+	target.ac = ac0
+	beng.execute(bowman.id, "atk:w_shortbow", {"targets": [target.id]})
+	beng.execute(bowman.id, "atk:w_shortbow", {"targets": [target.id]})
+	check(acoat.call().is_empty(), "after three shots, hit or miss, the coated arrows are gone")
+	# The DMG's injury poisons stay potent until they wound or are washed off: no timer.
+	Inventory.add(bowman, "serpent_venom", 1)
+	beng.execute(bowman.id, "inv:coatammo:" + uid_of(bowman, "serpent_venom"), {})
+	check(acoat.call().size() == 1 and not acoat.call()[0].has("rounds") and not acoat.call()[0].has("tick_cid"), "serpent venom on arrows doesn't dry after a minute")
 	# Caltrops and ball bearings.
 	Inventory.add(fighter, "caltrops", 1)
 	Inventory.add(fighter, "ball_bearings", 1)
@@ -1321,7 +1344,7 @@ func _labels(n: Node, out: Array) -> Array:
 
 func _polish() -> void:
 	print("== polish")
-	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.25.7", "the version is 0.25.7 (clients must match the host)")
+	check(str(ProjectSettings.get_setting("application/config/version", "")) == "0.25.8", "the version is 0.25.8 (clients must match the host)")
 	var ch := premade("Grukka")
 	Inventory.add(ch, "cloak_of_protection", 1)
 	Inventory.add(ch, "gem_50", 2)

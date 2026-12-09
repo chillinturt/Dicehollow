@@ -2678,9 +2678,12 @@ static func on_weapon_hit(eng: CombatEngine, c: Dictionary, t: Dictionary, atk: 
 				eng.add_effect(t, {"name": "Poisoned (%s)" % str(e.get("name", "venom")), "cond": "poisoned", "src": c.id, "rounds": int(coat.poisoned), "tick_cid": t.id, "tick_on": "end"})
 		else:
 			eng.log_line("  %s shrugs off the poison." % eng.nm(t))
-		coat.hits = int(coat.get("hits", 1)) - 1
-		if int(coat.hits) <= 0:
-			c.effects.erase(e)
+		# A coated blade's poison is spent by the wound. Coated ammunition is counted per shot, hit or
+		# miss, in note_spent: each of the three coated pieces carries its own dose (PHB basic poison).
+		if str(coat.get("for", "weapon")) != "ammo":
+			coat.hits = int(coat.get("hits", 1)) - 1
+			if int(coat.hits) <= 0:
+				c.effects.erase(e)
 		break
 	for d in _hit_sources(atk):
 		if not eng.alive(t):
@@ -3362,11 +3365,22 @@ static func spend_ammo(c: Dictionary, a: Dictionary) -> Dictionary:
 			return take(c, str(e.uid), 1)
 	return {"none": true}
 
+## One coated piece of ammunition has left the bow: its dose went with it, whether it hit or missed.
+static func _spend_ammo_coat(c: Dictionary) -> void:
+	for e in c.get("effects", []).duplicate():
+		var coat = e.get("coat", null)
+		if coat is Dictionary and str(coat.get("for", "")) == "ammo":
+			coat.hits = int(coat.get("hits", 3)) - 1
+			if int(coat.hits) <= 0:
+				c.effects.erase(e)
+			return
+
 ## Note a piece shot in a fight, to be gathered up afterwards. A magic piece that hits loses its magic
 ## (DMG p.150); silvered ones stay silvered.
 static func note_spent(c: Dictionary, piece: Dictionary, hit: bool) -> void:
 	if piece.is_empty() or piece.get("none", false):
 		return
+	_spend_ammo_coat(c)
 	var p := {"id": str(piece.id), "qty": 1}
 	var pfx := effects(piece)
 	# Walloping Ammunition is destroyed by the hit it makes.
@@ -3650,7 +3664,7 @@ static func actions(eng: CombatEngine, c: Dictionary) -> Array:
 					var plabel := "Poison Weapon" if str(d.id) == "poison_basic" else "Poison Weapon: " + nm.trim_suffix(" (vial)")
 					out.append(eng._act("inv:coat:" + uid, "%s%s" % [plabel, cnt], "object", "action", "self", 0, pdesc, {"cat": "basic", "uid": uid}))
 					if held(c).any(func(o): return not str(weapon_def(o).get("ammo", "")).is_empty()):
-						out.append(eng._act("inv:coatammo:" + uid, "Poison 3 Arrows%s" % cnt, "object", "action", "self", 0, "Coat three pieces of ammunition instead: each of the next three shots that hits carries the poison.", {"cat": "basic", "uid": uid}))
+						out.append(eng._act("inv:coatammo:" + uid, "Poison 3 Arrows%s" % cnt, "object", "action", "self", 0, "Coat three pieces of ammunition instead: each of your next three shots carries the poison to whatever it hits, and a miss wastes that arrow's dose.", {"cat": "basic", "uid": uid}))
 				"apply":
 					# Oils of Etherealness and Slipperiness: 10 minutes to rub on a creature within reach.
 					var ap := eng._act("inv:apply:" + uid, "Apply %s%s" % [nm, cnt], "object", "free", "ally", 5, dsc + " (Applying it takes 10 minutes.)", {"cat": "basic", "uid": uid})
@@ -4728,8 +4742,12 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 			if voh is Dictionary:
 				coat.oh = voh.duplicate(true)
 				coat.what = display_name(e).trim_suffix(" (vial)")
-			eng.add_effect(c, {"name": "Poisoned %s" % ("ammunition" if ammo else "weapon"), "src": c.id, "rounds": 10, "tick_cid": c.id, "tick_on": "end",
-				"coat": coat})
+			# Basic poison dries after 1 minute (PHB); the DMG's injury poisons (and harvested venom) stay potent
+			# until delivered through a wound or washed off (DMG p.257), so they get no timer.
+			var cfx := {"name": "Poisoned %s" % ("ammunition" if ammo else "weapon"), "src": c.id, "coat": coat}
+			if not voh is Dictionary:
+				cfx.merge({"rounds": 10, "tick_cid": c.id, "tick_on": "end"})
+			eng.add_effect(c, cfx)
 			eng.log_line("%s coats %s with poison." % [eng.nm(c), "three pieces of ammunition" if ammo else "a weapon"])
 		"oil":
 			var w := _sharp_target(c)

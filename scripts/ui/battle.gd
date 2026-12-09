@@ -141,6 +141,15 @@ const PHONE_BTN_H := 52
 const SHEET_HANDLE_H := 46
 var event_queue: Array = []
 var playing := false
+# Tokens walking on screen: cid -> {"pts": Array of world points still to reach, "step": seconds per square}.
+# Moved along in _process, so a map shift can move the points too, and several tokens can walk at once.
+var walks := {}
+const WALK_STEP := 0.08          # seconds per square in a fight
+const TRAVEL_STEP := 0.05        # seconds per square outside a fight (a whole party walks together)
+const TRAVEL_MAX := 1.6          # the longest a walk outside a fight takes on screen, however far it goes
+var _step_sfx_ms := 0
+var _group_step := TRAVEL_STEP
+var _cam_tw: Tween
 var last_turn_id := ""
 var monster_filter := ""
 var mon_fill: Callable
@@ -2384,9 +2393,18 @@ func _on_state(events: Array) -> void:
 
 func _apply_map_shift(d: Vector2i) -> void:
 	var px := Vector2(d) * CELL
+	# A camera glide still on its way would land in the old frame: stop it where it is (shifted below).
+	if _cam_tw != null and _cam_tw.is_valid():
+		_cam_tw.kill()
 	cam.position += px
 	for id in tokens:
 		tokens[id].position += px
+	# Walks still playing head for the same squares, which have just moved.
+	for id in walks:
+		walks[id].from += px
+		var pts: Array = walks[id].pts
+		for i in pts.size():
+			pts[i] += px
 	for n in fx_root.get_children():
 		if n is Node2D or n is Control:
 			n.position += px
@@ -2464,8 +2482,15 @@ func _seen(c: Dictionary) -> bool:
 
 func _play_events() -> void:
 	playing = true
-	while not event_queue.is_empty():
+	while not event_queue.is_empty() or not walks.is_empty():
+		if event_queue.is_empty():
+			# Nothing more to play yet: let the walks finish (new events may come in meanwhile).
+			await _walks_done(true)
+			continue
 		var e: Dictionary = event_queue.pop_front()
+		# Walks outside a fight play together (the party walks as one); anything else waits for them to end.
+		if not str(e.get("t", "")) in ["move", "log"]:
+			await _walks_done()
 		match e.get("t", ""):
 			"log":
 				log_rt.append_text("\n" + str(e.text))
@@ -2476,14 +2501,17 @@ func _play_events() -> void:
 			"move":
 				var tk = tokens.get(e.cid)
 				if tk:
-					var tw = create_tween()
-					var step_n = 0
-					for p in e.path:
-						if step_n % 2 == 0:
-							tw.tween_callback(Sfx.play.bind("step", 0.15))
-						step_n += 1
-						tw.tween_property(tk, "position", Vector2(p) * CELL, 0.08)
-					await tw.finished
+					var travel: bool = not Session.vstate.get("in_combat", false)
+					var step := WALK_STEP
+					if travel:
+						# Everyone in this group of walks keeps the same pace, so a column stays a column:
+						# quick, and a long trip still takes at most TRAVEL_MAX.
+						if walks.is_empty():
+							_group_step = clampf(TRAVEL_MAX / maxf(1.0, float(_group_len(e))), 0.02, TRAVEL_STEP)
+						step = _group_step
+					_walk(str(e.cid), e.path, step)
+					if not travel:
+						await _walks_done()
 			"teleport":
 				var tk2 = tokens.get(e.cid)
 				if tk2:
@@ -5617,7 +5645,76 @@ func _typing() -> bool:
 			return true
 	return false
 
+## Start (or extend) the on-screen walk of `cid`'s token along `path` (cells), `step` seconds a square.
+func _walk(cid: String, path: Array, step: float) -> void:
+	var tk = tokens.get(cid)
+	if tk == null:
+		return
+	var w: Dictionary = walks.get(cid, {})
+	if w.is_empty():
+		w = {"pts": [], "step": step, "from": tk.position, "t": 0.0}
+		walks[cid] = w
+	w.step = step
+	for p in path:
+		var q := Vector2(p) * CELL
+		var last: Vector2 = w.pts[-1] if not w.pts.is_empty() else w.from
+		if q.distance_squared_to(last) > 1.0:
+			w.pts.append(q)
+	if w.pts.is_empty():
+		walks.erase(cid)
+
+## The most squares any walk takes in the run of walks starting with move event `e` (and the ones queued right
+## after it), so the whole group can share one pace.
+func _group_len(e: Dictionary) -> int:
+	var most: int = e.get("path", []).size()
+	for q in event_queue:
+		var t := str(q.get("t", ""))
+		if t == "log":
+			continue
+		if t != "move":
+			break
+		most = maxi(most, q.get("path", []).size())
+	return most
+
+## Wait until every token has finished walking (or, with `one_frame`, just one frame).
+func _walks_done(one_frame := false) -> void:
+	if one_frame:
+		await get_tree().process_frame
+		return
+	while not walks.is_empty():
+		await get_tree().process_frame
+
+## Move walking tokens along; outside a fight the camera keeps the walker you control in view.
+func _step_walks(delta: float) -> void:
+	for id in walks.keys():
+		var tk = tokens.get(id)
+		if tk == null or not is_instance_valid(tk):
+			walks.erase(id)
+			continue
+		var w: Dictionary = walks[id]
+		w.t += delta
+		while w.t >= w.step and not w.pts.is_empty():
+			w.from = w.pts.pop_front()
+			w.t -= w.step
+			if Time.get_ticks_msec() - _step_sfx_ms >= 150:
+				_step_sfx_ms = Time.get_ticks_msec()
+				Sfx.play("step", 0.15)
+		if w.pts.is_empty():
+			tk.position = w.from
+			walks.erase(id)
+		else:
+			tk.position = (w.from as Vector2).lerp(w.pts[0], w.t / w.step)
+	var me = tokens.get(control_cid)
+	if walks.has(control_cid) and me != null and me.visible and not Session.vstate.get("in_combat", false):
+		var vp := get_viewport_rect().size
+		var off: Vector2 = (me.center() - cam.position) * cam.zoom
+		if absf(off.x) < vp.x * 0.5 and absf(off.y) < vp.y * 0.5:
+			var lim := vp * 0.3
+			var push := Vector2(signf(off.x) * maxf(0.0, absf(off.x) - lim.x), signf(off.y) * maxf(0.0, absf(off.y) - lim.y))
+			cam.position += push / cam.zoom * minf(1.0, delta * 8.0)
+
 func _process(delta: float) -> void:
+	_step_walks(delta)
 	# A ruler left out stays on the other screens (they drop one that hasn't been heard of in 4 s).
 	if map_view.ruler.size() >= 2 and Time.get_ticks_msec() - _ruler_sent_ms > 1500:
 		_share_ruler(true)
@@ -6191,8 +6288,10 @@ func _flush_paint() -> void:
 func _center_on(cid: String) -> void:
 	var c = Session.vengine.C(cid)
 	if not c.is_empty() and _seen(c):
-		var tw = create_tween()
-		tw.tween_property(cam, "position", (Vector2(c.pos) + Vector2(0.5, 0.5)) * CELL + Vector2(180, 60) / cam.zoom, 0.3)
+		if _cam_tw != null and _cam_tw.is_valid():
+			_cam_tw.kill()
+		_cam_tw = create_tween()
+		_cam_tw.tween_property(cam, "position", (Vector2(c.pos) + Vector2(0.5, 0.5)) * CELL + Vector2(180, 60) / cam.zoom, 0.3)
 
 func _show_banner(text: String) -> void:
 	banner.text = text
