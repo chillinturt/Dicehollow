@@ -29,7 +29,13 @@ func _init(for_dm: bool, get_cid: Callable) -> void:
 ## Rebuild when the time or the calendar has changed (or `force`).
 func refresh(force := false) -> void:
 	var st: Dictionary = Session.vstate
-	var key := "%d|%s|%s|%s" % [int(st.get("clock", 0)), str(st.get("cal", {}).hash()), str(st.get("in_combat", false)), str(_get_cid.call())]
+	var fed: Array = []   # food and water: what the party carries and has eaten (GameCalendar.FOOD)
+	if st.get("cal", {}).get("food", false):
+		for o in st.get("combatants", {}).values():
+			if str(o.get("kind", "")) == "pc" and str(o.get("team", "")) == "party":
+				fed.append([o.get("sus", {}), GameCalendar.FOOD.rations(o), GameCalendar.FOOD.water_pints(o)])
+		fed.append(GameCalendar.FOOD.stores_stock(st))
+	var key := "%d|%s|%s|%s|%d" % [int(st.get("clock", 0)), str(st.get("cal", {}).hash()), str(st.get("in_combat", false)), str(_get_cid.call()), fed.hash()]
 	if key == _key and not force:
 		return
 	_key = key
@@ -73,6 +79,31 @@ func refresh(force := false) -> void:
 			row.add_child(UIKit.expand(UIKit.btn(str(w[1]), func(): request_made.emit({"type": "adv_wait", "cid": cid, "what": what}),
 				"Wait %s" % ("an hour" if what == "hour" else "until " + what))))
 		wsec.add_child(row)
+	# Food and water (GameCalendar.FOOD).
+	if cal.get("food", false):
+		var fsec := UIKit.section(_body, "🍞 Food and water", "cal.food", true, "PHB rules: a day's ration and a gallon of water each, taken from the packs at the day's end")
+		var hot := bool(cal.get("hot", false))
+		fsec.add_child(UIKit.lbl("Each character eats 1 ration and drinks %s a day. Missing meals or water brings exhaustion, and a long rest without food and drink takes none off. Rivers, lakes and town wells fill your waterskins as you pass." % ("2 gallons (it's hot here)" if hot else "1 gallon (two waterskins)"), 13, UIKit.MUTED))
+		var pcs: Array = st.get("combatants", {}).values().filter(func(o): return str(o.get("kind", "")) == "pc" and str(o.get("team", "")) == "party")
+		for o in pcs:
+			var oid := str(o.get("id", ""))
+			var row2 := UIKit.hbox(6)
+			row2.add_child(UIKit.expand(UIKit.lbl(GameCalendar.FOOD.status(st, o), 14)))
+			if (dm or oid == cid) and GameCalendar.FOOD.needs(null, o):
+				var b := UIKit.btn("🌿 Forage", func(): request_made.emit({"type": "forage", "cid": oid}),
+					"Spend an hour living off the land: Wisdom (Survival), DC 10 where food is plentiful, 15 where it's scarce, 20 in the barest lands. Finds 1d6 + WIS lb of food and gallons of water. Once a day.")
+				b.disabled = st.get("in_combat", false)
+				row2.add_child(b)
+				var half := bool(o.get("sus", {}).get("half", false)) if o.get("sus", null) is Dictionary else false
+				row2.add_child(UIKit.check("Half rations", half, func(on): request_made.emit({"type": "half_rations", "cid": oid, "on": on})))
+			fsec.add_child(row2)
+		# The party's shared stores: pack animals, carts and wagons, ship holds, floating disks.
+		var stores: Array = GameCalendar.FOOD.stores_of(st)
+		if not stores.is_empty():
+			var sk: Array = GameCalendar.FOOD.stores_stock(st)
+			var names: Array = stores.map(func(x): return str(x.name))
+			fsec.add_child(UIKit.lbl("📦 Shared stores (%s): %d ration%s, %s of %s water. Anyone within 60 ft eats and drinks from them when their own pack runs out." % [
+				", ".join(names), int(sk[0]), "" if int(sk[0]) == 1 else "s", GameCalendar.FOOD._gal(int(sk[1])), GameCalendar.FOOD._gal(int(sk[2]))], 14))
 	# What has come so far.
 	var hist: Array = cal.get("history", [])
 	var hsec := UIKit.section(_body, "📜 What has come (%d)" % hist.size(), "cal.history", true)
@@ -114,6 +145,8 @@ func _build_dm(st: Dictionary, cal: Dictionary) -> void:
 	sec.add_child(urow)
 	sec.add_child(UIKit.check("Raids and season bosses", bool(cal.get("events", false)),
 		func(on): request_made.emit({"type": "dm_cal", "events": on})))
+	sec.add_child(UIKit.check("Food and water (PHB): rations and water used up each day", bool(cal.get("food", false)),
+		func(on): request_made.emit({"type": "dm_cal", "food": on})))
 	sec.add_child(UIKit.check("The time of day sets the light (day, dusk, night)", bool(cal.get("light", false)),
 		func(on): request_made.emit({"type": "dm_cal", "light": on})))
 	var srow := UIKit.hbox(6)

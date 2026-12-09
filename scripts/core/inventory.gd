@@ -11,6 +11,7 @@ const WM := preload("res://scripts/core/wondrous_summons.gd")   # armory chat 13
 const CS := preload("res://scripts/core/cursed_sentient.gd")   # armory chat 14: curses, sentient items, the Bag of Devouring
 const AF := preload("res://scripts/core/artifacts.gd")   # armory chat 14: talismans, the sphere, the Deck of Many Things, artifacts
 const FN := preload("res://scripts/core/final_items.gd")   # armory chat 17: the last DMG and TCoE items the audit found
+const SV := preload("res://scripts/core/survival.gd")   # food and water: waterskins and jugs (also GameCalendar.FOOD)
 ## Characters' belongings under the 2014 rules: coins, gear, equipped weapons and armor, magic items and
 ## attunement, carrying capacity and encumbrance, shops, and the items a character can use in a fight.
 ##
@@ -27,6 +28,7 @@ const FN := preload("res://scripts/core/final_items.gd")   # armory chat 17: the
 ##       "pcs"     ammunition counted in pieces (older sheets counted bundles; ensure() converts them)
 ##       "lit"     a Flame Tongue or Sun Blade switched on; "stored" a Ring of Spell Storing's spells;
 ##       "infused" an artificer infusion on it (a "replicate_magic_item" entry only exists while infused)
+##       "drawn"   pints missing from a stack of waterskins or jugs (food and water: GameCalendar.FOOD)
 ## The sheet's old "equipment" block ({armor, shield, weapons, weapon_bonus, armor_bonus}) is now worked out
 ## from the inventory (see equipment_of / sync_equipment); sheets made before inventories are converted by
 ## ensure(). Items are defined in data/items*.json (prices in copper pieces, weights in pounds).
@@ -344,6 +346,7 @@ static func display_name(entry: Dictionary, truth := false) -> String:
 	if str(entry.get("dtype", "")) != "":
 		nm += " (%s)" % str(entry.dtype)
 	nm += FN.name_suffix(entry)   # a Scroll of Protection's kind of creature
+	nm += SV.name_suffix(entry)   # how much water a waterskin holds
 	if entry.get("book", null) is Array:
 		nm = ("%s's spellbook" % str(entry.owner) if str(entry.get("owner", "")) != "" else "Spellbook") + " (%d spell%s)" % [entry.book.size(), "" if entry.book.size() == 1 else "s"]
 	# Minor Conjuration (Conjuration wizard): visibly magical, gone within the hour.
@@ -448,7 +451,7 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 	for k in extra:
 		if k in ["base", "spell", "dtype", "charges", "eq", "att", "in", "stored", "alt", "infused", "lit", "scriv", "book", "owner", "label", "quest", "conj", "until", "creation",
 				"elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "parts", "right_tool", "venom", "price", "court", "unid", "disguise", "revealed", "study", "drained", "strike", "map_at", "map_read",
-				"cursed", "curse", "curse_seen", "sentient", "art", "art_known", "book_ab", "siege_hp"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
+				"cursed", "curse", "curse_seen", "sentient", "art", "art_known", "book_ab", "siege_hp", "drawn"] and extra[k] != null and str(extra[k]) != "" and not (extra[k] is Array and extra[k].is_empty()):
 			e[k] = extra[k]
 	# A magic weapon with only one possible base (the Staff of Power is a quarterstaff) fights as that weapon.
 	if not e.has("base") and d.get("base_ids", null) is Array and d.base_ids.size() == 1:
@@ -466,10 +469,15 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 		e.pcs = true   # counted in pieces (see ensure: older sheets counted bundles)
 	if bool(d.get("choose_dtype", false)) and not e.has("dtype"):
 		e.dtype = "fire"
+	# A jug is bought empty (a waterskin full): the pints it lacks (GameCalendar.FOOD).
+	if id in SV.STARTS_EMPTY and not extra.has("drawn"):
+		e.drawn = int(SV.PINTS.get(id, 0)) * qty
 	if stackable(e):
 		for o in list(h):
 			if _same_stack(o, e):
 				o.qty = int(o.get("qty", 1)) + qty
+				if int(e.get("drawn", 0)) > 0:
+					o.drawn = int(o.get("drawn", 0)) + int(e.drawn)
 				return o
 		e.uid = _new_uid(h)
 		list(h).append(e)
@@ -488,9 +496,11 @@ static func add(h: Dictionary, id: String, qty := 1, extra := {}) -> Dictionary:
 ## Add an entry taken from someone (or somewhere) else, keeping its magic details. Returns the new entry.
 static func add_entry(h: Dictionary, src: Dictionary) -> Dictionary:
 	var extra := {}
-	for k in ["siege_hp", "base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price", "court", "unid", "disguise", "revealed", "study", "drained", "strike", "map_at", "map_read"]:
+	for k in ["drawn", "siege_hp", "base", "spell", "dtype", "charges", "stored", "scriv", "label", "quest", "conj", "until", "creation", "elixir", "elixir_by", "eint", "reag", "ssi", "tinker", "tinker_by", "tinker_n", "right_tool", "venom", "price", "court", "unid", "disguise", "revealed", "study", "drained", "strike", "map_at", "map_read"]:
 		if src.has(k):
 			extra[k] = src[k]
+	if str(src.get("id", "")) in SV.STARTS_EMPTY and not extra.has("drawn"):
+		extra.drawn = 0   # a full jug stays full when it changes hands
 	var got := add(h, str(src.get("id", "")), int(src.get("qty", 1)), extra)
 	# One of a kind (not a stack): everything the entry carries comes along (cards left in a deck, beads, a curse,
 	# an artifact's properties...), but not where it was or who was attuned.
@@ -519,6 +529,16 @@ static func take(h: Dictionary, uid: String, qty := 0) -> Dictionary:
 	e.qty = have - qty
 	var part: Dictionary = e.duplicate(true)
 	part.qty = qty
+	# Water containers: the empty ones go first, and each side keeps only the water it holds.
+	if int(e.get("drawn", 0)) > 0:
+		var per := int(SV.PINTS.get(str(e.get("id", "")), 0))
+		var dr := int(e.drawn)
+		part.drawn = mini(dr, qty * per)
+		e.drawn = dr - int(part.drawn)
+		if int(e.drawn) <= 0:
+			e.erase("drawn")
+		if int(part.drawn) <= 0:
+			part.erase("drawn")
 	for k in ["uid", "eq", "att", "in", "alt"]:
 		part.erase(k)
 	return part

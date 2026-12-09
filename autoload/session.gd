@@ -2508,6 +2508,30 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					_tell(peer, wwhy.replace("rest", "wait"))
 					return
 			_wait(str(req.get("what", "hour")), str(c.get("name", "")) if not c.is_empty() else "")
+		"forage":
+			# Food and water (GameCalendar.FOOD): a character spends an hour foraging (DMG p.111).
+			if not dm and not can_control(peer, c):
+				return
+			var fwhy: String = GameCalendar.FOOD.forage_problem(engine, c)
+			if fwhy == "" and Adventure.on(state):
+				fwhy = Adventure.rest_problem(engine, false).replace("rest", "forage")
+			if fwhy == "" and not engine.resting().is_empty():
+				fwhy = "Finish the rest first (🌙 Restcasting)."
+			if fwhy != "":
+				_tell(peer, fwhy)
+				return
+			var fcut: int = GameCalendar.due_within(state, GameCalendar.HOUR)
+			if fcut >= 0:
+				_tell(peer, "No time to forage: something is coming.")
+				return
+			GameCalendar.FOOD.forage(engine, c)
+		"half_rations":
+			# Food and water: a character eats half a pound a day (half a day without food each day).
+			if not dm and not can_control(peer, c):
+				return
+			if not c.is_empty():
+				GameCalendar.FOOD.rec_of(c).half = bool(req.get("on", false))
+				engine.log_line("[color=#a59cb5]🍞 %s %s.[/color]" % [str(c.get("name", "")), "goes on half rations" if bool(req.get("on", false)) else "eats full rations again"])
 		"road_travel":
 			# Adventure: take the road to a town the party has been to (Adventure "travelling by road"):
 			# {"cid": who sets off (in a town or by a signpost), "to": "cx,cy"}. The whole party goes.
@@ -7622,6 +7646,10 @@ func _calendar_settings(req: Dictionary) -> void:
 			GameCalendar.schedule(state, cal)
 		cal.events = on
 		engine.log_line("[color=#a59cb5]📅 Raids and season bosses are %s.[/color]" % ("on: listen for the warnings" if on else "off"))
+	if req.has("food"):
+		cal.food = bool(req.food)
+		cal.erase("fed_day")   # counting starts from today
+		engine.log_line("[color=#a59cb5]📅 %s[/color]" % ("Food and water are tracked (PHB): each character eats a day's rations and drinks a gallon of water a day, taken from the packs at the day's end." if cal.food else "Food and water are no longer tracked."))
 	if req.has("light"):
 		cal.light = bool(req.light)
 		cal.erase("lit")

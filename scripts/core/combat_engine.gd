@@ -6846,6 +6846,12 @@ func _run_repeat(c: Dictionary, eid: String, targets: Array, cellp: Vector2i, op
 			call("_sp_" + str(sub.special), c, sp, sub, targets, ctx)
 		else:
 			_generic_spell(c, sp, sub, targets, ctx)
+	# Goodberry: a berry is a day's nourishment (food and water tracked: GameCalendar.FOOD).
+	if str(sp.id) == "goodberry":
+		for t in targets:
+			var tc: Dictionary = t if t is Dictionary else C(str(t))
+			if not tc.is_empty():
+				GameCalendar.FOOD.berry(self, tc)
 	if int(e.get("uses", 0)) > 0:
 		e.uses = int(e.uses) - shots
 		if int(e.uses) <= 0:
@@ -11968,8 +11974,12 @@ func _finish_long_rest(who: Array) -> void:
 		c.pact_used = 0
 		# Dawn: wands regain charges, a pearl of power can be used again (Inventory).
 		Inventory.dawn(c)
-		# A long rest (with food and drink) removes one level of exhaustion.
-		if remove_exhaustion_level(c):
+		# A long rest (with food and drink) removes one level of exhaustion. With food and water tracked (calendar),
+		# the character eats and drinks now if it hasn't today, and without either the level stays.
+		var fed: bool = GameCalendar.FOOD.rest_fed(self, c)
+		if not fed and exhaustion(c) > 0:
+			log_line("[color=#ffd166]%s has had nothing to eat or drink today: the rest takes off no exhaustion.[/color]" % nm(c))
+		elif fed and remove_exhaustion_level(c):
 			log_line("%s shakes off a level of exhaustion (%d left)." % [nm(c), exhaustion(c)])
 			# A northfolk mead hall (Adventure towns): a rest there takes off one more.
 			if Adventure.at_mead_hall(s, c) and remove_exhaustion_level(c):
@@ -14850,6 +14860,12 @@ func _sp_alarm(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, c
 
 func _sp_tiny_hut(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
 	Hauling.cast_hut(self, c)
+	return true
+
+## Create Food and Water: the party within 30 ft eats and drinks for the day, and the rest of the water fills
+## their waterskins (GameCalendar.FOOD).
+func _sp_create_food_water(c: Dictionary, sp: Dictionary, cbd: Dictionary, targets: Array, ctx: Dictionary) -> bool:
+	GameCalendar.FOOD.create_food_water(self, c)
 	return true
 
 ## Symbol trap `o` goes off (MapObjects.spring): 60 ft of its effect for 10 minutes. Everyone in it now is targeted,

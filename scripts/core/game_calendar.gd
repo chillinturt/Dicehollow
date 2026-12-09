@@ -1,5 +1,7 @@
 class_name GameCalendar
 extends RefCounted
+
+const FOOD := preload("res://scripts/core/survival.gd")   # food and water (PHB p.185): on in Adventure mode, a DM switch
 ## The calendar: the day and time in the game world, and the timed challenges that come with it.
 ##
 ## Time is the table's clock (state.clock, in 6-second rounds), which fight rounds, rests and waiting move on.
@@ -26,7 +28,8 @@ extends RefCounted
 ##
 ## state.cal = {"offset", "events", "light", "raid_every", "season_days", "next_raid", "next_boss",
 ##   "raid" / "boss" (the warned event: {"theme", "name", "warned"}), "active" ([{kind, name, ids, boss}]),
-##   "history" ([{at, kind, name, result}]), "walk" ({cid: rounds}), "walk_done", "walk_at", "lit", "seq", "seed"}.
+##   "history" ([{at, kind, name, result}]), "walk" ({cid: rounds}), "walk_done", "walk_at", "lit", "seq", "seed",
+##   "food" (food and water are tracked: FOOD), "fed_day" (the last day whose end FOOD has dealt with)}.
 
 const MINUTE := 10
 const HOUR := 600
@@ -155,7 +158,7 @@ static func ensure(s: Dictionary) -> Dictionary:
 static func fresh(s: Dictionary, auto: bool) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.randomize()
-	var cal := {"offset": START_HOUR * HOUR - int(s.get("clock", 0)), "events": auto, "light": auto, "raid_every": RAID_EVERY,
+	var cal := {"offset": START_HOUR * HOUR - int(s.get("clock", 0)), "events": auto, "light": auto, "food": auto, "raid_every": RAID_EVERY,
 		"season_days": SEASON_DAYS, "history": [], "active": [], "walk": {}, "walk_done": 0, "walk_at": -1, "seq": 0, "seed": rng.randi()}
 	schedule(s, cal)
 	return cal
@@ -166,8 +169,9 @@ static func clean(c) -> Dictionary:
 		return {}
 	var out := {"offset": int(c.get("offset", START_HOUR * HOUR)), "events": bool(c.get("events", false)), "light": bool(c.get("light", false)),
 		"raid_every": clampi(int(c.get("raid_every", RAID_EVERY)), 1, 30), "season_days": clampi(int(c.get("season_days", SEASON_DAYS)), 3, 90),
-		"walk": {}, "walk_done": 0, "walk_at": -1}
-	for k in ["next_raid", "next_boss", "seq", "seed"]:
+		"walk": {}, "walk_done": 0, "walk_at": -1,
+		"food": bool(c.get("food", c.get("events", false)))}   # (saves from before food and water: on where raids were, as in Adventure)
+	for k in ["next_raid", "next_boss", "seq", "seed", "fed_day"]:
 		if c.has(k):
 			out[k] = int(c[k])
 	if c.has("lit"):
@@ -602,6 +606,8 @@ static func tick(eng: EngineBase) -> Dictionary:
 	var cal := cal_of(s)
 	if cal.is_empty():
 		return out
+	# Food and water: the days that have ended, fresh water to hand.
+	FOOD.tick(eng, out.lines)
 	# (No sun below the surface: a realm's light is its own, set when the party crosses; see Realms.)
 	var below: bool = s.get("stream", null) is Dictionary and Adventure._below(s.stream)
 	if cal.get("light", false) and not below:

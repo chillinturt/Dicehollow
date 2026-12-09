@@ -404,7 +404,7 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Create 45 pounds of food and 30 gallons of water, enough for fifteen people for a day.",
-    "combat": null
+    "combat": {"target": "self", "special": "create_food_water"}
   },
   {
     "id": "crusaders_mantle",
