@@ -73,11 +73,13 @@ static func _sense_ft(c: Dictionary, sense: String) -> int:
 ## lanterns is shared by everyone who can see the lit cells (see light_mask), so it isn't counted here.
 ## When the DM has made the map dark (Lighting), a creature sees only as far as its darkvision (or other
 ## special senses) reaches, plus whatever is lit; in dim or bright light the fog's sight range applies.
+## Direct sunlight (Adventure's daytime) lights everything, so only walls limit sight there: the fog's range
+## stands in for gloom, and darkvision gives nothing extra in bright light (PHB p.183-185).
 static func sight_cells(s: Dictionary, c: Dictionary) -> int:
 	var rng: int = settings(s).range
 	if Lighting.ambient(s) == Lighting.DARK:
 		return special_sight_ft(c) / 5
-	if rng <= 0:
+	if rng <= 0 or Lighting.sunlit(s):
 		return -1
 	return maxi(rng, special_sight_ft(c)) / 5
 

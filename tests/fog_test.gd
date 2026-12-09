@@ -44,6 +44,10 @@ func _ready() -> void:
 	st.fog.range = 10
 	v = Fog.vision(eng, a)
 	check(at(v, st, Vector2i(5, 3)) and not at(v, st, Vector2i(6, 5)) and not at(v, st, Vector2i(3, 8)), "10 ft range: 2 cells, no further")
+	st.light = "daylight"
+	v = Fog.vision(eng, a)
+	check(at(v, st, Vector2i(3, 11)) and at(v, st, Vector2i(0, 0)) and not at(v, st, Vector2i(12, 5)), "direct sunlight ignores the fog's sight range (walls still block)")
+	st.light = "bright"
 	st.fog.range = 30
 	v = Fog.vision(eng, a)
 	check(at(v, st, Vector2i(3, 0)), "sees 5 cells up")
