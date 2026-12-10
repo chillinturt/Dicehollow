@@ -29,7 +29,10 @@ signal use_world(w: Dictionary)   # pick mode: {"name", "seed", "spec"}
 signal closed
 
 const MAX_PX := 360        # the whole world's picture, on its longer side
-const DETAIL_PX := 320     # a zoomed-in picture of what is on screen, on its longer side
+const DETAIL_PX := 320     # a quick picture of what is on screen, on its longer side
+const SHARP_PX := 600      # then a sharper one of the same view, when the screen shows more than the quick one holds
+## The map's look (relief, shallows, wandering borders, a texture for each land at every zoom).
+const LOOK_SHADER := preload("res://scripts/ui/planet_look.gdshader")
 const SIDE_W := 360
 const SETTINGS := "user://settings.cfg"
 ## Main menu: the world ▶ Set out picked, for the new-adventure screen to start in.
@@ -71,8 +74,14 @@ var centre := Vector2.ZERO   # view point at the middle of the map (planet-local
 var spp := 1000.0            # squares per screen pixel
 var base_job                 # PlanetView.Job of the whole world
 var base_tex: ImageTexture
+var base_aux: ImageTexture   # the shader's height / water / texture picture of the whole world (PlanetView.aux_image)
 var detail_job
 var detail_tex: ImageTexture
+var detail_aux: ImageTexture
+var detail_shown             # the Job detail_tex was drawn from
+var detail_next := 0         # the sharper pass to draw once the quick one is done (longer side, 0 none)
+var _look_ci: Array = []     # canvas items drawn behind the map's own drawing: background, world, detail
+var _look_mat: Array = []    # the world's and the detail's ShaderMaterials
 var detail_area := Rect2()   # world cells
 var feats                    # PlanetView.Features of this world (towns, roads, rivers, names; kept as they come)
 var _feat_key := ""
@@ -244,6 +253,7 @@ func build(w := {}) -> void:
 	map.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	UIKit.expand(map, true, true)
 	map.draw.connect(_draw_map)
+	_make_look()
 	map.gui_input.connect(_map_input)
 	map.resized.connect(func(): map.queue_redraw())
 	mapcol.add_child(map)
@@ -926,8 +936,12 @@ func _rebuild() -> void:
 	var sz := PlanetView.fit_size(area, MAX_PX)
 	base_job = PlanetView.Job.new(vst(), area, sz.x, sz.y)
 	base_tex = null
+	base_aux = null
 	detail_job = null
 	detail_tex = null
+	detail_aux = null
+	detail_shown = null
+	detail_next = 0
 	feats = PlanetView.Features.new(vst())
 	_feat_key = ""
 	_view_key = ""
@@ -1185,6 +1199,9 @@ func _process(_dt: float) -> void:
 		sq.process()
 	if not base_job.done():
 		base_job.step(25)
+		if base_job.done():
+			PlanetView.finish_look(base_job)
+			base_aux = ImageTexture.create_from_image(PlanetView.aux_image(base_job))
 		_refresh_textures()
 		if base_job.done():
 			_shares = PlanetView.shares(base_job)
@@ -1192,20 +1209,39 @@ func _process(_dt: float) -> void:
 			status_lbl.text = "Drawn in %.1f s (%d × %d)." % [float(base_job.ms) / 1000.0, base_job.w, base_job.h]
 		return
 	# Zoomed in past the whole-world picture: draw what is on screen in more detail once the view settles.
+	# The screen shows more than the whole-world picture holds (zoomed in, or a big screen): draw what is on screen
+	# again once the view settles, quickly first and then sharper (about a sample for every screen pixel or two).
 	var base_spp: float = maxf(base_job.area.size.x / base_job.w, base_job.area.size.y / base_job.h)
-	if spp < base_spp * 0.7 and _detail_at > 0 and Time.get_ticks_msec() >= _detail_at:
+	if _detail_at > 0 and Time.get_ticks_msec() >= _detail_at:
 		_detail_at = -1
 		var va := view_area_world().intersection(base_job.area.grow(base_job.area.size.x * 0.02))
-		if va.size.x > 1 and va.size.y > 1:
-			var sz := PlanetView.fit_size(va, mini(DETAIL_PX, maxi(64, int(maxf(map.size.x, map.size.y) / 2.0))))
-			detail_job = PlanetView.Job.new(vst(), va, sz.x, sz.y)
+		if va.size.x > 1 and va.size.y > 1 and spp < base_spp * 0.77:
+			var longest := maxf(va.size.x, va.size.y)
+			var want := clampi(int(longest / spp / 1.25), 64, SHARP_PX)   # texels the screen could use across it
+			var have := longest / base_spp                                 # ...and what the world picture has
+			if want > have * 1.3:
+				var first := mini(DETAIL_PX, want)
+				if first <= have * 1.2:
+					first = want
+				detail_next = want if want > first * 1.3 else 0
+				var sz := PlanetView.fit_size(va, first)
+				detail_job = PlanetView.Job.new(vst(), va, sz.x, sz.y)
 	if detail_job != null and not detail_job.done():
 		detail_job.step(25)
 		if detail_job.done():
+			PlanetView.finish_look(detail_job)
+			detail_shown = detail_job
 			detail_area = detail_job.area
 			detail_tex = ImageTexture.create_from_image(PlanetView.image(detail_job, layer))
+			detail_aux = ImageTexture.create_from_image(PlanetView.aux_image(detail_job))
 			map.queue_redraw()
-		return
+			if detail_next > 0:
+				var sz2 := PlanetView.fit_size(detail_job.area, detail_next)
+				detail_next = 0
+				detail_job = PlanetView.Job.new(vst(), detail_job.area, sz2.x, sz2.y)
+		# (the sharper pass of a view already shown shares the frames with its towns and names)
+		if detail_shown == null or detail_shown.area != detail_job.area:
+			return
 	# Towns, roads, rivers and names for what is on screen, from the Land zoom in, a piece each frame.
 	if feats != null and spp <= PlanetView.FEATURE_SPP:
 		var va := view_area_world()
@@ -1225,20 +1261,60 @@ func _process(_dt: float) -> void:
 func _refresh_textures() -> void:
 	if base_job != null and base_job.next_row > 0:
 		base_tex = ImageTexture.create_from_image(PlanetView.image(base_job, layer))
-	if detail_job != null and detail_job.done():
-		detail_tex = ImageTexture.create_from_image(PlanetView.image(detail_job, layer))
+	if detail_shown != null:
+		detail_tex = ImageTexture.create_from_image(PlanetView.image(detail_shown, layer))
 	if map != null:
 		map.queue_redraw()
 
+## The canvas items the world is drawn on with the look shader, behind the map's own drawing (towns, names, marks).
+func _make_look() -> void:
+	for k in 3:
+		var ci := RenderingServer.canvas_item_create()
+		RenderingServer.canvas_item_set_parent(ci, map.get_canvas_item())
+		RenderingServer.canvas_item_set_draw_behind_parent(ci, true)
+		if k > 0:
+			var m := ShaderMaterial.new()
+			m.shader = LOOK_SHADER
+			RenderingServer.canvas_item_set_material(ci, m.get_rid())
+			_look_mat.append(m)
+		_look_ci.append(ci)
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_PREDELETE:
+		for ci in _look_ci:
+			RenderingServer.free_rid(ci)
+		_look_ci.clear()
+
+## Draw one picture of the world (the whole world's, or the detail of the view) through the look shader.
+func _draw_look(k: int, tex: ImageTexture, aux: ImageTexture, area: Rect2) -> void:
+	var ci: RID = _look_ci[k + 1]
+	RenderingServer.canvas_item_clear(ci)
+	if tex == null or area.size.x <= 0.0:
+		return
+	var m: ShaderMaterial = _look_mat[k]
+	# World positions from a reference point near the view, so the shader's numbers stay small (float precision).
+	var ref := (centre + origin()).snapped(Vector2.ONE * 65536.0)
+	m.set_shader_parameter("col_tex", tex)
+	m.set_shader_parameter("has_aux", aux != null)
+	if aux != null:
+		m.set_shader_parameter("aux_near", aux)
+		m.set_shader_parameter("aux_lin", aux)
+	m.set_shader_parameter("tex_px", Vector2(tex.get_width(), tex.get_height()))
+	m.set_shader_parameter("world", Vector4(area.position.x - ref.x, area.position.y - ref.y, area.size.x, area.size.y))
+	m.set_shader_parameter("spp", spp)
+	m.set_shader_parameter("mode", 0 if layer == "biome" else 1)
+	RenderingServer.canvas_item_add_texture_rect(ci, world_rect_screen(area), tex.get_rid())
+
 func _draw_map() -> void:
 	var sz := map.size
-	map.draw_rect(Rect2(Vector2.ZERO, sz), Color("#0b0910"))
+	RenderingServer.canvas_item_clear(_look_ci[0])
+	RenderingServer.canvas_item_add_rect(_look_ci[0], Rect2(Vector2.ZERO, sz), Color("#0b0910"))
 	if base_job == null:
+		_draw_look(0, null, null, Rect2())
+		_draw_look(1, null, null, Rect2())
 		return
-	if base_tex != null:
-		map.draw_texture_rect(base_tex, world_rect_screen(base_job.area), false)
-	if detail_tex != null and detail_area.size.x > 0:
-		map.draw_texture_rect(detail_tex, world_rect_screen(detail_area), false)
+	_draw_look(0, base_tex, base_aux, base_job.area)
+	_draw_look(1, detail_tex, detail_aux, detail_area)
 	var font := map.get_theme_default_font()
 	var o := origin()
 	# Armory chat 23: the Squares zoom, the world square by square with the DM's edits.
@@ -1367,8 +1443,8 @@ func info_at(q: Vector2) -> String:
 			return si
 	var wp := q + origin()
 	var s := PackedByteArray()
-	if detail_job != null and detail_job.done() and detail_area.has_point(wp):
-		s = PlanetView.at(detail_job, wp)
+	if detail_shown != null and detail_area.has_point(wp):
+		s = PlanetView.at(detail_shown, wp)
 	if s.is_empty() and base_job != null:
 		s = PlanetView.at(base_job, wp)
 	if s.is_empty():
@@ -1970,8 +2046,14 @@ func _fit_layout() -> void:
 			body.move_child(side, 0)
 		side.set_anchors_preset(Control.PRESET_TOP_LEFT)
 		side.visible = true
-	dials_btn.visible = on
+	# On a desktop the button folds the dials column away too, giving the map the whole width.
+	dials_btn.visible = true
+	_show_side(side.visible)
 
 func _show_side(on: bool) -> void:
 	side.visible = on
-	dials_btn.text = "✕ Dials" if on else "☰ Dials"
+	if compact:
+		dials_btn.text = "✕ Dials" if on else "☰ Dials"
+	else:
+		dials_btn.text = "◀ Hide dials" if on else "☰ Dials"
+	dials_btn.tooltip_text = "Hide the dials to give the map more room" if on else "Show the world's dials"

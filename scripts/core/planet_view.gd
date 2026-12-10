@@ -141,6 +141,8 @@ class Job:
 	var w: int
 	var h: int
 	var data := PackedByteArray()   # 5 bytes per pixel, rows top to bottom
+	var disp := PackedByteArray()   # the look (finish_look): the land each pixel shows, smoothed when zoomed far out
+	var hgt := PackedByteArray()    # ...and its height, smoothed alike
 	var next_row := 0
 	var batch := 4
 	var started := 0
@@ -227,15 +229,16 @@ static func image(job: Job, layer := "biome") -> Image:
 	for c in CLASSES:
 		pal.append(c[2])
 	var rows := mini(job.next_row, h)
+	var look := job.disp.size() == w * h
 	for i in rows * w:
 		var o := i * 5
-		var cls: int = job.data[o]
+		var cls: int = job.disp[i] if look else job.data[o]
 		var col: Color = pal[mini(cls, pal.size() - 1)]
 		if layer != "biome" and cls != 14:
 			var water := cls <= 1
 			match layer:
 				"height":
-					var v := float(job.data[o + 1]) / 255.0
+					var v := float(job.hgt[i] if look and job.hgt.size() == w * h else job.data[o + 1]) / 255.0
 					col = Color(0.12, 0.25, 0.45).lerp(Color(0.2, 0.32, 0.55), v) if water else Color.from_hsv(lerpf(0.30, 0.02, clampf((v - 0.35) / 0.55, 0.0, 1.0)), 0.45, lerpf(0.45, 1.0, v))
 				"temp":
 					var v2 := clampf((float(job.data[o + 2]) / 255.0 - 0.25) / 0.5, 0.0, 1.0)
@@ -255,6 +258,325 @@ static func image(job: Job, layer := "biome") -> Image:
 		rgba[i * 4 + 2] = col.b8
 		rgba[i * 4 + 3] = 255
 	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, rgba)
+
+# ================================================================ the look (what the painter's map shader is given)
+
+## Squares per texel above which one sample per pixel lands on a random patch of land (the local temperature and
+## moisture change every few dozen squares), so the picture shows the land that holds most of each pixel's
+## neighbourhood instead of speckle. Coasts are never moved: water, beaches and the world's edge stay as sampled.
+const SMOOTH_SPP := 12.0
+## The texture the map shader gives each class (CLASSES order): 0 none, 1 water, 2 sand, 3 trees, 4 dunes,
+## 5 marsh, 6 snow, 7 barrow, 8 rock, 9 lava.
+const KIND := [1, 1, 2, 3, 4, 5, 6, 3, 5, 8, 8, 7, 8, 6, 0, 8, 3, 1, 8, 9]
+## Classes the smoothing leaves alone (water, beach, rim, dark lakes).
+const FIXED := [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0]
+## Classes the coast tidying leaves alone (the world's edge, polar ice).
+const TIDY_FIXED := [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0]
+const WATER_H := 110   # the height the shader is given for water (sea level, near enough)
+
+static func is_water(cls: int) -> bool:
+	return cls <= 1 or cls == 17
+
+## Work out what the map shows of a finished render (Job.disp, Job.hgt). When a texel covers more ground than the
+## land's patches (SMOOTH_SPP), the picture is simplified: on the surface (and in the Feywild) the land comes from
+## the temperature, moisture and height smoothed over a few texels (_general), so whole regions of desert, snow,
+## marsh and mountain show where they are most common; in the realms below, where each land is found is smoothed
+## the same way (_general_below).
+static func finish_look(job: Job) -> void:
+	var w := job.w
+	var h := job.h
+	var n := w * h
+	var cls := PackedByteArray()
+	cls.resize(n)
+	var hg := PackedByteArray()
+	hg.resize(n)
+	for i in mini(job.next_row, h) * w:
+		var c: int = job.data[i * 5]
+		cls[i] = c
+		hg[i] = WATER_H if is_water(c) else job.data[i * 5 + 1]
+	var tex_spp := maxf(job.area.size.x / float(w), job.area.size.y / float(h))
+	if tex_spp > SMOOTH_SPP and job.done():
+		if Adventure._below(job.st):
+			cls = _general_below(job, cls)
+		else:
+			var pair2 := _general(job, cls)
+			cls = pair2[0]
+			hg = pair2[1]
+			# Tidy the coasts too: islets and coves smaller than a pixel or two are speckle at this zoom.
+			for _p in 2:
+				var pair3 := _smooth(cls, hg, w, h, TIDY_FIXED)
+				cls = pair3[0]
+				hg = pair3[1]
+	job.disp = cls
+	job.hgt = hg
+
+## The simplified look of a zoomed-out picture of a realm below (no climate fields down there): where each of its
+## lands is found (one channel per land) is blurred like _general's fields and stretched back to its spread, and each
+## pixel shows the land that stands out most there. Land the DM painted keeps its paint.
+static func _general_below(job: Job, cls: PackedByteArray) -> PackedByteArray:
+	var w := job.w
+	var h := job.h
+	var n := w * h
+	var ids: Array = []
+	for i in n:
+		var c: int = cls[i]
+		if c != 14 and not ids.has(c):
+			ids.append(c)
+	if ids.size() < 2:
+		return cls
+	var nk := ids.size()
+	var groups := ceili(float(nk) / 3.0)
+	var blurred: Array = []   # per group of three lands: the blurred float picture
+	var shrinks := 3 if maxi(w, h) >= 500 else 2
+	for g in groups:
+		var fa := PackedFloat32Array()
+		fa.resize(n * 3)
+		for i in n:
+			for c in 3:
+				var k := g * 3 + c
+				fa[i * 3 + c] = 1.0 if k < nk and int(cls[i]) == int(ids[k]) else 0.0
+		var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBF, fa.to_byte_array())
+		for _k in shrinks:
+			if img.get_width() >= 4 and img.get_height() >= 4:
+				img.shrink_x2()
+		img.resize(w, h, Image.INTERPOLATE_CUBIC)
+		blurred.append(img.get_data().to_float32_array())
+	# Each land's share and the spread of its blurred presence.
+	var mean := PackedFloat32Array()
+	mean.resize(nk)
+	var sq := PackedFloat32Array()
+	sq.resize(nk)
+	var cnt := 0
+	for i in n:
+		if cls[i] == 14:
+			continue
+		cnt += 1
+		for k in nk:
+			var v: float = blurred[k / 3][i * 3 + k % 3]
+			mean[k] += v
+			sq[k] += v * v
+	if cnt < 16:
+		return cls
+	var share := PackedFloat32Array()
+	share.resize(nk)
+	var gain := PackedFloat32Array()
+	gain.resize(nk)
+	for k in nk:
+		mean[k] /= cnt
+		var sd := sqrt(maxf(0.0, sq[k] / cnt - mean[k] * mean[k]))
+		share[k] = mean[k]
+		# (presence is 0 or 1: its spread is sqrt(p(1 - p)); stretch the blurred spread back to it, within reason)
+		gain[k] = clampf(sqrt(share[k] * (1.0 - share[k])) / maxf(sd, 0.0001), 1.0, 6.0)
+	var painted := not LandPaint._ld(job.st).is_empty()
+	var sx := job.area.size.x / float(w)
+	var sy := job.area.size.y / float(h)
+	var out := cls.duplicate()
+	for i in n:
+		if cls[i] == 14:
+			continue
+		if painted:
+			var pb: String = LandPaint.biome(job.st, Vector2(job.area.position.x + (float(i % w) + 0.5) * sx, job.area.position.y + (float(i / w) + 0.5) * sy))
+			if pb != "":
+				out[i] = class_id(pb)
+				continue
+		var best := 0
+		var bs := -1e9
+		for k in nk:
+			var v: float = share[k] + (blurred[k / 3][i * 3 + k % 3] - mean[k]) * gain[k]
+			if v > bs:
+				bs = v
+				best = k
+		out[i] = int(ids[best])
+	return out
+
+## Classes _general leaves as sampled: water, beaches, the world's edge, polar ice.
+const KEEP := [1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0, 0]
+
+## The simplified look of a zoomed-out surface picture: temperature, moisture and height are blurred (shrunk and
+## grown back, in the engine), then stretched back to the spread the samples had, so each land keeps about its
+## share; the land is then read from them with the generator's own thresholds (Adventure.biome_at, without the
+## cave and barrow fields). Land the DM painted keeps its paint. Returns [classes, heights].
+static func _general(job: Job, cls: PackedByteArray) -> Array:
+	var w := job.w
+	var h := job.h
+	var n := w * h
+	var f := PackedFloat32Array()
+	f.resize(n * 3)
+	for i in n:
+		f[i * 3] = float(job.data[i * 5 + 2]) / 127.5 - 1.0
+		f[i * 3 + 1] = float(job.data[i * 5 + 3]) / 127.5 - 1.0
+		f[i * 3 + 2] = float(job.data[i * 5 + 1]) / 127.5 - 1.0
+	var img := Image.create_from_data(w, h, false, Image.FORMAT_RGBF, f.to_byte_array())
+	var shrinks := 3 if maxi(w, h) >= 500 else 2
+	for _k in shrinks:
+		if img.get_width() >= 4 and img.get_height() >= 4:
+			img.shrink_x2()
+	img.resize(w, h, Image.INTERPOLATE_CUBIC)
+	var b := img.get_data().to_float32_array()
+	# The spread of each field over the land, sampled and blurred.
+	var keep := PackedByteArray(KEEP)
+	var sums := PackedFloat64Array()
+	sums.resize(12)   # per field: raw sum, raw sum of squares, blurred sum, blurred sum of squares
+	var cnt := 0
+	for i in n:
+		if keep[cls[i]] == 1:
+			continue
+		cnt += 1
+		for c in 3:
+			var r: float = f[i * 3 + c]
+			var v: float = b[i * 3 + c]
+			sums[c * 4] += r
+			sums[c * 4 + 1] += r * r
+			sums[c * 4 + 2] += v
+			sums[c * 4 + 3] += v * v
+	var oc := cls.duplicate()
+	var oh := PackedByteArray()
+	oh.resize(n)
+	for i in n:
+		oh[i] = WATER_H if is_water(cls[i]) else job.data[i * 5 + 1]
+	if cnt < 16:
+		return [oc, oh]
+	var mr := PackedFloat32Array([0, 0, 0])
+	var mb := PackedFloat32Array([0, 0, 0])
+	var gain := PackedFloat32Array([1, 1, 1])
+	for c in 3:
+		mr[c] = sums[c * 4] / cnt
+		mb[c] = sums[c * 4 + 2] / cnt
+		var sr := sqrt(maxf(0.0, sums[c * 4 + 1] / cnt - mr[c] * mr[c]))
+		var sb := sqrt(maxf(0.0, sums[c * 4 + 3] / cnt - mb[c] * mb[c]))
+		gain[c] = clampf(sr / maxf(sb, 0.0001), 1.0, 2.5 if c == 2 else 6.0)   # (height less: stretched, it winds in worms)
+	var painted := not LandPaint._pd(job.st).is_empty() or not LandPaint._ld(job.st).is_empty()
+	var sx := job.area.size.x / float(w)
+	var sy := job.area.size.y / float(h)
+	var biome_id := {"mountain": 9, "tarns": 10, "tundra": 6, "frozen_marsh": 8, "taiga": 7, "badlands": 4, "swamp": 5, "forest": 3}
+	for k in biome_id:
+		biome_id[k] = class_id(k)
+	var rows := {}
+	var mx := Mutex.new()
+	var st := job.st
+	var area := job.area
+	var fn := func(y: int) -> void:
+		var rc := PackedByteArray()
+		rc.resize(w)
+		var rh := PackedByteArray()
+		rh.resize(w)
+		for x in w:
+			var i := y * w + x
+			rc[x] = cls[i]
+			rh[x] = oh[i]
+			if keep[cls[i]] == 1:
+				continue
+			var t: float = mr[0] + (b[i * 3] - mb[0]) * gain[0]
+			var m: float = mr[1] + (b[i * 3 + 1] - mb[1]) * gain[1]
+			var hv: float = mr[2] + (b[i * 3 + 2] - mb[2]) * gain[2]
+			rh[x] = _byte(hv)
+			if painted:
+				var pb: String = LandPaint.biome(st, Vector2(area.position.x + (float(x) + 0.5) * sx, area.position.y + (float(y) + 0.5) * sy))
+				if pb != "":
+					rc[x] = class_id(pb)
+					continue
+			var bn := "forest"
+			if hv > Adventure.MOUNT_H:
+				bn = "tarns" if m > Adventure.MOIST_WET else "mountain"
+			elif t < Adventure.COLD:
+				bn = "tundra" if m < Adventure.MOIST_DRY + 0.05 else ("frozen_marsh" if m > Adventure.MOIST_WET else "taiga")
+			elif m < Adventure.MOIST_DRY:
+				bn = "badlands"
+			elif m > Adventure.MOIST_WET:
+				bn = "swamp" if t > Adventure.COLD + Adventure.SWAMP_WARM + 0.04 else "forest"
+			rc[x] = biome_id[bn]
+		mx.lock()
+		rows[y] = [rc, rh]
+		mx.unlock()
+	var gid := WorkerThreadPool.add_group_task(fn, h, -1, true, "planet look")
+	WorkerThreadPool.wait_for_group_task_completion(gid)
+	for y in h:
+		var r: Array = rows.get(y, [])
+		if r.size() == 2:
+			for x in w:
+				oc[y * w + x] = r[0][x]
+				oh[y * w + x] = r[1][x]
+	return [oc, oh]
+
+static func _smooth(cls: PackedByteArray, hg: PackedByteArray, w: int, h: int, fixed_ids: Array) -> Array:
+	var rows := {}
+	var mx := Mutex.new()
+	var nc := CLASSES.size()
+	var fixed := PackedByteArray(fixed_ids)
+	var fn := func(y: int) -> void:
+		var rc := PackedByteArray()
+		rc.resize(w)
+		var rh := PackedByteArray()
+		rh.resize(w)
+		var counts := PackedInt32Array()
+		counts.resize(nc)
+		for x in w:
+			var i := y * w + x
+			var c: int = cls[i]
+			rc[x] = c
+			rh[x] = hg[i]
+			if fixed[c] == 1:
+				continue
+			var hs := 0
+			var hn := 0
+			var y0 := maxi(0, y - 1)
+			var y1 := mini(h - 1, y + 1)
+			var x0 := maxi(0, x - 1)
+			var x1 := mini(w - 1, x + 1)
+			for yy in range(y0, y1 + 1):
+				for xx in range(x0, x1 + 1):
+					var j := yy * w + xx
+					var v: int = cls[j]
+					if fixed[v] == 0:
+						counts[v] += 1
+						hs += hg[j]
+						hn += 1
+			var best := c
+			var bc := counts[c]
+			for yy in range(y0, y1 + 1):
+				for xx in range(x0, x1 + 1):
+					var v: int = cls[yy * w + xx]
+					if counts[v] > bc:
+						bc = counts[v]
+						best = v
+			for yy in range(y0, y1 + 1):
+				for xx in range(x0, x1 + 1):
+					counts[cls[yy * w + xx]] = 0
+			rc[x] = best
+			if hn > 0:
+				rh[x] = roundi(float(hs) / float(hn))
+		mx.lock()
+		rows[y] = [rc, rh]
+		mx.unlock()
+	var gid := WorkerThreadPool.add_group_task(fn, h, -1, true, "planet look")
+	WorkerThreadPool.wait_for_group_task_completion(gid)
+	var oc := PackedByteArray()
+	oc.resize(w * h)
+	var oh := PackedByteArray()
+	oh.resize(w * h)
+	for y in h:
+		var r: Array = rows.get(y, [])
+		if r.size() == 2:
+			for x in w:
+				oc[y * w + x] = r[0][x]
+				oh[y * w + x] = r[1][x]
+	return [oc, oh]
+
+## The shader's second picture of a render (RGBA8): R height, G water (255) or land (0), B the class's texture
+## (KIND × 25), A 255. From the look when it is worked out, else straight from the samples.
+static func aux_image(job: Job) -> Image:
+	var n := job.w * job.h
+	var look := job.disp.size() == n and job.hgt.size() == n
+	var out := PackedByteArray()
+	out.resize(n * 4)
+	for i in mini(job.next_row, job.h) * job.w:
+		var c: int = job.disp[i] if look else job.data[i * 5]
+		var wet := is_water(c)
+		out[i * 4] = job.hgt[i] if look else (WATER_H if wet else job.data[i * 5 + 1])
+		out[i * 4 + 1] = 255 if wet else 0
+		out[i * 4 + 2] = int(KIND[mini(c, KIND.size() - 1)]) * 25
+		out[i * 4 + 3] = 255
+	return Image.create_from_data(job.w, job.h, false, Image.FORMAT_RGBA8, out)
 
 ## What share of the sampled land (rim left out) each kind takes: {"water", "desert", "forest", "swamp",
 ## "cold", "mountain", "barrow", "cave"} (0..1), from the rows sampled so far.

@@ -6709,7 +6709,7 @@ func _open_painter() -> void:
 	var strm: Dictionary = Session.vstate.get("stream", {})
 	if not strm.get("spec", null) is Dictionary:
 		return
-	paint_win = DialogPanel.new("🌍 World Painter: the land ahead", Vector2(1180, 760))
+	paint_win = DialogPanel.new("🌍 World Painter: the land ahead", Vector2(4000, 3000))   # (as big as the screen allows: more map)
 	ui.add_child(paint_win)
 	var wp := WorldPainter.new()
 	wp.pick_mode = true

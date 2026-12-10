@@ -180,7 +180,7 @@ func _pick_world(nm: String) -> void:
 func _open_painter() -> void:
 	if is_instance_valid(painter_win):
 		painter_win.queue_free()
-	painter_win = DialogPanel.new("🌍 World Painter", Vector2(1180, 760))
+	painter_win = DialogPanel.new("🌍 World Painter", Vector2(4000, 3000))   # (as big as the screen allows: more map)
 	get_tree().root.add_child(painter_win)
 	var wp := WorldPainter.new()
 	wp.pick_mode = true
