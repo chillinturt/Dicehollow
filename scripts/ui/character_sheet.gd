@@ -22,9 +22,14 @@ var inv_page: ScrollContainer
 var inv_panel: InventoryPanel   # the Inventory tab (wire its op_requested / give_requested to act on it)
 var inv_holder: Callable        # () -> the holder the Inventory tab shows (default: live, else the sheet)
 var inv_opts: Dictionary = {}   # InventoryPanel options for the tab (editable only when the sheet is too)
+var print_root: VBoxContainer   # print mode: every page stacked in one column (not in the window), for SheetPng
+var export_lbl: Label           # how the last "Save as picture" went
+
+const SheetPng := preload("res://scripts/ui/sheet_png.gd")
 
 ## opts: live (combatant), editable (bool), advancement ("xp" | "milestone"), history (Array),
-## pending (levels the DM has granted but not yet taken), inv_holder (Callable), inv_opts (InventoryPanel options)
+## pending (levels the DM has granted but not yet taken), inv_holder (Callable), inv_opts (InventoryPanel options),
+## print (bool: build the pages one under another in print_root instead of the window, for SheetPng; the window itself is unused)
 func _init(ch: Dictionary, opts := {}) -> void:
 	super("Character sheet", Vector2(1080, 780))
 	sheet = ch
@@ -37,7 +42,23 @@ func _init(ch: Dictionary, opts := {}) -> void:
 	pending = int(opts.get("pending", 0))
 	history_remote = opts.get("history_remote", false)
 	head_box = UIKit.hbox(12)
+	if opts.get("print", false):
+		print_root = UIKit.vbox(14)
+		print_root.add_child(head_box)
+		_build_head()
+		_tab_overview()
+		_tab_features()
+		_tab_spells()
+		_print_gear()
+		return
 	body.add_child(head_box)
+	var pic := UIKit.btn("🖼 Save as picture…", _save_picture_dialog, "Save the whole sheet (overview, features, spells and gear) as one PNG picture, to print or share")
+	pic.custom_minimum_size = Vector2(0, 30)
+	header_extra.add_child(pic)
+	export_lbl = UIKit.lbl("", 13, UIKit.MUTED)
+	export_lbl.visible = false
+	export_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	body.add_child(export_lbl)
 	tabs = TabContainer.new()
 	UIKit.expand(tabs, true, true)
 	body.add_child(tabs)
@@ -111,6 +132,11 @@ func update_live(c: Dictionary, new_pending := -1) -> void:
 
 func _page(title: String) -> VBoxContainer:
 	var v = UIKit.vbox(10)
+	if print_root != null:
+		print_root.add_child(HSeparator.new())
+		print_root.add_child(UIKit.header(title, 22))
+		print_root.add_child(v)
+		return v
 	var sc = UIKit.scroll(UIKit.margin(v, 10))
 	sc.name = title
 	tabs.add_child(sc)
@@ -185,6 +211,70 @@ func _build_head() -> void:
 		if not editable:
 			lb.tooltip_text = "Only this character's player (or the DM) can level them up."
 		head_box.add_child(lb)
+
+# ---------------------------------------------------------------- picture export
+
+## Pick where to save the sheet as a PNG, then draw it (SheetPng).
+func _save_picture_dialog() -> void:
+	var fd := FileDialog.new()
+	fd.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	fd.access = FileDialog.ACCESS_FILESYSTEM
+	fd.use_native_dialog = true
+	fd.filters = PackedStringArray(["*.png ; PNG picture"])
+	fd.current_file = SheetPng.file_name(sheet)
+	fd.file_selected.connect(func(path):
+		fd.queue_free()
+		save_picture(str(path)))
+	fd.canceled.connect(fd.queue_free)
+	add_child(fd)
+	fd.popup_centered_ratio(0.6)
+
+## Draw the sheet as it stands (live hit points and slots included) and write it to `path`. Returns "" or why not.
+func save_picture(path: String) -> String:
+	if not path.to_lower().ends_with(".png"):
+		path += ".png"
+	_export_note("Drawing the sheet…", UIKit.MUTED)
+	var err: String = await SheetPng.save(sheet, {"live": live, "advancement": advancement}, path, self)
+	if err == "":
+		_export_note("Saved the sheet as a picture: %s" % path, UIKit.GOOD)
+	else:
+		_export_note("Couldn't save the picture: %s." % err, UIKit.BAD)
+	return err
+
+func _export_note(t: String, col: Color) -> void:
+	if export_lbl == null or not is_instance_valid(export_lbl):
+		return
+	export_lbl.text = t
+	export_lbl.tooltip_text = t
+	export_lbl.add_theme_color_override("font_color", col)
+	export_lbl.visible = true
+
+## Print mode's last page: everything carried, worn and attuned items marked (the window has the live Inventory tab instead).
+func _print_gear() -> void:
+	var holder: Dictionary = live if live.get("inventory", null) is Array else sheet
+	if not holder.get("inventory", null) is Array or (holder.inventory as Array).is_empty():
+		return
+	var v := _page("Gear")
+	var names := {}
+	for e in holder.inventory:
+		names[str(e.get("uid", ""))] = Inventory.display_name(e).replace("[", "(")
+	var txt := ""
+	for e in holder.inventory:
+		var nm: String = Inventory.display_name(e).replace("[", "(")
+		if Inventory.is_magic(Inventory.def(e)):
+			nm = "[color=%s]%s[/color]" % [Inventory.rarity_color(e), nm]
+		var tags: PackedStringArray = []
+		if e.get("eq", false):
+			tags.append("worn" if Inventory.weapon_def(e).is_empty() else "in hand")
+		if e.get("att", false):
+			tags.append("✦ attuned")
+		if str(e.get("in", "")) != "" and names.has(str(e.in)):
+			tags.append("in " + str(names[str(e.in)]))
+		var qty := int(e.get("qty", 1))
+		txt += "• %s%s%s\n" % [nm, " ×%d" % qty if qty > 1 else "", ("  [color=#8a7fa0](%s)[/color]" % ", ".join(tags)) if not tags.is_empty() else ""]
+	if holder.get("coins", null) is Dictionary:
+		txt += "\n[b]Coins:[/b] " + Inventory.fmt_coins(holder.coins)
+	v.add_child(_section("Carried", txt.strip_edges()))
 
 static func _thousands(n: int) -> String:
 	var s := str(absi(n))
