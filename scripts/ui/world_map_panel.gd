@@ -571,6 +571,12 @@ func _draw_map() -> void:
 		map.draw_colored_polygon(tw, hcol)
 		map.draw_polyline(tw + PackedVector2Array([tw[0]]), Color.BLACK, 1.5)
 		_label(font, hp2 + Vector2(9, 5), str(hd.name) + ("" if bool(hd.get("done", false)) else " (building)"), hcol.lightened(0.2))
+	# The party's own creatures left waiting on ground the map has dropped (MapStream.left_behind): a green dot.
+	for wt in data.get("waiting", []):
+		var wp2 := to_screen(Vector2(int(wt.x), int(wt.y)) + Vector2(0.5, 0.5))
+		map.draw_circle(wp2, 5.5, Color.BLACK)
+		map.draw_circle(wp2, 4.0, Color("#9be7a0"))
+		_label(font, wp2 + Vector2(9, 5), "%s (waiting)" % str(wt.name), Color("#c4f5c8"), 12)
 	# Minor sites (Sites): shrines and watchtowers the party has come upon, and whatever standing stones or a
 	# watchtower's view have pointed out. A small ring, greyed once there is nothing more to do there.
 	for ms in data.get("minor", []):

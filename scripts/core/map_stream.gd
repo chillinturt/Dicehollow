@@ -124,7 +124,7 @@ static func clean(st) -> Dictionary:
 				and e.get("o", null) is Array and e.o.size() == 2:
 			parked.append({"c": e.c.duplicate(true), "o": [int(e.o[0]), int(e.o[1])]})
 	if not parked.is_empty():
-		out.parked = parked.slice(-PARK_MAX)
+		out.parked = _park_cap(parked)
 	# Armory chat 5: vehicles left on dropped ground (Hauling.park_strip), with the animals hitched to them.
 	var pv: Array = []
 	for e in st.get("parked_veh", []):
@@ -263,7 +263,7 @@ static func sides_near(eng: EngineBase, margin: int, extra: Array = []) -> Dicti
 	var h: int = eng.s.h
 	var cells: Array = []
 	for c in eng.all_combatants():
-		if c.get("team", "") == "party" and c.has("pos") and eng.alive(c) and not eng.in_rope(c):
+		if c.get("team", "") == "party" and c.has("pos") and eng.alive(c) and not eng.in_rope(c) and not waits(eng, c):
 			cells.append_array(eng.occupied_cells(c))
 	for p in extra:
 		if p is Vector2i:
@@ -283,7 +283,7 @@ static func sides_in_view(eng: EngineBase) -> Dictionary:
 	var out := {}
 	var opaque: PackedByteArray = PackedByteArray()
 	for c in eng.all_combatants():
-		if c.get("team", "") != "party" or not Fog.can_look(eng, c) or eng.has_cond(c, "blinded"):
+		if c.get("team", "") != "party" or not Fog.can_look(eng, c) or eng.has_cond(c, "blinded") or waits(eng, c):
 			continue
 		var near := false
 		for q in eng.occupied_cells(c):
@@ -366,25 +366,33 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 	var pinned := _quest_pinned(s)
 	# Monsters left on the strip are stored off the map and come back with their ground (see _park / _unpark).
 	var leave: Array = []
+	var carts: Array = []
 	for c in bodies:
 		if not c.has("pos"):
 			continue
 		if not (eng.alive(c) and not c.get("dead", false)):
 			continue
 		var cells: Array = eng.occupied_cells(c)
-		# Armory chat 5: an animal hitched to a vehicle on the strip goes with it (Hauling.park_strip).
+		# Armory chat 5: an animal hitched to a vehicle nobody minds goes with it when its ground is dropped
+		# (Hauling.park_strip); when the animal's square goes first, the vehicle goes with the animal.
 		var cart: Dictionary = Hauling.pulled_by(eng, c) if str(c.get("kind", "")) != "pc" else {}
-		if not cart.is_empty() and strip.has_point(cart.pos) and not Hauling.attended(eng, cart.pos):
+		if not cart.is_empty() and not Hauling.attended(eng, cart.pos):
+			if not strip.has_point(cart.pos) and cells.any(func(q): return strip.has_point(q)) and not cart in carts:
+				carts.append(cart)
 			continue
-		if c.get("team", "") == "party" and cells.any(func(q): return guard.has_point(q)):
+		# A party creature told to stay put (an animal, a familiar...) doesn't hold the map: it waits with its ground.
+		var stays := left_behind(eng, c)
+		if c.get("team", "") == "party" and not stays and cells.any(func(q): return guard.has_point(q)):
 			return false
 		if cells.any(func(q): return strip.has_point(q)):
-			if not _parkable(eng, c, pinned):
+			if not stays and not _parkable(eng, c, pinned):
 				return false
 			if not c in leave:
 				leave.append(c)
 	for c in leave:
-		if str(c.get("quest", "")) != "":
+		if left_behind(eng, c):
+			_leave(eng, st, c)
+		elif str(c.get("quest", "")) != "":
 			# A quest's monsters already come back as a group when the party returns (Quests.creature_gone).
 			if not out.has("remove"):
 				out.remove = []
@@ -392,6 +400,8 @@ static func _trim(eng: EngineBase, st: Dictionary, side: String, n: int, out: Di
 		else:
 			_park(eng, st, c)
 	# Vehicles left on the strip (and the animals hitched to them) are kept off the map and come back with it.
+	for v in carts:
+		Hauling._park_obj(eng, st, v)
 	Hauling.park_strip(eng, st, strip)
 	# What's left in the strip goes: corpses of monsters (the caller removes them), loose items, objects, zones.
 	for c in eng.all_combatants():
@@ -444,7 +454,14 @@ static func relocate(eng: EngineBase, to: Vector2i, realm = null) -> Dictionary:
 	for c in eng.all_combatants():
 		if not c.has("pos"):
 			continue
-		if str(c.get("team", "")) == "party":
+		if str(c.get("team", "")) == "party" and left_behind(eng, c) and eng.alive(c) and not c.get("dead", false):
+			# Told to stay put: it isn't carried along, it waits where it stands.
+			_leave(eng, st, c)
+			if c.get("gone", false):
+				if not out.has("remove"):
+					out.remove = []
+				out.remove.append(str(c.id))
+		elif str(c.get("team", "")) == "party":
 			party.append(c)
 		elif eng.alive(c) and not c.get("dead", false):
 			if str(c.get("quest", "")) != "":
@@ -564,7 +581,84 @@ static func _park(eng: EngineBase, st: Dictionary, c: Dictionary) -> void:
 		st.parked = []
 	st.parked.append({"c": c, "o": [int(st.ox), int(st.oy)]})
 	if st.parked.size() > PARK_MAX:
-		st.parked = st.parked.slice(-PARK_MAX)
+		st.parked = _park_cap(st.parked)
+
+## The remembered creatures, down to PARK_MAX: the oldest monsters are forgotten first, the party's own waiting
+## creatures never.
+static func _park_cap(list: Array) -> Array:
+	var over: int = list.size() - PARK_MAX
+	if over <= 0:
+		return list
+	var out: Array = []
+	for e in list:
+		if over > 0 and str(e.c.get("team", "")) != "party":
+			over -= 1
+			continue
+		out.append(e)
+	return out
+
+# ---------------------------------------------------------------- party creatures left behind
+# A party creature that isn't a hero (a bought mule, a familiar, a steed, a companion) and has been told to stay put
+# (Follow.set_stay) is left behind when the party walks on: it no longer makes ground around itself or holds the map
+# where it is. When its ground is dropped, or the party travels far (relocate), it is stored like a parked monster,
+# with its packs, and stands there again when the party comes back. A creature kept by a running spell can't wait
+# that way: it fades when the party has gone that far.
+
+## Whether party creature c is waiting where it was told to stay (see above). Not while someone rides it, in a
+## fight it is part of, or hitched to a vehicle (that goes by the vehicle: Hauling).
+static func left_behind(eng: EngineBase, c: Dictionary) -> bool:
+	if str(c.get("team", "")) != "party" or str(c.get("kind", "")) == "pc" or not c.get("stay", false):
+		return false
+	var s: Dictionary = eng.s
+	if s.get("reserve", {}).has(c.get("id", "")) or not s.combatants.has(c.get("id", "")):
+		return false
+	if s.get("in_combat", false) and c.id in s.get("order", []):
+		return false
+	if c.has("mount") or (c.has("rider") and not eng.rider_of(c).is_empty()) or eng.in_rope(c):
+		return false
+	return Hauling.pulled_by(eng, c).is_empty()
+
+## Whether party creature c doesn't count for where ground is made: it is left behind, or it is an animal hitched to
+## a vehicle that nobody minds.
+static func waits(eng: EngineBase, c: Dictionary) -> bool:
+	if str(c.get("kind", "")) == "pc":
+		return false
+	if left_behind(eng, c):
+		return true
+	var cart: Dictionary = Hauling.pulled_by(eng, c)
+	return not cart.is_empty() and not Hauling.attended(eng, cart.pos) and not (c.has("rider") and not eng.rider_of(c).is_empty())
+
+## Whether a spell that is still running keeps c in being (a conjured or timed summons, an echo).
+static func spell_bound(c: Dictionary) -> bool:
+	return str(c.get("conc_summon", "")) != "" or str(c.get("summon_group", "")) != "" or c.get("echo", false)
+
+## Left-behind creature c leaves the map with its ground: it is remembered (and comes back through _unpark), or, if
+## a spell keeps it, it fades (c.gone: the caller takes it away).
+static func _leave(eng: EngineBase, st: Dictionary, c: Dictionary) -> void:
+	if spell_bound(c):
+		var line := "[color=#c8a0ff]%s fades away, left too far behind.[/color]" % str(c.name)
+		if eng.has_method("_vanish"):
+			eng.call("_vanish", c, line)
+		else:
+			c.dead = true
+			c.gone = true
+			eng.log_line(line)
+		return
+	var where := ""
+	if bool(st.get("adv", false)):
+		var site: Dictionary = Adventure.site_at(eng.s, c.pos)
+		if str(site.get("name", "")) != "":
+			where = " in %s" % str(site.name)
+	_park(eng, st, c)
+	eng.log_line("[color=#ffd166]🐾 %s waits behind%s. It will be there when you come back (🌍 Map shows where).[/color]" % [str(c.name), where])
+
+## The party's creatures waiting on dropped ground, for the world map: [{"name", "x", "y"}] (world cells).
+static func atlas_waiting(st: Dictionary) -> Array:
+	var out: Array = []
+	for e in st.get("parked", []):
+		if e is Dictionary and e.get("c", null) is Dictionary and str(e.c.get("team", "")) == "party" and e.c.get("pos", null) is Vector2i:
+			out.append({"name": str(e.c.get("name", "")), "x": int(e.c.pos.x) + int(e.o[0]), "y": int(e.c.pos.y) + int(e.o[1])})
+	return out
 
 ## New ground in local rect r: remembered monsters that stood there come back (near their spot if it is
 ## taken). Their ids go in out.back.
@@ -590,6 +684,8 @@ static func _unpark(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary)
 		if s.combatants.has(c.id):
 			c.id = eng.new_id("m")
 		s.combatants[c.id] = c
+		if str(c.get("team", "")) == "party":
+			eng.log_line("[color=#ffd166]🐾 %s is waiting here, where you left it.[/color]" % str(c.name))
 		if not out.has("back"):
 			out.back = []
 		out.back.append(str(c.id))

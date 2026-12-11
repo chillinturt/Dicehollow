@@ -184,7 +184,8 @@ static func set_stay(eng: EngineBase, c: Dictionary, on: bool) -> void:
 	if on:
 		c.stay = true
 		c.erase("follow")
-		eng.log_line("[color=#a59cb5]%s stays put while the others walk on.[/color]" % str(c.name))
+		eng.log_line("[color=#a59cb5]%s %s.[/color]" % [str(c.name), "stays put while the others walk on" if str(c.get("kind", "")) == "pc" \
+			else "waits here: go as far as you like, it will be here when you come back"])
 	else:
 		c.erase("stay")
 		eng.log_line("[color=#a59cb5]%s comes along with the party again.[/color]" % str(c.name))

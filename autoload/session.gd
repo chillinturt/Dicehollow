@@ -4786,6 +4786,7 @@ func world_map_view() -> Dictionary:
 	out.landmarks = Landmarks.atlas_landmarks(st)
 	out.regions = MapStream.atlas_regions(st)
 	out.holds = MapObjects.HOLD.atlas(st)   # armory chat 28: the party's strongholds
+	out.waiting = MapStream.atlas_waiting(st)   # the party's animals and companions left behind on dropped ground
 	# Armory chat 19: the parts of the world the DM (or a bought map) has shown: coarse pictures, and their towns.
 	if Adventure.on(state):
 		var rv := PlanetView.reveal_view(st)

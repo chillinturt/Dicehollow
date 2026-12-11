@@ -6520,7 +6520,7 @@ func _follow_button(c: Dictionary) -> Button:
 	elif not behind.is_empty():
 		txt = "👣 Leading %d" % behind.size()
 	elif c.get("stay", false):
-		txt = "👣 Staying put"
+		txt = "👣 Waiting here" if str(c.get("kind", "")) != "pc" else "👣 Staying put"
 	elif Follow.party_on(Session.state) and str(c.get("team", "")) == "party":
 		txt = "👣 With the party"
 	var tip := "Marching order: follow another party member. When it walks outside combat, %s walks after it along its trail and stops that far behind; whoever follows %s comes next. Set up a column (front, middle, rear) and walk only the leader." % [c.name, c.name]
@@ -6560,9 +6560,11 @@ func _follow_menu(cid: String) -> void:
 			pm.set_item_tooltip(idx, why)
 	if not lead.is_empty():
 		pm.add_item("Stop following", 1)
-	pm.add_check_item("Stay put while the others walk", 3)
+	var beast: bool = str(c.get("kind", "")) != "pc"
+	pm.add_check_item("Wait here (leave behind)" if beast else "Stay put while the others walk", 3)
 	pm.set_item_checked(pm.get_item_index(3), c.get("stay", false))
-	pm.set_item_tooltip(pm.get_item_index(3), "%s stays where it is when you walk someone else; walk it yourself whenever you like." % c.name)
+	pm.set_item_tooltip(pm.get_item_index(3), ("%s waits here while the party goes on, however far: it keeps its packs and will be standing here when you come back (the 🌍 Map shows where). Untick to have it come along again." if beast \
+		else "%s stays where it is when you walk someone else; walk it yourself whenever you like.") % c.name)
 	if Session.is_dm():
 		pm.add_check_item("Whole party keeps together", 4)
 		pm.set_item_checked(pm.get_item_index(4), Follow.party_on(Session.state))
