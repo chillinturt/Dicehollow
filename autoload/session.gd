@@ -7533,6 +7533,10 @@ func _quest_tick(events: Array) -> void:
 	var before: int = engine.events.size()
 	for q in Quests.due_spawns(state):
 		_spawn_quest(q)
+	# A chest that went with dropped ground is back when its ground is.
+	for q in Quests.lost_chests(engine, roster.values().map(func(e): return [e.get("c", {}).get("inventory", []), e.get("companions", [])])):
+		if _place_quest_chest(q):
+			engine.log_line("[color=#ffd166]📜 %s: %s is still here, in a chest by the camp.[/color]" % [str(q.title), str(q.target.get("item", "what you came for"))])
 	for line in Quests.update(engine):
 		engine.log_line(line)
 	# (The opening's steps follow its quest: the same request that finishes the job moves it on.)
@@ -7566,23 +7570,32 @@ func _spawn_quest(q: Dictionary) -> void:
 				mc.name = str(t.boss)
 				named = true
 	if Quests.goal_kind(q) == "fetch" and Quests.carrier(engine, str(q.id)).is_empty() and not Quests.item_on_map(state, str(q.id)):
-		var best := Vector2i(-1, -1)
-		for r in range(2, 6):
-			for dx in range(-r, r + 1):
-				for dy in range(-r, r + 1):
-					var p := at + Vector2i(dx, dy)
-					if best.x < 0 and maxi(absi(dx), absi(dy)) == r and engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR \
-							and engine.creature_at(p).is_empty() and MapObjects.at(state, p).is_empty():
-						best = p
-		if best.x >= 0:
-			var rng := RandomNumberGenerator.new()
-			rng.seed = hash([str(q.id), "chest"])
-			var loot := MapObjects.roll_loot(rng, int(q.get("danger", 1)), false)
-			var gear: Array = loot.get("gear", [])
-			gear.append({"id": Quests.QUEST_ITEM, "qty": 1, "label": str(t.get("item", "Quest item")), "quest": str(q.id)})
-			loot.gear = gear
-			MapObjects.place(engine, MapObjects.make("chest", best, EngineBase.FLOOR, {"loot": loot}))
+		_place_quest_chest(q)
 	engine.log_line("[color=#ffd166]📜 %s: you're getting close. The %s is marked on the map.[/color]" % [str(q.title), "lair" if Quests.goal_kind(q) == "fetch" else "quarry"])
+
+## Put the chest with fetch quest `q`'s item down near its goal, on the nearest open floor. Once the party has had
+## it open, it holds only the item. False when there is no room.
+func _place_quest_chest(q: Dictionary) -> bool:
+	var t: Dictionary = q.target
+	var at := Quests.target_cell(state, q)
+	if at.x < 0:
+		return false
+	for r in range(2, 13):
+		for dx in range(-r, r + 1):
+			for dy in range(-r, r + 1):
+				if maxi(absi(dx), absi(dy)) != r:
+					continue
+				var p := at + Vector2i(dx, dy)
+				if not engine.in_bounds(p) or engine.cell(p) != EngineBase.FLOOR or not engine.creature_at(p).is_empty() or not MapObjects.at(state, p).is_empty():
+					continue
+				var rng := RandomNumberGenerator.new()
+				rng.seed = hash([str(q.id), "chest"])
+				var loot: Dictionary = {} if bool(t.get("chest", false)) else MapObjects.roll_loot(rng, int(q.get("danger", 1)), false)
+				var gear: Array = loot.get("gear", [])
+				gear.append({"id": Quests.QUEST_ITEM, "qty": 1, "label": str(t.get("item", "Quest item")), "quest": str(q.id)})
+				loot.gear = gear
+				return not MapObjects.place(engine, MapObjects.make("chest", p, EngineBase.FLOOR, {"loot": loot})).is_empty()
+	return false
 
 # ================================================================ the calendar (see GameCalendar)
 

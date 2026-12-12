@@ -421,6 +421,9 @@ static func update(eng: EngineBase) -> Array:
 					out.append("[color=#ffd166]📜 [b]%s[/b]: done! Go back to %s for the reward.[/color]" % [str(q.title), str(q.get("giver_name", "whoever asked"))])
 			"fetch":
 				var has := not carrier(eng, str(q.id)).is_empty()
+				# Its chest has been opened: if it has to be put back (lost_chests), the coins beside the item aren't there twice.
+				if not bool(t.get("chest", false)) and (has or _chest_opened(s, str(q.id))):
+					t.chest = true
 				if has and st == "active":
 					q.status = "ready"
 					out.append("[color=#ffd166]📜 [b]%s[/b]: you have %s. Take it to %s.[/color]" % [str(q.title), str(t.get("item", "it")), str(q.get("giver_name", ""))])
@@ -443,6 +446,58 @@ static func due_spawns(s: Dictionary) -> Array:
 		if p.x < 3 or p.y < 3 or p.x > int(s.w) - 4 or p.y > int(s.h) - 4:
 			continue
 		out.append(q)
+	return out
+
+## Whether an opened chest (or crate...) on the map still holds quest `qid`'s item.
+static func _chest_opened(s: Dictionary, qid: String) -> bool:
+	for o in MapObjects.list(s):
+		if bool(o.get("opened", false)) and _holds(o, qid):
+			return true
+	return false
+
+## Whether quest `qid`'s item is anywhere in `v` (an object, an inventory, a list of either), at any depth.
+static func _holds(v, qid: String) -> bool:
+	if v is Dictionary:
+		if str(v.get("id", "")) == QUEST_ITEM and str(v.get("quest", "")) == qid:
+			return true
+		for k in v:
+			if (v[k] is Dictionary or v[k] is Array) and _holds(v[k], qid):
+				return true
+	elif v is Array:
+		for e in v:
+			if (e is Dictionary or e is Array) and _holds(e, qid):
+				return true
+	return false
+
+## Adventure: fetch quests under way whose place is on the map and whose monsters have come, but whose item is
+## nowhere any more. An endless map drops the ground far behind the party, and the chest on it goes too (a camp's
+## guards chased a long way off, say); when that ground is back, the chest has to be put back with it.
+## `away`: more places the item may be (the characters away from this map).
+static func lost_chests(eng: EngineBase, away: Array = []) -> Array:
+	var s: Dictionary = eng.s
+	if not Adventure.on(s):
+		return []
+	var out: Array = []
+	for q in list(s):
+		if status_of(q) != "active" or goal_kind(q) != "fetch" or not bool(q.target.get("spawned", false)):
+			continue
+		var p := target_cell(s, q)
+		if p.x < 3 or p.y < 3 or p.x > int(s.w) - 4 or p.y > int(s.h) - 4:
+			continue
+		var qid := str(q.id)
+		if item_on_map(s, qid) or not carrier(eng, qid).is_empty():
+			continue
+		# In a pack left lying, carried by anyone else, or waiting off the map with a mule or a wagon.
+		var places: Array = [MapObjects.list(s), s.get("items", []), away]
+		for c in s.get("combatants", {}).values() + s.get("reserve", {}).values():
+			places.append(c.get("inventory", []))
+		for st in [s.stream] + (s.stream.realms.values() if s.stream.get("realms", null) is Dictionary else []):
+			if st is Dictionary:
+				places.append(st.get("parked_veh", []))
+				for e in st.get("parked", []):
+					places.append(e.c.get("inventory", []))
+		if not places.any(func(v): return _holds(v, qid)):
+			out.append(q)
 	return out
 
 ## A quest creature (alive) left the map with the ground it stood on: the whole group comes back when the

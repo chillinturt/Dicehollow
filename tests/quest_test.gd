@@ -18,6 +18,7 @@ func check(ok: bool, what: String) -> void:
 func _ready() -> void:
 	_town_people()
 	_adventure_quests()
+	_dropped_chest()
 	_dm_quests()
 	_saving_and_players()
 	print("QUESTS DONE errors=%d" % errors)
@@ -337,6 +338,74 @@ func _adventure_quests() -> void:
 	var n_auto := Quests.list(st).size()
 	Session._adventure_begin(true)
 	check(n_auto > 0 and Quests.list(st).is_empty(), "a fresh adventure clears the last one's quests")
+
+# ---------------------------------------------------------------- a chest on ground the map dropped
+
+func _chest_of(qid: String) -> Dictionary:
+	for o in MapObjects.list(Session.state):
+		if Quests._holds(o, qid):
+			return o
+	return {}
+
+## Walk `c` (and nobody else) `dir` along x until world cell `wp` is on the map (`on`) or off it.
+func _walk_until(c: Dictionary, q: Dictionary, dir: int, on: bool) -> bool:
+	var st: Dictionary = Session.state
+	for i in 30:
+		if (Quests.target_cell(st, q).x >= 4) == on and (not on or Quests.target_cell(st, q).x <= st.w - 5):
+			return true
+		c.pos = _open_near(st, Vector2i(clampi(c.pos.x + dir * 12, 2, st.w - 3), c.pos.y))
+		Session.request({"type": "set_ai", "cid": c.id, "on": false})
+		if Session.state.in_combat:
+			Session.engine.end_combat()
+		for m in Session.engine.all_combatants():
+			if m.kind != "pc" and str(m.get("quest", "")) == "":
+				Session.state.combatants.erase(m.id)
+	return false
+
+func _dropped_chest() -> void:
+	print("== a quest chest on ground the map dropped")
+	_adventure_session(1)
+	var st: Dictionary = Session.state
+	st.stream.on = true
+	st.stream.max = 100
+	var hero: Dictionary = _pcs()[0]
+	var g := _open_near(st, Vector2i(20, 25))
+	hero.pos = _open_near(st, g + Vector2i(8, 0))
+	var q := Quests.clean_quest({"id": "q900", "title": "The coffer", "status": "active", "kind": "heist", "danger": 1,
+		"target": {"kind": "fetch", "wpos": [g.x + int(st.stream.ox), g.y + int(st.stream.oy)], "mids": [["drow", 5]], "item": "A locked coffer"}})
+	Quests.list(st).append(q)
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(bool(q.target.get("spawned", false)) and not _chest_of("q900").is_empty(), "the guards and the chest are there")
+	if Session.state.in_combat:
+		Session.engine.end_combat()
+	check(_kill_quest_monsters("q900") == 5, "all five guards beaten")
+	var loot0 := str(_chest_of("q900").get("loot", {}))
+	check(_walk_until(hero, q, 1, false), "the party goes far enough east for the camp's ground to be dropped")
+	check(_chest_of("q900").is_empty() and Quests.status_of(q) == "active", "the chest went with it")
+	check(_walk_until(hero, q, -1, true), "and comes back")
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	var chest := _chest_of("q900")
+	check(not chest.is_empty(), "the chest is back with its ground")
+	check(str(chest.get("loot", {})) == loot0, "with the same loot")
+	check(not Session.engine.all_combatants().any(func(c): return str(c.get("quest", "")) == "q900" and Session.engine.alive(c) and not c.get("dead", false)), "the beaten guards aren't")
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(MapObjects.list(st).filter(func(o): return Quests._holds(o, "q900")).size() == 1, "one chest, not one per request")
+	if chest.is_empty():
+		return
+	# The item waiting off the map with an animal isn't lost.
+	chest.loot = {}
+	st.stream.parked = [{"c": {"id": "mz", "name": "Mule", "pos": Vector2i(0, 0), "inventory": [{"id": Quests.QUEST_ITEM, "qty": 1, "quest": "q900"}]}, "o": [0, 0]}]
+	check(Quests.lost_chests(Session.engine).is_empty(), "an item on a mule left behind isn't lost")
+	st.stream.erase("parked")
+	# Taken, then lost: it can still be found, without the coins a second time.
+	Inventory.add(hero, Quests.QUEST_ITEM, 1, {"label": "A locked coffer", "quest": "q900"})
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(Quests.status_of(q) == "ready" and bool(q.target.get("chest", false)), "the item in hand: ready")
+	Inventory.take(hero, str(Quests._quest_entry(hero, "q900").uid))
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	var again: Dictionary = _chest_of("q900").get("loot", {})
+	check(again.get("gear", []).size() == 1 and again.size() == 1, "lost again: back at the camp, with no second helping of loot")
 
 # ---------------------------------------------------------------- the DM's NPCs and quests
 
