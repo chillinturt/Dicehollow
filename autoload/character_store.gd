@@ -62,6 +62,29 @@ func save_character(ch: Dictionary) -> void:
 		DirAccess.remove_absolute(path)
 		DirAccess.rename_absolute(path + ".tmp", path)
 
+## Save another player's sheet (as the game sent it) as a character of this machine's own: a fresh id, so the two
+## never sync or get mistaken for each other, no player name, and its portrait kept on disk. The original is
+## never changed. Returns the name it was saved under, or "" if it couldn't be written.
+func copy_shared(sheet: Dictionary) -> String:
+	if sheet.is_empty():
+		return ""
+	var ch := Progression.strip_history(sheet)
+	ch.id = new_id()
+	ch.erase("player")
+	var base := str(ch.get("name", "Character")).replace("[Premade] ", "")
+	var taken := {}
+	for o in list_characters():
+		taken[str(o.get("name", "")).to_lower()] = true
+	var nm := base
+	var n := 1
+	while taken.has(nm.to_lower()):
+		nm = base + (" (copy)" if n == 1 else " (copy %d)" % n)
+		n += 1
+	ch.name = nm
+	persist_portrait(str(ch.get("portrait", "")))
+	save_character(ch)
+	return nm if FileAccess.file_exists(CHAR_DIR + "/" + str(ch.id) + ".json") else ""
+
 func delete_character(id: String) -> void:
 	DirAccess.remove_absolute(CHAR_DIR + "/" + id + ".json")
 

@@ -23,12 +23,14 @@ var inv_panel: InventoryPanel   # the Inventory tab (wire its op_requested / giv
 var inv_holder: Callable        # () -> the holder the Inventory tab shows (default: live, else the sheet)
 var inv_opts: Dictionary = {}   # InventoryPanel options for the tab (editable only when the sheet is too)
 var print_root: VBoxContainer   # print mode: every page stacked in one column (not in the window), for SheetPng
-var export_lbl: Label           # how the last "Save as picture" went
+var export_lbl: Label           # how the last "Save as picture" or copy went
+var copy_btn: Button            # "Copy to my characters", on another player's sheet only
 
 const SheetPng := preload("res://scripts/ui/sheet_png.gd")
 
 ## opts: live (combatant), editable (bool), advancement ("xp" | "milestone"), history (Array),
 ## pending (levels the DM has granted but not yet taken), inv_holder (Callable), inv_opts (InventoryPanel options),
+## copyable (bool: another player's sheet, offer "Copy to my characters"),
 ## print (bool: build the pages one under another in print_root instead of the window, for SheetPng; the window itself is unused)
 func _init(ch: Dictionary, opts := {}) -> void:
 	super("Character sheet", Vector2(1080, 780))
@@ -55,6 +57,10 @@ func _init(ch: Dictionary, opts := {}) -> void:
 	var pic := UIKit.btn("🖼 Save as picture…", _save_picture_dialog, "Save the whole sheet (overview, features, spells and gear) as one PNG picture, to print or share")
 	pic.custom_minimum_size = Vector2(0, 30)
 	header_extra.add_child(pic)
+	if opts.get("copyable", false):
+		copy_btn = UIKit.btn("⧉ Copy to my characters", copy_to_mine, "Save your own copy of this character, with its gear, into your Characters list. Theirs isn't changed.")
+		copy_btn.custom_minimum_size = Vector2(0, 30)
+		header_extra.add_child(copy_btn)
 	export_lbl = UIKit.lbl("", 13, UIKit.MUTED)
 	export_lbl.visible = false
 	export_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
@@ -211,6 +217,19 @@ func _build_head() -> void:
 		if not editable:
 			lb.tooltip_text = "Only this character's player (or the DM) can level them up."
 		head_box.add_child(lb)
+
+# ---------------------------------------------------------------- copying another player's character
+
+## Save this sheet as a character of our own (CharacterStore.copy_shared). Returns the name it got, or "".
+func copy_to_mine() -> String:
+	var nm := CharacterStore.copy_shared(sheet)
+	if nm == "":
+		_export_note("Couldn't save a copy of this character.", UIKit.BAD)
+	else:
+		_export_note("Saved to your Characters as \"%s\"." % nm, UIKit.GOOD)
+		copy_btn.disabled = true
+		copy_btn.text = "✓ Copied"
+	return nm
 
 # ---------------------------------------------------------------- picture export
 

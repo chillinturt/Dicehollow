@@ -27,6 +27,7 @@ var lvl_btn: Button
 var save_btn: Button
 var dup_btn: Button
 var del_btn: Button
+var pic_btn: Button
 var fav_btn: Button
 var select_btn: Button
 var move_btn: MenuButton
@@ -126,6 +127,8 @@ func _ready() -> void:
 	tools.add_child(UIKit.btn("＋ New", func(): _guard_unsaved(_new_char), "A new character (it goes in the folder you have picked)"))
 	dup_btn = UIKit.btn("⧉ Copy", _dup_char, "Duplicate this character into the same folder")
 	tools.add_child(dup_btn)
+	pic_btn = UIKit.btn("🖼 Picture", func(): _save_picture_dialog(ch), "Save this character's whole sheet (overview, features, spells and gear) as one PNG picture, to print or share")
+	tools.add_child(pic_btn)
 	del_btn = UIKit.btn("🗑 Delete", _delete_char, "Delete this character (or every ticked one in Select mode). You are asked first.")
 	tools.add_child(del_btn)
 	move_btn = _menu_button("📁 Move to", "Put this character (or every ticked one) in a folder")
@@ -411,6 +414,7 @@ func _update_buttons() -> void:
 	var n := ids.size()
 	var many := select_mode and not checked.is_empty()
 	dup_btn.disabled = str(ch.get("id", "")) == "" or many
+	pic_btn.disabled = ch.is_empty() or many
 	del_btn.disabled = n == 0
 	del_btn.text = "🗑 Delete (%d)" % n if many else "🗑 Delete"
 	move_btn.disabled = n == 0
@@ -513,6 +517,9 @@ func _on_tree_click(_pos: Vector2, button: int) -> void:
 			_menu_add(ctx_menu, "⧉ Duplicate", func(): _guard_unsaved(func():
 				_open_id(str(ids[0]), false)
 				_dup_char()))
+			_menu_add(ctx_menu, "🖼 Save as picture…", func():
+				var id := str(ids[0])
+				_save_picture_dialog(ch if id == str(ch.get("id", "")) else CharacterStore.get_character(id)))
 		_menu_add(ctx_menu, "🗑 Delete…" if ids.size() == 1 else "🗑 Delete %d…" % ids.size(), func(): _delete_ids_ask(ids))
 	elif md.get("is_folder", false) and str(md.get("group", "")) != "":
 		var fn := str(md.group)
@@ -779,6 +786,39 @@ func _dup_char() -> void:
 	ch.name = str(ch.name) + " (copy)"
 	pending_folder = f
 	_save()
+
+## Pick where to save this character's sheet as a PNG (SheetPng), as it stands in the builder (unsaved edits included).
+func _save_picture_dialog(who: Dictionary) -> void:
+	if who.is_empty():
+		return
+	var sheet := who.duplicate(true)
+	var fd := FileDialog.new()
+	fd.file_mode = FileDialog.FILE_MODE_SAVE_FILE
+	fd.access = FileDialog.ACCESS_FILESYSTEM
+	fd.use_native_dialog = true
+	fd.filters = PackedStringArray(["*.png ; PNG picture"])
+	fd.current_file = CharacterSheet.SheetPng.file_name(sheet)
+	fd.file_selected.connect(func(path):
+		fd.queue_free()
+		save_picture(sheet, str(path)))
+	fd.canceled.connect(fd.queue_free)
+	add_child(fd)
+	fd.popup_centered_ratio(0.6)
+
+## Draw the sheet and write it to `path`; the line under the list says how it went. Returns "" or why not.
+func save_picture(sheet: Dictionary, path: String) -> String:
+	if not path.to_lower().ends_with(".png"):
+		path += ".png"
+	_picture_note("Drawing the sheet…", path)
+	var err: String = await CharacterSheet.SheetPng.save(sheet, {}, path, self)
+	_picture_note("Saved picture: %s" % path.get_file() if err == "" else "Couldn't save the picture: %s." % err, path)
+	return err
+
+func _picture_note(t: String, path: String) -> void:
+	count_lbl.text = t
+	count_lbl.tooltip_text = path
+	count_lbl.mouse_filter = Control.MOUSE_FILTER_PASS
+	count_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 
 func _delete_char() -> void:
 	_delete_ids_ask(_targets())

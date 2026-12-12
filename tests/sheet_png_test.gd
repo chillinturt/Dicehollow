@@ -84,5 +84,18 @@ func _ready() -> void:
 	pr.print_root.free()
 	pr.free()
 	cs.close()
+	print("== the Characters screen")
+	var ce = load("res://scenes/characters.tscn").instantiate()
+	add_child(ce)
+	await get_tree().process_frame
+	check(ce.pic_btn != null and not ce.pic_btn.disabled, "it has a Picture button")
+	var cpath := out + "/from characters.png"
+	DirAccess.remove_absolute(cpath)
+	var cerr: String = await ce.save_picture(CharacterStore.premades()[0], cpath)
+	check(cerr == "" and FileAccess.file_exists(cpath), "it saves the picture (%s)" % cerr)
+	check("Saved" in ce.count_lbl.text, "and says so: " + ce.count_lbl.text)
+	for i in 5:
+		await get_tree().process_frame
+	get_viewport().get_texture().get_image().save_png(out + "/characters screen.png")
 	print("sheet_png_test: %s  (pictures in %s)" % ["all passed" if errors == 0 else "%d FAILED" % errors, out])
 	get_tree().quit(1 if errors > 0 else 0)

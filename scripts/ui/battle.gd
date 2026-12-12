@@ -2150,7 +2150,7 @@ func _sheet_opts(cid: String) -> Dictionary:
 	var mine := _can_control(c)
 	var local := _local_copy(cid) if mine else {}
 	var note := "Drawing or putting away a weapon is an object interaction (one free a turn, each more an action); a shield on or off takes an action; dropping is free. Armor and attunement wait until after the fight." if Session.vstate.in_combat else ""
-	return {"live": c, "editable": mine, "advancement": Session.advancement(), "history": local.get("history", []),
+	return {"live": c, "copyable": int(c.get("owner", 1)) != Session.my_peer(), "editable": mine, "advancement": Session.advancement(), "history": local.get("history", []),
 		"pending": Session.pending_levels(cid), "history_remote": mine and int(c.get("owner", 1)) != Session.my_peer(),
 		"inv_holder": func(): return Session.vengine.C(cid), "inv_opts": _inv_opts(cid, mine, note)}
 
