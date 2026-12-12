@@ -1122,8 +1122,13 @@ func side_defeated() -> String:
 	var enemy = false
 	# A fight of some creatures only (Adventure mode): monsters elsewhere on the map aren't part of it.
 	var only: bool = s.get("fight_only", false)
+	# Animals and summons don't hold a fight by themselves once the characters in it are down. When no character
+	# was in it to begin with (monsters came upon a mule left behind), it lasts as long as they do.
+	var beasts: bool = only and not s.order.any(func(id): return str(C(str(id)).get("kind", "")) == "pc")
 	for c in all_combatants():
-		if not alive(c) or c.hp <= 0 or c.kind == "summon":
+		if not alive(c) or c.hp <= 0:
+			continue
+		if c.kind == "summon" and not (beasts and c.team == "party"):
 			continue
 		if only and not c.id in s.order:
 			continue

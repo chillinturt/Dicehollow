@@ -118,10 +118,11 @@ func nm(c: Dictionary) -> String:
 ## Enemies Abound: `a` regards every other creature as an enemy.
 ## Adventure mode: a party creature attacked enemy `t` or forced a save on it, hit or miss. Adventure.tick reads
 ## the mark after the request and starts the fight (or brings its group into the one under way), even when
-## nothing was hurt: a missed arrow gives the archer away as surely as a hit.
+## nothing was hurt: a missed arrow gives the archer away as surely as a hit. The mark is the attacker's id, so the
+## archer is in that fight however far off it stands.
 func adv_struck(a: Dictionary, t: Dictionary) -> void:
 	if str(a.get("team", "")) == "party" and str(t.get("team", "")) == "enemy" and Adventure.on(s):
-		t["adv_struck"] = true
+		t["adv_struck"] = str(a.get("id", ""))
 
 func hostile(a: Dictionary, b: Dictionary) -> bool:
 	return a.team != b.team or (a.get("id", "") != b.get("id", "") and _sees_all_as_enemies(a))
@@ -3867,6 +3868,9 @@ func apply_damage(t: Dictionary, parts: Array, src: Dictionary, opts := {}) -> i
 	if not src.is_empty() and src.has("id") and t.has("effects") and src.get("id", "") != t.get("id", "") and sphere_of(src) != sphere_of(t):
 		log_line("  [color=#aaaaaa]The sphere of force keeps it from %s.[/color]" % nm(t))
 		return 0
+	# Harm with no attack roll or save (Magic Missile) gives its source away too.
+	if not src.is_empty():
+		adv_struck(src, t)
 	# Panache (Swashbuckler 9th): the spell on a goaded creature ends when the swashbuckler's allies harm it.
 	if not src.is_empty() and t.has("effects"):
 		for e in t.effects.duplicate():

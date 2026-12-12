@@ -4123,9 +4123,12 @@ func _check_victory() -> void:
 		if adv and advancement() == "xp" and encounter_xp() > 0:
 			_award_encounter_xp()
 	elif side == "party" and adv:
+		var beasts: bool = not state.order.any(func(id): return str(engine.C(str(id)).get("kind", "")) == "pc")
 		engine.end_combat()
 		if _party_fallen():
 			_game_over()
+		elif beasts:
+			engine.log_line("[color=#ff9c8f]None of your animals or summons are left in the fight: it's over.[/color]")
 		else:
 			engine.log_line("[color=#ff9c8f][b]Everyone in the fight has fallen…[/b] but %s still stands. Get to them before they bleed out![/color]" %
 				", ".join(engine.all_combatants().filter(func(c): return c.kind == "pc" and c.team == "party" and int(c.hp) > 0 and not c.get("dead", false)).map(func(c): return str(c.name))))

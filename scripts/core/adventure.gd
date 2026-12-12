@@ -3652,9 +3652,13 @@ static func tick(eng: EngineBase) -> Dictionary:
 	# A monster's hit points as of the last look: losing some means someone attacked it. So does being shot at
 	# or made to save by a party creature, hit or miss (EngineBase.adv_struck).
 	var hurt := {}
+	var strikers := {}   # the party creatures who did it
 	for o in foes:
-		if int(o.hp) < int(o.get("adv_hp", o.hp)) or o.get("adv_struck", false):
+		var by := str(o.get("adv_struck", ""))
+		if int(o.hp) < int(o.get("adv_hp", o.hp)) or by != "":
 			hurt[o.id] = true
+		if by != "":
+			strikers[by] = true
 		o.adv_hp = int(o.hp)
 		o.erase("adv_struck")
 	if s.get("in_combat", false):
@@ -3718,15 +3722,17 @@ static func tick(eng: EngineBase) -> Dictionary:
 	for id in start:
 		in_set[id] = true
 	var foe_list: Array = start.map(func(id): return eng.C(id))
-	# The party members who can see one of them or are seen by one; a fallen one close by is in it too.
+	# When one of the party attacked them, the whole party is in it, however far off or spread out. Otherwise the
+	# party members who can see one of them or are seen by one; a fallen one close by is in it too.
 	var near := false
 	for p in party:
-		var joins := false
+		var joins: bool = strikers.has(p.id) or (not strikers.is_empty() and not eng.in_rope(p))
 		for o in foe_list:
+			if joins:
+				break
 			var d: Vector2i = o.pos - p.pos
 			if notices(eng, p, o) or notices(eng, o, p) or (int(p.hp) <= 0 and maxi(absi(d.x), absi(d.y)) <= SIGHT):
 				joins = true
-				break
 		if joins:
 			start.append(p.id)
 			near = true

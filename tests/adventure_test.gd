@@ -290,6 +290,45 @@ func _fights() -> void:
 		"a goblin killed in one shot out of combat gives its 50 XP, split (%d → %d)" % [hx0, hx1])
 	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
 	check(int(Session.sheets[hero.id].get("xp", 0)) == hx1, "and only once")
+	_mule_bait()
+
+## A mule left near the enemies, the party shooting from past their sight: the whole party is in the fight it starts,
+## and a fight with only the mule in it goes on (it used to end at once, for another free shot).
+func _mule_bait() -> void:
+	for how in ["arrow", "missile", "none"]:
+		_adventure_session(2)
+		var st: Dictionary = Session.state
+		Session.auto_monsters = false
+		st.party_follow = false
+		var hero: Dictionary = _pcs()[0]
+		var friend: Dictionary = _pcs()[1]
+		hero.pos = _open_near(st, _o(st) + Vector2i(8, 25))
+		friend.pos = _open_near(st, _o(st) + Vector2i(8, 48))   # too far from everyone to see or hear it
+		var mule := Hauling.buy_animal(Session.engine, hero, "mule")
+		mule.pos = _open_near(st, _o(st) + Vector2i(36, 25))
+		var g := _goblin(_o(st) + Vector2i(40, 25), "M")
+		var begun0 := str(st.get("log", [])).count("Combat begins!")   # (one may have started as the map loaded)
+		if how == "arrow":
+			Session.engine.roll_attack(hero, g, {"to_hit": -50, "melee": false, "range": 150, "long_range": 600})
+		elif how == "missile":
+			Session.engine.apply_damage(g, [{"amount": 1, "type": "force"}], hero, {"spell": true})
+		Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+		check(st.in_combat and g.id in st.order and mule.id in st.order, "mule bait (%s): the goblin and the mule are in a fight" % how)
+		check((hero.id in st.order) == (how != "none") and (friend.id in st.order) == (how != "none"), "mule bait (%s): the whole party is in it only if one of them attacked" % how)
+		for i in 4:
+			if not st.in_combat:
+				break
+			var cur: Dictionary = Session.engine.current()
+			if cur.id == mule.id:
+				Session.request({"type": "move", "cid": mule.id, "to": _open_near(st, mule.pos + Vector2i(-3, 0)), "free": false})
+			Session.request({"type": "end_turn"})
+		var begun := str(st.get("log", [])).count("Combat begins!") - begun0
+		check(st.in_combat and begun == 1, "mule bait (%s): the same fight goes on when the mule moves (begun %d times)" % [how, begun])
+		if how == "none":
+			mule.hp = 0
+			mule.dead = true
+			Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+			check(not st.in_combat and not st.get("adv_over", false), "mule bait: it ends when the mule falls, and the adventure goes on")
 
 # ================================================================ rests and shops
 
