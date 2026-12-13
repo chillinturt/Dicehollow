@@ -46,11 +46,17 @@ func old_reachable(eng: CombatEngine, c: Dictionary, budget: int) -> Dictionary:
 					if (not flying and eng.is_difficult(oc, c)) or (not eng.creature_at(oc, c.id).is_empty() and not eng.mod_any(c, "pass_creatures")):
 						step = 10
 						break
+			# Added 2026-12-13 with squeezing (PHB p.192): a big creature in a space cut into by walls pays double.
+			var squeeze: bool = eng.squeezed(c, q)
+			if squeeze:
+				step += 5
 			var nc = cost + step
 			if nc > budget:
 				continue
 			if not dist_map.has(q) or nc < dist_map[q].cost:
 				dist_map[q] = {"cost": nc, "from": p}
+				if squeeze:
+					dist_map[q].squeeze = true
 				frontier.append([nc, q])
 	for q in dist_map.keys():
 		dist_map[q].occupied = false

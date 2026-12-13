@@ -29,9 +29,7 @@ func _ready() -> void:
 
 func setup(c: Dictionary) -> void:
 	data = c
-	var sz: int = c.get("sz", 1)
-	if not c.get("form", {}).is_empty():
-		sz = int(c.form.get("sz", sz))
+	var sz: int = cells()
 	var tex = CharacterStore.portrait_texture(c.get("portrait", ""))
 	sprite.texture = tex
 	if tex:
@@ -63,11 +61,16 @@ func _has_cond(cond: String) -> bool:
 			return true
 	return false
 
-## Size in cells (wild shape forms can change it).
+## Squeezing into a space one size smaller (EngineBase.squeezed; battle.gd sets it before setup).
+var squeeze := false
+
+## Size in cells (wild shape forms can change it; a squeezing creature is drawn a size smaller).
 func cells() -> int:
 	var sz: int = data.get("sz", 1)
 	if not data.get("form", {}).is_empty():
 		sz = int(data.form.get("sz", sz))
+	if squeeze and sz > 1:
+		sz -= 1
 	return sz
 
 ## Centre of the token in map pixels.

@@ -1704,7 +1704,10 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 	var seq := 1
 	var dirs := _DIRS
 	# The mover's footprint as offsets from its corner cell, and who stands where (looked up once).
-	var foot: Array = occupied_cells(c, Vector2i.ZERO)
+	# `small`: the space it squeezes into where walls leave no room for all of it (PHB p.192; EngineBase.squeezed).
+	var fsz: int = foot_sz(c)
+	var foot: Array = square_cells(Vector2i.ZERO, fsz)
+	var small: Array = square_cells(Vector2i.ZERO, fsz - 1) if fsz > 1 else []
 	var occ: Dictionary = occupancy(c.id)
 	var diff_cache := {}
 	var pass_creatures: bool = mod_any(c, "pass_creatures")
@@ -1745,8 +1748,14 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 			continue
 		for d in dirs:
 			var q: Vector2i = p + d
+			var qfoot: Array = foot
+			var squeeze := false
 			if not _can_stand_path(c, q, flying, doors, occ, foot):
-				continue
+				# Too big for the gap: it squeezes through if a creature one size smaller would fit.
+				if small.is_empty() or not _walls_in(c, q, foot, doors) or not _can_stand_path(c, q, flying, doors, occ, small):
+					continue
+				qfoot = small
+				squeeze = true
 			if d.x != 0 and d.y != 0:
 				if blocks_move(Vector2i(p.x + d.x, p.y)) or blocks_move(Vector2i(p.x, p.y + d.y)):
 					continue
@@ -1766,7 +1775,7 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 				continue
 			var step = 5
 			if enforce:
-				for off in foot:
+				for off in qfoot:
 					var oc: Vector2i = q + off
 					var dif: bool = false
 					if not flying:
@@ -1780,6 +1789,9 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 						break
 			if crawl:
 				step += 5
+			# Squeezing: an extra foot for every foot (counted out of fights too, so a walk keeps to open ground).
+			if squeeze:
+				step += 5
 			if climb > 0 and p == start:
 				step += climb
 			var nc = cost + step
@@ -1787,6 +1799,8 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 				continue
 			if not dist_map.has(q) or nc < dist_map[q].cost:
 				dist_map[q] = {"cost": nc, "from": p}
+				if squeeze:
+					dist_map[q].squeeze = true
 				_heap_push(frontier, [nc + cheb(q, goal) * 5 if aim else nc, seq, q, nc])
 				seq += 1
 	# Mark cells occupied by others (you can pass through allies but not end there). An NPC (Quests) is a
@@ -1796,11 +1810,19 @@ func reachable(c: Dictionary, budget: int, goal = null) -> Dictionary:
 		dist_map[q].occupied = false
 		if q == start:
 			continue
-		for off in foot:
+		for off in (small if dist_map[q].get("squeeze", false) else foot):
 			if occ.has(q + off) or npcs.has(q + off):
 				dist_map[q].occupied = true
 				break
 	return dist_map
+
+## Whether a wall (or the map's edge) cuts into footprint `foot` at `q`: a door the mover can open doesn't count.
+func _walls_in(c: Dictionary, q: Vector2i, foot: Array, doors: bool) -> bool:
+	for off in foot:
+		var oc: Vector2i = q + off
+		if cell(oc) == WALL and not (doors and in_bounds(oc) and MapObjects.door_passable(self, c, oc)):
+			return true
+	return false
 
 func _truthy(v) -> bool:
 	if v is bool:
@@ -1913,15 +1935,19 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 	var prev: Vector2i = c.pos
 	# Readied actions waiting for a creature to come into view or range (the Ready action).
 	var watching: bool = enforce and _any_readied()
+	var was_squeezed: bool = squeezed(c)
+	var fsz: int = foot_sz(c)
 	for step in path:
 		var step_cost: int = int(reach[step].cost) - int(reach[prev].cost)
+		# The squares it takes up on this step, as the search planned it (smaller where it squeezes).
+		var step_cells: Array = square_cells(step, fsz - 1 if reach[step].get("squeeze", false) else fsz)
 		# A trap spotted on the way: stop short of it rather than walk across (it can still be the destination).
-		if not place and step != dest and occupied_cells(c, step).any(func(q): return MapObjects.avoids(self, c, q)):
+		if not place and step != dest and step_cells.any(func(q): return MapObjects.avoids(self, c, q)):
 			log_line("[color=#888]%s stops short of the trap.[/color]" % nm(c))
 			break
 		# A closed door in the way of a monster that opens doors: it opens it as it goes.
 		var shut := false
-		for q in occupied_cells(c, step):
+		for q in step_cells:
 			if cell(q) == WALL:
 				var d: Dictionary = MapObjects.door_at(s, q)
 				if d.is_empty() or not MapObjects.door_passable(self, c, q) or not MapObjects.open_on_the_way(self, c, d):
@@ -1999,6 +2025,11 @@ func move(c: Dictionary, dest: Vector2i, free := false, place := false) -> bool:
 			c.turn.last_move = {"from": walked[0], "to": walked[-1], "ft": (walked.size() - 1) * 5}
 		c.facing = [signi(walked[-1].x - walked[-2].x), signi(walked[-1].y - walked[-2].y)]   # an array, not a cell: map shifts leave it alone
 		events.append({"t": "move", "cid": c.id, "path": walked})
+		if alive(c) and squeezed(c) != was_squeezed:
+			if was_squeezed:
+				log_line("[color=#888]%s has room again.[/color]" % nm(c))
+			else:
+				log_line("[color=#888]%s squeezes into the narrow space: moving there costs double, it attacks and makes Dexterity saves at disadvantage, and attacks against it have advantage.[/color]" % nm(c))
 		release_broken_grapples()
 		check_hiders(c)
 	return walked.size() > 1

@@ -2431,6 +2431,7 @@ func _sync_tokens(events: Array) -> void:
 			tokens_root.add_child(tk)
 			tokens[c.id] = tk
 			tk.position = _token_pos(c)
+		tk.squeeze = Session.vengine != null and Session.vengine.squeezed(c)
 		tk.setup(c)
 		tk.z_index = 1 if c.has("mount") else 0   # a rider is drawn over its mount
 		if _is_hidden(c.id):
@@ -2781,6 +2782,8 @@ func _token_pos(c: Dictionary) -> Vector2:
 ## own picture or initials stay readable underneath.
 func _rider_offset(c: Dictionary, m: Dictionary) -> Vector2:
 	var msz: float = float(m.get("form", {}).get("sz", m.get("sz", 1))) if not m.get("form", {}).is_empty() else float(m.get("sz", 1))
+	if msz > 1.0 and Session.vengine != null and Session.vengine.squeezed(m):
+		msz -= 1.0
 	var rsz: float = float(c.get("sz", 1)) * TokenScript.RIDER_SCALE
 	return Vector2((msz - rsz) * 0.5, -0.16 * msz) * CELL
 

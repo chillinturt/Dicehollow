@@ -436,20 +436,56 @@ func rider_of(m: Dictionary) -> Dictionary:
 		return {}
 	return r
 
+## The squares `c` stands in (at `at` instead of where it is, when given). A creature too big for the spot is
+## squeezing (see squeezed) and takes up a space one size smaller.
 func occupied_cells(c: Dictionary, at = null) -> Array:
 	var p: Vector2i = c.pos if at == null else at
-	var sz: int = c.get("form", {}).get("sz", c.sz) if not c.get("form", {}).is_empty() else c.sz
-	# A rider shares its mount's space (PHB p.198): reach, range and areas are measured from the whole of it.
-	# The rider's `pos` is kept on the mount's.
+	var sz: int = foot_sz(c)
+	if sz > 1 and _walled(p, sz):
+		sz -= 1
+	return square_cells(p, sz)
+
+## Side of a creature's full space in squares (its own size, or its form's).
+func own_sz(c: Dictionary) -> int:
+	return int(c.get("form", {}).get("sz", c.sz)) if not c.get("form", {}).is_empty() else int(c.sz)
+
+## Side of the space `c` takes up when it has room. A rider shares its mount's space (PHB p.198): reach, range
+## and areas are measured from the whole of it. The rider's `pos` is kept on the mount's.
+func foot_sz(c: Dictionary) -> int:
+	var sz: int = own_sz(c)
 	if c.has("mount"):
 		var m: Dictionary = mount_of(c)
 		if not m.is_empty():
-			sz = maxi(sz, int(m.get("form", {}).get("sz", m.sz)) if not m.get("form", {}).is_empty() else int(m.sz))
+			sz = maxi(sz, own_sz(m))
+	return sz
+
+## The sz x sz squares whose corner is `p`.
+func square_cells(p: Vector2i, sz: int) -> Array:
 	var out: Array = []
 	for dx in sz:
 		for dy in sz:
 			out.append(p + Vector2i(dx, dy))
 	return out
+
+## Whether a wall (or the map's edge) cuts into the sz x sz space at `p`.
+func _walled(p: Vector2i, sz: int) -> bool:
+	if not in_bounds(p):
+		return false
+	for dx in sz:
+		for dy in sz:
+			if cell(p + Vector2i(dx, dy)) == WALL:
+				return true
+	return false
+
+## Squeezing into a smaller space (PHB p.192): a creature can squeeze through a space big enough for one a size
+## smaller, so a Large horse fits a 5-ft doorway. There, each foot costs an extra foot, it has disadvantage on
+## attack rolls and Dexterity saves, and attacks against it have advantage. Nothing is stored: a creature is
+## squeezing whenever walls cut into its full space. A rider isn't squeezing just because its mount is.
+func squeezed(c: Dictionary, at = null) -> bool:
+	if c.is_empty() or not c.has("pos"):
+		return false
+	var sz: int = own_sz(c)
+	return sz > 1 and _walled(c.pos if at == null else at, sz)
 
 func creature_at(p: Vector2i, exclude := "") -> Dictionary:
 	for c in all_combatants():
@@ -1460,6 +1496,7 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 	if (has_cond(a, "invisible") and not _sees_invisible(t, a)) or a.get("hidden", false): adv = true
 	for cond in ["blinded", "paralyzed", "restrained", "stunned", "unconscious", "petrified"]:
 		if has_cond(t, cond): adv = true
+	if squeezed(t): adv = true   # squeezing into a smaller space (PHB p.192)
 	if has_cond(t, "prone"):
 		if d <= 5: adv = true
 		else: dis = true
@@ -1509,6 +1546,7 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 			dis = true
 	for cond in ["blinded", "frightened", "poisoned", "prone", "restrained"]:
 		if has_cond(a, cond): dis = true
+	if squeezed(a): dis = true
 	# Feral Senses (ranger 18th): not seeing the target imposes no disadvantage.
 	var feral: bool = a.get("features", {}).has("feral_senses")
 	if ((has_cond(t, "invisible") and not _sees_invisible(a, t)) or t.get("hidden", false)) and not feral: dis = true
@@ -2268,7 +2306,7 @@ func best_save(t: Dictionary, abilities: Array) -> String:
 	var bv := -999
 	for ab in abilities:
 		var v: int = int(t.get("save_bonus", {}).get(ab, ability_mod(t, ab)))
-		if ab == "dex" and has_cond(t, "restrained"):
+		if ab == "dex" and (has_cond(t, "restrained") or squeezed(t)):
 			v -= 5
 		if v > bv:
 			bv = v
@@ -2304,7 +2342,7 @@ func saving_throw(t: Dictionary, ability: String, dc: int, src: Dictionary, opts
 	if ability == "dex" and t.features.has("danger_sense") and not has_cond(t, "blinded"): adv = true
 	if ability == "str" and has_tag(t, "rage"): adv = true
 	if ability == "dex" and has_tag(t, "dodge"): adv = true
-	if ability == "dex" and has_cond(t, "restrained"): dis = true
+	if ability == "dex" and (has_cond(t, "restrained") or squeezed(t)): dis = true   # squeezing: PHB p.192
 	var cc: String = opts.get("cond", "")
 	if cc == "charmed" and t.tags.has("fey_ancestry"): adv = true
 	if cc == "frightened" and t.tags.has("brave"): adv = true
