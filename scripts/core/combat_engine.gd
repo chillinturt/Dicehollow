@@ -12487,6 +12487,9 @@ func enter_initiative(c: Dictionary, made: Array) -> void:
 
 ## Roll initiative for `c` and slot it into the order.
 func join_initiative(c: Dictionary) -> void:
+	# A controlled mount has no turn of its own (PHB p.198): its rider joins, and it moves on the rider's turn.
+	if is_controlled_mount(c):
+		c = rider_of(c)
 	if not s.in_combat or c.id in s.order:
 		return
 	c.turn = new_turn(c)
@@ -12693,6 +12696,9 @@ func settle_mounts() -> void:
 		if c.has("rider") and rider_of(c).is_empty():
 			c.erase("rider")
 			_rejoin_order(c, "")
+		# A controlled mount left with a turn of its own (a fight saved before v0.25.18) gives it up.
+		elif s.in_combat and c.id in s.order and is_controlled_mount(c) and not is_turn_of(c) and str(c.rider) in s.order:
+			_order_remove(str(c.id))
 	_sweep_summons()
 	purge_gone()
 

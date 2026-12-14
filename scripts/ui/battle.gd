@@ -6027,7 +6027,7 @@ func _in_fight(c: Dictionary) -> bool:
 	var st: Dictionary = Session.vstate
 	if not st.get("in_combat", false):
 		return false
-	return not (st.get("fight_only", false) and Adventure.on(st) and str(c.get("team", "")) == "party" and not c.get("id", "") in st.get("order", []))
+	return not (st.get("fight_only", false) and Adventure.on(st) and str(c.get("team", "")) == "party" and not Adventure.in_fight(st, c))
 
 ## Things the creature I play can use from where it stands (a chest, door, body or weapon within 10 ft, in sight):
 ## the map frames them softly in gold, so the eye finds them (polish chat 5).
@@ -6500,7 +6500,7 @@ func _adventure_status(st: Dictionary) -> String:
 	var site: Dictionary = Adventure.site_at(st, c.pos)
 	if not site.is_empty():
 		out += "  •  %s" % str(site.name)
-	if st.in_combat and st.get("fight_only", false) and c.team == "party" and not c.id in st.order:
+	if st.in_combat and st.get("fight_only", false) and c.team == "party" and not Adventure.in_fight(st, c):
 		out += "  •  %s is outside the fight" % str(c.name)
 	return out
 

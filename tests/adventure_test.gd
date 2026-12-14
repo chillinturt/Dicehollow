@@ -19,6 +19,7 @@ func _ready() -> void:
 	_treasure()
 	_world()
 	_fights()
+	_mounted_fight()
 	_rests_and_shops()
 	_game_over()
 	_starts()
@@ -649,3 +650,56 @@ func _start_camp() -> void:
 	check(band.size() == grp.foes.size() and band.any(func(c): return str(c.name) == Adventure.camp_chief(st)), "camp: the war band is in the camp, chief and all (%d)" % band.size())
 	var cc := Adventure.site_center(st) - Vector2i(int(s.stream.ox), int(s.stream.oy))
 	check(s.objects.any(func(o): return str(o.k) == "chest" and o.get("locked", false) and Vector2(o.pos).distance_to(Vector2(cc)) <= Adventure.CAMP_R), "camp: the hoard is in the camp")
+
+# ================================================================ riding in a fight (PHB p.198)
+
+## A controlled mount moves on its rider's turn only: the fight doesn't take it for a party member outside it
+## (who would walk freely, and join with a turn of its own).
+func _mounted_fight() -> void:
+	print("== riding in a fight that starts itself")
+	_adventure_session(1)
+	var st: Dictionary = Session.state
+	var eng: CombatEngine = Session.engine
+	Session.auto_monsters = false
+	var hero: Dictionary = _pcs()[0]
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	hero.pos = Vector2i(20, 25)
+	var horse: Dictionary = eng.C(Session.add_monster("warhorse", Vector2i(21, 25)))
+	horse.team = "party"
+	check(eng.mount_up(hero, horse), "the hero is in the saddle")
+	var gob := _goblin(hero.pos + Vector2i(8, 0), "M")
+	gob.hp = 500
+	gob.max_hp = 500
+	gob.ai = false
+	for i in 3:
+		Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(st.in_combat and st.get("fight_only", false) and hero.id in st.order, "the goblin in sight starts a fight")
+	check(st.order.size() == 2 and not horse.id in st.order, "the horse gets no turn of its own (order of %d)" % st.order.size())
+	# Between the rider's turns the horse stands still.
+	st.turn = st.order.find(gob.id)
+	eng.begin_turn(gob)
+	var at: Vector2i = horse.pos
+	Session.request({"type": "move", "cid": horse.id, "to": at + Vector2i(-3, 0), "free": false})
+	check(horse.pos == at, "on the goblin's turn the horse can't be walked about")
+	Session.request({"type": "action", "cid": horse.id, "aid": "dash", "params": {}})
+	check(not horse.id in st.order, "nor does acting give it a turn")
+	# On the rider's turn it moves its speed, once.
+	st.turn = st.order.find(hero.id)
+	eng.begin_turn(hero)
+	Session.request({"type": "move", "cid": hero.id, "to": at + Vector2i(-6, 0), "free": false})
+	check(horse.pos == at + Vector2i(-6, 0) and hero.pos == horse.pos and eng.move_left(hero) == 30, "on the rider's turn it carries the rider (%d ft left)" % eng.move_left(hero))
+	at = horse.pos
+	Session.request({"type": "move", "cid": horse.id, "to": at + Vector2i(0, 3), "free": false})
+	check(horse.pos == at, "and has no free walk besides")
+	# Joining goes through the rider, and a fight saved with the extra turn is put right.
+	Session._join_initiative(horse)
+	eng.join_initiative(horse)
+	check(st.order.size() == 2 and not horse.id in st.order, "a ridden horse can't join by itself")
+	st.order.append(horse.id)
+	Session.request({"type": "set_ai", "cid": hero.id, "on": false})
+	check(st.order.size() == 2 and eng.current().id == hero.id, "an old save's extra turn for the horse is taken away")
+	st.order.erase(hero.id)
+	st.turn = 0
+	Session._join_initiative(horse)
+	check(hero.id in st.order and not horse.id in st.order, "when the pair comes into a fight, only the rider rolls initiative")
+	Session.request({"type": "dm_end_combat"})

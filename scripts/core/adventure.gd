@@ -3575,8 +3575,17 @@ static func at_inn(s: Dictionary, c: Dictionary) -> bool:
 
 # ================================================================ who sees whom, and fights that start themselves
 
+## A controlled mount has no place of its own in the order: it is in the fight when its rider is (and so can't
+## walk about freely, or join with a second turn, while the rider fights).
 static func in_fight(s: Dictionary, c: Dictionary) -> bool:
-	return s.get("in_combat", false) and str(c.get("id", "")) in s.get("order", [])
+	if not s.get("in_combat", false):
+		return false
+	var id := str(c.get("id", ""))
+	if str(c.get("rider", "")) != "" and str(c.get("mount_mode", "controlled")) == "controlled":
+		var r: Dictionary = s.combatants.get(str(c.rider), {})
+		if str(r.get("mount", "")) == id and not r.get("dead", false):
+			id = str(r.id)
+	return id in s.get("order", [])
 
 static func _awake(eng: EngineBase, c: Dictionary) -> bool:
 	return c.has("pos") and eng.alive(c) and int(c.get("hp", 0)) > 0 and not eng.is_incapacitated(c) and not eng.in_rope(c)

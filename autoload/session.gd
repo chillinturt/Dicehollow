@@ -2093,6 +2093,11 @@ func add_monster(mid: String, at: Vector2i) -> String:
 	return cid
 
 func _join_initiative(c: Dictionary) -> void:
+	# A controlled mount has no turn of its own (PHB p.198): its rider joins, and it moves on the rider's turn.
+	if engine.is_controlled_mount(c):
+		c = engine.rider_of(c)
+		if c.id in state.order:
+			return
 	c.turn = engine.new_turn(c)
 	c.init = int(Dice.roll_d20(0, c.get("tags", {}).has("halfling_lucky")).roll) + int(c.init_bonus)
 	var idx: int = state.order.size()
@@ -3385,7 +3390,7 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 ## Adventure mode: a party creature outside the fight under way (it walks freely and joins when it acts).
 func _outside_fight(c: Dictionary) -> bool:
 	return not c.is_empty() and state.in_combat and state.get("fight_only", false) and Adventure.on(state) \
-		and str(c.get("team", "")) == "party" and not c.id in state.order
+		and str(c.get("team", "")) == "party" and not Adventure.in_fight(state, c)
 
 ## The creatures a request is about: "cids" (a multi-selection) or the single "cid".
 func _targets(req: Dictionary) -> Array:
