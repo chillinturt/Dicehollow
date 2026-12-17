@@ -1492,8 +1492,8 @@ func attack_advantage(a: Dictionary, t: Dictionary, melee: bool, atk: Dictionary
 			if sworn == "" or sworn == str(t.get("id", "")): adv = true
 		elif sworn != "":
 			dis = true
-	# An unseen attacker has advantage, unless the target sees invisible things (blindsight, truesight).
-	if (has_cond(a, "invisible") and not _sees_invisible(t, a)) or a.get("hidden", false): adv = true
+	# An unseen attacker has advantage if invisible, or while hidden and not detected.
+	if (has_cond(a, "invisible") or a.get("hidden", false): adv = true
 	for cond in ["blinded", "paralyzed", "restrained", "stunned", "unconscious", "petrified"]:
 		if has_cond(t, cond): adv = true
 	if squeezed(t): adv = true   # squeezing into a smaller space (PHB p.192)
