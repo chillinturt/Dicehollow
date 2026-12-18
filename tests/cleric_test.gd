@@ -94,12 +94,13 @@ func _base() -> void:
 	give_turn(cle)
 	check(eng.execute(cle.id, "divine_intervention", {"targets": [cle.id]}), "Divine Intervention can be called on")
 	check(log_text().contains("deity answers"), "a 20th-level cleric's Divine Intervention always succeeds")
-	check(int(cle.get("di_wait", 0)) == 7, "after a success the cleric waits 7 days (long rests)")
+	check(int(cle.get("di_until", 0)) == int(eng.s.get("clock", 0)) + 7 * 14400, "after a success the cleric waits 7 days (by the game clock)")
 	eng.end_combat()
 	eng.long_rest()
-	check(int(cle.get("di_wait", 0)) == 6, "each long rest counts down the wait")
 	var di = eng.find_action(cle, "divine_intervention")
-	check(not di.get("enabled", true), "Divine Intervention can't be used again during the wait")
+	check(not di.get("enabled", true), "Divine Intervention can't be used again during the wait (a long rest isn't 7 days)")
+	eng.s.clock = int(cle.di_until)
+	check(eng.find_action(cle, "divine_intervention").get("enabled", false), "after 7 days it can be called on again")
 	# Destroy Undead thresholds.
 	cs = board([[cleric("life", 8), Vector2i(4, 6)]], [["zombie", "enemy", Vector2i(6, 6)]])
 	cs[1].save_bonus.wis = -30

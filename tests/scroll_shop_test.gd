@@ -297,6 +297,8 @@ func _reading() -> void:
 		check(eng.fix_ready(cw, "counterspell"), "a scroll of Counterspell is ready")
 		var mage := CombatantFactory.from_monster("m2", "mage")
 		mage.pos = Vector2i(14, 3)
+		# (The mage's reaction is already spent, so it can't counter the scroll's Counterspell back: PHB p.228.)
+		mage.turn["reaction"] = false
 		st.combatants[mage.id] = mage
 		var got: bool = eng._try_counterspell(mage, Data.spell("magic_missile"), 1)
 		check(got and uid_of(cw, "counterspell") == "", "it counters a 1st-level spell and is used up")

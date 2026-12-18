@@ -284,10 +284,10 @@ static func quake(eng: CombatEngine, c: Dictionary, cells: Array, dc: int) -> vo
 		var dmg := int(Dice.roll("5d6").total)
 		if saved:
 			eng.log_line("  %s dodges the falling masonry (DEX save)." % eng.nm(t))
-			eng.apply_damage(t, [{"amount": dmg / 2, "type": "bludgeoning"}], c, {"spell": true})
+			eng.apply_damage(t, [{"amount": eng.save_dmg(t, "dex", true, dmg), "type": "bludgeoning"}], c, {"spell": true})
 			continue
 		eng.log_line("  [color=#ffb347]%s is caught under the collapse: knocked prone and buried in rubble.[/color]" % eng.nm(t))
-		eng.apply_damage(t, [{"amount": dmg, "type": "bludgeoning"}], c, {"spell": true})
+		eng.apply_damage(t, [{"amount": eng.save_dmg(t, "dex", false, dmg), "type": "bludgeoning"}], c, {"spell": true})
 		if eng.alive(t) and int(t.get("hp", 0)) > 0:
 			if not eng.has_cond(t, "prone"):
 				eng.add_effect(t, {"name": "Prone", "cond": "prone", "src": t.id, "rounds": 99, "tick_cid": t.id})

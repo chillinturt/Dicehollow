@@ -3,12 +3,46 @@ extends Node
 
 var rng := RandomNumberGenerator.new()
 
+## Fixed dice for tests (combat RAW test plan): rigged[sides] = values the next dice of that size return, front
+## first; fixed[sides] = what a die of that size returns once its rigged list is empty. Both are empty in play.
+## Values are clamped to 1..sides.
+var rigged := {}
+var fixed := {}
+
 func _ready() -> void:
 	rng.randomize()
+
+## Tests: the next dice of this size come up `values`, in order.
+func rig(sides: int, values: Array) -> void:
+	if not rigged.has(sides):
+		rigged[sides] = []
+	rigged[sides].append_array(values)
+
+## Tests: every die of this size comes up `value` (0 = roll it again) once its rigged list runs out.
+func fix(sides: int, value: int) -> void:
+	if value <= 0:
+		fixed.erase(sides)
+	else:
+		fixed[sides] = value
+
+## Tests: back to real dice.
+func unrig() -> void:
+	rigged.clear()
+	fixed.clear()
+
+## Tests: how many rigged values of this size are still waiting (0 = all used).
+func rig_left(sides: int) -> int:
+	return rigged.get(sides, []).size()
 
 func d(sides: int) -> int:
 	if sides <= 1:
 		return max(sides, 0)
+	if not rigged.is_empty() or not fixed.is_empty():
+		var q: Array = rigged.get(sides, [])
+		if not q.is_empty():
+			return clampi(int(q.pop_front()), 1, sides)
+		if fixed.has(sides):
+			return clampi(int(fixed[sides]), 1, sides)
 	return rng.randi_range(1, sides)
 
 func d20() -> int:

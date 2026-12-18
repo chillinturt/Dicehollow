@@ -195,7 +195,7 @@ func _ready() -> void:
 	eng.execute(cle.id, "sp:dispel_magic", {"targets": [pal.id], "slot": 3})
 	check(not eng.has_cond(pal, "paralyzed"), "Dispel Magic ends Hold Person on an ally")
 	check(mage.conc.is_empty(), "and the enemy caster's concentration with it")
-	check(pal.effects.any(func(e): return e.get("name", "") == "Blessed"), "but leaves the ally's friendly Bless alone")
+	check(not pal.effects.any(func(e): return e.get("name", "") == "Blessed"), "and, RAW (PHB p.234: any spell on the target), the ally's own Bless too")
 
 	# ------------------------------------------------------------ Harm's max HP cut ends on a long rest
 	cs2 = board([[paladin("devotion"), Vector2i(4, 6)]], [["orc", "enemy", Vector2i(18, 6)]])

@@ -100,13 +100,11 @@ static func shackled(c: Dictionary) -> bool:
 
 ## Winter boots: ice (and snow) is no hardship: difficult ground made of it costs nothing extra.
 static func ice_ok(eng: EngineBase, p: Vector2i, mover: Dictionary) -> bool:
-	if not mover.get("tags", {}).has("winter_boots"):
-		return false
-	var g: PackedByteArray = eng.s.get("ground", PackedByteArray())
-	var i: int = p.y * int(eng.s.w) + p.x
-	if i < 0 or i >= g.size():
-		return false
-	return int(g[i]) in [12, 13]   # MapGenerator.G_SNOW, G_ICE
+	return ice_ground(eng.ground_at(p), mover)
+
+## The same for ground byte `g` (-1: none).
+static func ice_ground(g: int, mover: Dictionary) -> bool:
+	return mover.get("tags", {}).has("winter_boots") and g in [12, 13]   # MapGenerator.G_SNOW, G_ICE
 
 ## An Efficient Quiver (extradimensional, "quiver" effect) holds `e`: the arrows in it are shot from it.
 static func in_quiver(h: Dictionary, e: Dictionary) -> bool:
@@ -708,7 +706,7 @@ static func _raise_fortress(eng: CombatEngine, c: Dictionary, e: Dictionary, at:
 	for o in out_of:
 		var ok: bool = eng.saving_throw(o, "dex", 15, c, {"magic": true})
 		var dmg := int(Dice.roll("10d10").total)
-		eng.apply_damage(o, [{"amount": dmg / 2 if ok else dmg, "type": "bludgeoning"}], c, {"magic": true})
+		eng.apply_damage(o, [{"amount": eng.save_dmg(o, "dex", ok, dmg), "type": "bludgeoning"}], c, {"magic": true})
 		eng.log_line("  %s is caught in the rising walls (%s) and thrown clear." % [eng.nm(o), "half damage" if ok else "full damage"])
 	var saved: Array = []
 	for p in cells:

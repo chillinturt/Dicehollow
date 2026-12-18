@@ -693,6 +693,11 @@ static func feature_choices(features: Array, ch: Dictionary = {}) -> Array:
 		out.append({"key": "forge_blessing", "title": "Blessing of the Forge", "items": [["armor", "Armor (+1 AC, nonmagical armor)"], ["weapon", "Weapon (+1 attack and damage, first nonmagical weapon)"]], "default": "armor"})
 	if "otherworldly_glamour" in features:
 		out.append({"key": "glamour_skill", "title": "Otherworldly Glamour skill", "items": [["deception", "Deception"], ["performance", "Performance"], ["persuasion", "Persuasion"]], "default": "persuasion"})
+	# Master of Intrigue (Mastermind 3rd): two languages of your choice.
+	if "master_of_intrigue" in features:
+		var ll: Array = Crafting.LANGUAGES.filter(func(l): return l != "Common").map(func(l): return [l, l])
+		out.append({"key": "mastermind_lang_a", "title": "Master of Intrigue: first language", "items": ll, "default": str(Crafting.MASTERMIND_LANGS[0][1])})
+		out.append({"key": "mastermind_lang_b", "title": "Master of Intrigue: second language", "items": ll, "default": str(Crafting.MASTERMIND_LANGS[1][1])})
 	# Whispers of the Dead (Phantom 3rd): change it after any rest, as the ghosts whisper something new.
 	if "whispers_of_the_dead" in features:
 		var wsk: Array = Data.SKILLS.keys().map(func(k): return [k, Data.pretty(k)])

@@ -2174,7 +2174,7 @@ func _refresh_sheet() -> void:
 			"tool_exp": st.get("tool_exp", []), "features": st.features}, tid, ab))])
 	if not tl.is_empty():
 		t += "[b]Tools[/b] " + ", ".join(tl) + "\n"
-	var langs := Crafting.bg_languages(ch)
+	var langs := Crafting.languages(ch)
 	if not langs.is_empty():
 		t += "[b]Languages[/b] " + ", ".join(langs) + "\n"
 	t += "\n"

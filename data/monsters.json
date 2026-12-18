@@ -409,7 +409,8 @@
   "traits": [
    {
     "name": "Dark Devotion",
-    "desc": "Advantage on saves against being charmed or frightened."
+    "desc": "Advantage on saves against being charmed or frightened.",
+    "tag": "dark_devotion"
    }
   ],
   "actions": [
@@ -471,7 +472,8 @@
   "traits": [
    {
     "name": "Dark Devotion",
-    "desc": "Advantage on saves against being charmed or frightened."
+    "desc": "Advantage on saves against being charmed or frightened.",
+    "tag": "dark_devotion"
    },
    {
     "name": "Spellcasting",
@@ -680,7 +682,13 @@
     ]
    }
   ],
-  "bonus_actions": [],
+  "bonus_actions": [
+   {
+    "name": "Divine Eminence",
+    "kind": "divine_eminence",
+    "desc": "Spend a spell slot: melee weapon hits deal an extra 3d6 radiant until the end of the turn, +1d6 per slot level above 1st."
+   }
+  ],
   "reactions": [],
   "legendary_actions": [],
   "spellcasting": {
@@ -2178,7 +2186,7 @@
     "on_hit": {
      "save": "con",
      "dc": 10,
-     "condition": "paralyzed",
+     "except_types": ["undead"], "except_races": ["elf"], "condition": "paralyzed",
      "duration_rounds": 10,
      "save_ends": true
     }
@@ -2233,11 +2241,17 @@
   "traits": [
    {
     "name": "Stench",
-    "desc": "Creatures starting their turn within 5 ft must make a DC 10 Con save or be poisoned until the start of their next turn; success grants 24-hour immunity."
+    "desc": "Creatures starting their turn within 5 ft must make a DC 10 Con save or be poisoned until the start of their next turn; success grants 24-hour immunity.",
+    "tag": "stench",
+    "value": {
+     "dc": 10,
+     "ft": 5
+    }
    },
    {
     "name": "Turning Defiance",
-    "desc": "It and ghouls within 30 ft have advantage on saves against turn undead."
+    "desc": "It and ghouls within 30 ft have advantage on saves against turn undead.",
+    "tag": "turning_defiance"
    }
   ],
   "actions": [
@@ -2269,7 +2283,10 @@
      "dc": 10,
      "condition": "paralyzed",
      "duration_rounds": 10,
-     "save_ends": true
+     "save_ends": true,
+     "except_types": [
+      "undead"
+     ]
     }
    }
   ],
@@ -2366,7 +2383,8 @@
       "dice": "2d6+2",
       "type": "necrotic"
      }
-    ]
+    ],
+    "on_hit": {"str_drain": "1d4"}
    }
   ],
   "bonus_actions": [],
@@ -2636,6 +2654,24 @@
     "desc": "Two longsword attacks or two longbow attacks; may use Life Drain in place of one longsword attack."
    },
    {
+    "name": "Multiattack (Life Drain)",
+    "kind": "multiattack",
+    "sequence": [
+     "Life Drain",
+     "Longsword"
+    ],
+    "desc": "Life Drain in place of one longsword attack."
+   },
+   {
+    "name": "Multiattack (Longbow)",
+    "kind": "multiattack",
+    "sequence": [
+     "Longbow",
+     "Longbow"
+    ],
+    "desc": "Two longbow attacks."
+   },
+   {
     "name": "Life Drain",
     "kind": "melee",
     "to_hit": 4,
@@ -2645,7 +2681,13 @@
       "dice": "1d6+2",
       "type": "necrotic"
      }
-    ]
+    ],
+    "on_hit": {
+     "save": "con",
+     "dc": 13,
+     "drain_max_hp": true
+    },
+    "desc": "On a failed DC 13 Con save the hit point maximum drops by the damage taken, until a long rest. A maximum of 0 kills."
    },
    {
     "name": "Longsword",
@@ -2825,6 +2867,7 @@
    {
     "name": "Regeneration",
     "desc": "Regains 10 HP at the start of its turn if it has at least 1 HP and is not in sunlight or running water; radiant damage or holy water stops it for a turn.",
+    "stopped_by": ["radiant"], "not_in_sunlight": true,
     "tag": "regeneration",
     "value": 10
    },
@@ -2970,18 +3013,25 @@
     "on_hit": {
      "save": "con",
      "dc": 12,
+     "curse": "mummy_rot",
      "desc": "Mummy rot: cannot regain HP and max HP drops by 3d6 every 24 hours."
     }
    },
    {
     "name": "Dreadful Glare",
+    "magic": true,
+    "needs": "see",
+    "until": "src_next_end",
+    "paralyze_by": 5,
+    "immune_on_save": true,
+    "immune_group": "mummy",
     "kind": "save",
     "save": "wis",
     "dc": 11,
     "range": 60,
     "condition": "frightened",
     "duration_rounds": 1,
-    "desc": "One creature it can see within 60 ft is frightened until the end of the mummy's next turn; failing by 5+ also paralyzes it."
+    "desc": "One creature it can see within 60 ft: if it can see the mummy, a DC 11 Wisdom save against this magic or frightened until the end of the mummy's next turn; failing by 5 or more, it is also paralyzed as long. A creature that succeeds is immune to the Dreadful Glare of all mummies (but not mummy lords) for 24 hours."
    }
   ],
   "bonus_actions": [],
@@ -3078,6 +3128,7 @@
    },
    {
     "name": "Horrifying Visage",
+    "repeat_dis_in_sight": true,
     "kind": "save",
     "save": "wis",
     "dc": 13,
@@ -3088,11 +3139,36 @@
     "condition": "frightened",
     "save_ends": true,
     "duration_rounds": 10,
-    "desc": "Non-undead within 60 ft that can see it; a creature that saves is immune for 24 hours."
+    "desc": "Non-undead within 60 ft that can see it; a creature that saves is immune for 24 hours.",
+    "except_types": [
+     "undead"
+    ],
+    "needs": "see",
+    "immune_after": true
    },
    {
     "name": "Wail",
-    "kind": "special",
+    "kind": "save",
+    "save": "con",
+    "dc": 13,
+    "area": {
+     "shape": "emanation",
+     "size": 30
+    },
+    "damage": [
+     {
+      "dice": "3d6",
+      "type": "psychic"
+     }
+    ],
+    "drop_on_fail": true,
+    "except_types": [
+     "undead",
+     "construct"
+    ],
+    "needs": "hear",
+    "per_day": 1,
+    "not_in_sunlight": true,
     "desc": "Once per day, not in sunlight: each creature within 30 ft that can hear it makes a DC 13 Con save; on a failure it drops to 0 HP, on a success it takes 3d6 psychic. Constructs and undead are unaffected."
    }
   ],
@@ -3493,7 +3569,8 @@
        "type": "poison"
       }
      ],
-     "half_on_save": true
+     "half_on_save": true,
+     "zero_stable": true
     }
    },
    {
@@ -4550,7 +4627,13 @@
    },
    {
     "name": "Swallow",
-    "kind": "special",
+    "kind": "swallow",
+    "attack": "Bite",
+    "max_size": "medium",
+    "acid": {
+     "dice": "3d6",
+     "type": "acid"
+    },
     "desc": "Bite attack against a Medium or smaller creature it is grappling; on a hit the target is swallowed (blinded, restrained, 3d6 acid each turn)."
    }
   ],
@@ -4626,7 +4709,13 @@
    },
    {
     "name": "Swallow",
-    "kind": "special",
+    "kind": "swallow",
+    "attack": "Bite",
+    "max_size": "small",
+    "acid": {
+     "dice": "2d4",
+     "type": "acid"
+    },
     "desc": "Bite attack against a Small or smaller creature it is grappling; on a hit the target is swallowed (blinded, restrained, 2d4 acid each turn)."
    }
   ],
@@ -5457,6 +5546,7 @@
    },
    {
     "name": "Luring Song",
+    "magic": true,
     "kind": "save",
     "save": "wis",
     "dc": 11,
@@ -5692,6 +5782,18 @@
    },
    {
     "name": "Javelin",
+    "kind": "melee",
+    "to_hit": 6,
+    "reach": 5,
+    "damage": [
+     {
+      "dice": "2d6+4",
+      "type": "piercing"
+     }
+    ]
+   },
+   {
+    "name": "Thrown Javelin",
     "kind": "ranged",
     "to_hit": 6,
     "range": 30,
@@ -5789,7 +5891,14 @@
      }
     ],
     "condition": "restrained",
-    "desc": "Moves through creatures; on a failed save a creature is engulfed (restrained, can't breathe, 6d6 acid per turn; DC 12 Str to escape). On success it is pushed aside."
+    "desc": "Moves through creatures; on a failed save a creature is engulfed (restrained, can't breathe, 6d6 acid per turn; DC 12 Str to escape). On success it is pushed aside.",
+    "half_on_save": false,
+    "push_on_save": 5,
+    "engulf": {
+     "dice": "6d6",
+     "type": "acid",
+     "escape_dc": 12
+    }
    }
   ],
   "bonus_actions": [],
@@ -7013,6 +7122,7 @@
    {
     "name": "Regeneration",
     "desc": "Regains 10 HP at the start of its turn; acid or fire damage stops this for a turn. Dies only if it starts its turn at 0 HP without regenerating.",
+    "stopped_by": ["acid", "fire"],
     "tag": "regeneration",
     "value": 10
    }

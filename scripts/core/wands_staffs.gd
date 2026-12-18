@@ -486,7 +486,7 @@ static func _lightning_strike(eng: CombatEngine, c: Dictionary, cell: Vector2i) 
 	for o in _in_cells(eng, cells, c):
 		var ok: bool = eng.saving_throw(o, "dex", 17, c, {"magic": true, "dmg_type": "lightning"})
 		var amt := int(Dice.roll("9d6").total)
-		eng.apply_damage(o, [{"amount": amt / 2 if ok else amt, "type": "lightning"}], c, {"magic": true})
+		eng.apply_damage(o, [{"amount": eng.save_dmg(o, "dex", ok, amt), "type": "lightning"}], c, {"magic": true})
 
 static func _thunderclap(eng: CombatEngine, c: Dictionary) -> void:
 	eng.fx("burst", c.pos, c.pos, "#9fd8ff", [], "lightning")
@@ -529,7 +529,7 @@ static func retributive_strike(eng: CombatEngine, c: Dictionary, e: Dictionary, 
 			continue
 		var ok: bool = eng.saving_throw(o, "dex", 17, c, {"magic": true, "dmg_type": "force"})
 		var amt := mult * n
-		eng.apply_damage(o, [{"amount": amt / 2 if ok else amt, "type": "force"}], c, {"magic": true})
+		eng.apply_damage(o, [{"amount": eng.save_dmg(o, "dex", ok, amt), "type": "force"}], c, {"magic": true})
 
 # ================================================================ the Python and the Adder
 

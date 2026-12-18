@@ -317,6 +317,10 @@ func _forage() -> void:
 	FOOD._pour(c, 32)
 	var t0 := int(Session.state.clock)
 	Session.request({"type": "forage", "cid": c.id})
+	# A hero with Lucky is asked whether to spend it on a failed Survival roll: say no, so the forage goes on.
+	var q: Dictionary = Session.state.get("pending_fix", {})
+	if not q.is_empty():
+		Session.request({"type": "fix_choice", "id": q.id, "use": false})
 	check(int(Session.state.clock) - t0 >= GameCalendar.HOUR, "foraging takes an hour")
 	check(_log_has("forag"), "the log tells how it went")
 	check(FOOD.forage_dc(_eng()) == 10, "a forest is plentiful: DC 10")

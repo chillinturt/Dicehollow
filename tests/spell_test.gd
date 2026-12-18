@@ -360,7 +360,15 @@ func _ready() -> void:
 				eng._kill(cs[1], "test")
 			"self": tid = mage.id
 		var lv = maxi(1, int(sp.level)) if int(sp.level) > 0 else 0
-		var ok = eng.execute(mage.id, "sp:" + sp.id, {"targets": [tid], "cell": cs[2].pos, "slot": lv})
+		var cell: Vector2i = cs[2].pos
+		# Misty Step, Thunder Step, Far Step: "an unoccupied space" (PHB p.260; XGtE p.168, p.155).
+		if str(cb.get("special", "")) in ["misty_step", "thunder_step"]:
+			cell = Vector2i(7, 4)
+		# A spell with a pick to make first (Wish: which spell to duplicate) gets one, as the battle screen asks for it.
+		var opts := {}
+		if a.get("choices", []).size() > 0 and str(a.get("choice_key", "")) != "":
+			opts[str(a.choice_key)] = a.choices[0][0]
+		var ok = eng.execute(mage.id, "sp:" + sp.id, {"targets": [tid], "cell": cell, "slot": lv, "opts": opts})
 		if not ok:
 			refused.append(sp.id)
 		for i in 8:
@@ -681,7 +689,7 @@ func _test_tiny_servant() -> void:
 	var econ_before: Array = [int(mage.turn.action), int(mage.turn.bonus)]
 	for p in [Vector2i(3, 3), Vector2i(2, 3)]:
 		eng.execute(mage.id, "magic_stone_drop", {"cell": p})
-	check([int(mage.turn.action), int(mage.turn.bonus)] == econ_before and not mage.turn.get("interacted", false), "dropping a stone costs nothing, not even the free object interaction")
+	check([int(mage.turn.action), int(mage.turn.bonus)] == econ_before and not mage.turn.get("obj_used", false), "dropping a stone costs nothing, not even the free object interaction")
 	check(eng.execute(mage.id, "magic_stone_pickup", {"cell": Vector2i(2, 3)}), "the caster can pick a stone back up with its free interaction")
 	s1.pos = Vector2i(4, 3)
 	give_turn(s1)
@@ -776,7 +784,7 @@ func _test_stones_before_combat() -> void:
 	give_turn(guard)
 	var g1 = eng.find_action(guard, "magic_stone_give")
 	check(g1.cost == "free", "the first hand-off on a turn is the free object interaction")
-	check(eng.execute(guard.id, "magic_stone_give", {"targets": [mage.id]}) and int(guard.turn.action) == 1 and guard.turn.get("interacted", false), "handing a stone over in combat uses the interaction, not the action")
+	check(eng.execute(guard.id, "magic_stone_give", {"targets": [mage.id]}) and int(guard.turn.action) == 1 and guard.turn.get("obj_used", false), "handing a stone over in combat uses the interaction, not the action")
 	check(eng.find_action(guard, "magic_stone_give").cost == "action", "a second hand-off costs the Use an Object action")
 	check(eng.execute(guard.id, "magic_stone_give", {"targets": [mage.id]}) and int(guard.turn.action) == 0 and _stones_held(mage) == 2, "the second hand-off spends the action")
 	# --- The stones keep the spell's one-minute timer, counted on the caster's turns.

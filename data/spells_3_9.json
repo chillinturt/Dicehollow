@@ -927,9 +927,11 @@
         "size": 30
       },
       "save": "wis",
+      "sight": true,
       "effect": {
         "name": "Hypnotized",
-        "condition": "incapacitated",
+        "condition": "charmed",
+        "incap": true,
         "mods": {
           "speed_mult": 0
         },
@@ -1607,6 +1609,7 @@
             "type": "radiant"
           }
         ],
+        "evil_type": "necrotic",
         "speed_mult": 0.5
       }
     }
@@ -1996,7 +1999,7 @@
     "ritual": true,
     "duration_rounds": 14400,
     "summary": "Up to ten creatures can breathe underwater for 24 hours.",
-    "combat": null
+    "combat": {"target":"ally","max_targets":10,"effect":{"name":"Water Breathing","tag":"water_breathing","duration_rounds":14400}}
   },
   {
     "id": "water_walk",
@@ -3420,6 +3423,7 @@
     "summary": "A 60-ft wall or 20-ft ring of fire: DEX save, 5d8 fire (half) when it appears; creatures ending turns on its hot side or inside take 5d8. +1d8 per slot.",
     "combat": {
       "target": "point",
+      "special": "wall_of_fire",
       "area": {
         "shape": "wall",
         "size": 60
@@ -3670,14 +3674,13 @@
     "duration_rounds": 100,
     "summary": "30-ft aura: allies have advantage on saves against spells and take no damage when they succeed on a half-damage save.",
     "combat": {
-      "target": "ally",
-      "max_targets": 6,
-      "effect": {
-        "name": "Circle of Power",
-        "mods": {
-          "save_adv_spell": true
-        },
-        "duration_rounds": 100
+      "target": "self",
+      "aura": {
+        "radius": 30,
+        "allies_only": true,
+        "include_self": true,
+        "trigger": "none",
+        "circle_of_power": true
       }
     }
   },
@@ -4034,6 +4037,7 @@
     "summary": "Creatures you choose within 30 ft: CON save, 5d6 thunder + 5d6 radiant or necrotic and knocked prone; half and standing on save.",
     "combat": {
       "target": "self_area",
+      "special": "destructive_wave",
       "area": {
         "shape": "emanation",
         "size": 30
@@ -4298,7 +4302,10 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Remove a level of exhaustion, a charm, petrification, a curse, or an ability or HP maximum reduction (100 gp diamond dust).",
-    "combat": null
+    "combat": {
+      "target": "ally",
+      "special": "greater_restoration"
+    }
   },
   {
     "id": "hallow",
@@ -4619,12 +4626,7 @@
     "summary": "You become invisible while an illusory double of you appears and acts as you direct.",
     "combat": {
       "target": "self",
-      "effect": {
-        "name": "Mislead",
-        "condition": "invisible",
-        "mods": {},
-        "duration_rounds": 600
-      }
+      "special": "mislead"
     }
   },
   {
@@ -4643,8 +4645,8 @@
     "concentration": true,
     "ritual": false,
     "duration_rounds": 10,
-    "summary": "WIS save or you reshape a creature's memory of an event from the last 24 hours.",
-    "combat": null
+    "summary": "WIS save (advantage if you are fighting it) or charmed and incapacitated while you reshape its memory of a recent event. Ends if it takes damage or is targeted by another spell.",
+    "combat":{"target":"enemy","save":"wis","effect":{"name":"Memory Modified","condition":"charmed","incap":true,"duration_rounds":10}}
   },
   {
     "id": "negative_energy_flood",
@@ -4736,7 +4738,10 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Return a creature dead up to 10 days to life with 1 HP and a -4 penalty that fades over rests (500 gp diamond).",
-    "combat": null
+    "combat": {
+      "target": "ally_dead",
+      "special": "raise_dead"
+    }
   },
   {
     "id": "rarys_telepathic_bond",
@@ -5101,7 +5106,10 @@
     "ritual": false,
     "duration_rounds": 100,
     "summary": "An invisible, indestructible wall, dome or sphere of force that nothing physical can pass.",
-    "combat": null
+    "combat": {
+      "target": "point",
+      "special": "wall_of_force"
+    }
   },
   {
     "id": "wall_of_light",
@@ -5236,21 +5244,14 @@
     "concentration": true,
     "ritual": false,
     "duration_rounds": 100,
-    "summary": "A 100-ft wall of whirling blades: DEX save, 6d10 slashing (half) on entering or starting a turn in it; cover and difficult terrain.",
+    "summary": "A wall of whirling blades up to 100 ft long, or a ring 60 ft across: DEX save, 6d10 slashing (half) on entering or starting a turn in it; three-quarters cover and difficult terrain.",
     "combat": {
       "target": "point",
+      "special": "blade_barrier",
       "area": {
         "shape": "wall",
         "size": 100
       },
-      "save": "dex",
-      "half_on_save": true,
-      "damage": [
-        {
-          "dice": "6d10",
-          "type": "slashing"
-        }
-      ],
       "zone": {
         "trigger": "start_turn",
         "save": "dex",
@@ -5647,7 +5648,10 @@
     "ritual": false,
     "duration_rounds": 10,
     "summary": "A 10-ft barrier around you blocks spells of 5th level or lower cast from outside; +1 level blocked per slot.",
-    "combat": null
+    "combat": {
+      "target": "self",
+      "special": "globe"
+    }
   },
   {
     "id": "gravity_fissure",
@@ -6827,7 +6831,12 @@
     "ritual": false,
     "duration_rounds": 4800,
     "summary": "Step into the Ethereal Plane for up to 8 hours; +3 creatures per slot.",
-    "combat": null
+    "combat": {
+      "target": "self",
+      "special": "etherealness",
+      "max_targets": 1,
+      "targets_per_slot": 3
+    }
   },
   {
     "id": "finger_of_death",
@@ -6909,20 +6918,11 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 600,
-    "summary": "An invisible cube or cage of force traps creatures for an hour with no save; teleporting out needs a CHA save. 1,500 gp ruby dust.",
+    "summary": "An invisible box 10 ft on a side, or a cage of bars 20 ft on a side, traps creatures for an hour with no save; teleporting out needs a CHA save. 1,500 gp ruby dust, used up.",
+    "cost_gp": 1500,
     "combat": {
       "target": "point",
-      "area": {
-        "shape": "cube",
-        "size": 10
-      },
-      "effect": {
-        "name": "Caged",
-        "mods": {
-          "speed_mult": 0
-        },
-        "duration_rounds": 600
-      }
+      "special": "forcecage"
     }
   },
   {
@@ -7028,7 +7028,11 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Carry up to nine willing creatures to another plane, or banish an unwilling one with a melee spell attack and CHA save.",
-    "combat": null
+    "focus_item": "tuning_fork",
+    "combat": {
+      "target": "creature",
+      "special": "plane_shift"
+    }
   },
   {
     "id": "power_word_pain",
@@ -7251,7 +7255,11 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Teleport yourself and up to eight creatures, or an object, to a destination on the same plane; accuracy depends on familiarity.",
-    "combat": null
+    "combat": {
+      "target": "point",
+      "special": "teleport",
+      "max_targets": 9
+    }
   },
   {
     "id": "temple_of_the_gods",
@@ -7413,7 +7421,10 @@
     "ritual": false,
     "duration_rounds": 600,
     "summary": "A 10-ft sphere around you where spells and magic items stop working.",
-    "combat": null
+    "combat": {
+      "target": "self",
+      "special": "antimagic_field"
+    }
   },
   {
     "id": "antipathy_sympathy",
@@ -7630,8 +7641,14 @@
       ],
       "effect": {
         "name": "Feebleminded",
+        "tag": "feeblemind",
         "mods": {
-          "no_spells": true
+          "no_spells": true,
+          "no_items": true,
+          "score_set": {
+            "int": 1,
+            "cha": 1
+          }
         },
         "duration_rounds": 432000
       },
@@ -7900,6 +7917,7 @@
       "target": "ally",
       "effect": {
         "name": "Mind Blank",
+        "tag": "mind_blank",
         "mods": {
           "immune": [
             "psychic"
@@ -8155,6 +8173,15 @@
         "name": "Foresight",
         "mods": {
           "advantage_attack": true,
+          "no_surprise": true,
+          "check_adv": [
+            "str",
+            "dex",
+            "con",
+            "int",
+            "wis",
+            "cha"
+          ],
           "grants_disadvantage": true,
           "save_adv": [
             "str",
@@ -8265,10 +8292,10 @@
     "concentration": false,
     "ritual": false,
     "duration_rounds": 0,
-    "summary": "Divide up to 700 HP of healing among creatures in range, also curing blindness, deafness and diseases.",
+    "summary": "Divide up to 700 HP of healing among any number of creatures you can see within 60 ft, also curing blindness, deafness and diseases. No effect on undead or constructs.",
     "combat": {
       "target": "ally",
-      "max_targets": 10,
+      "max_targets": 99,
       "heal": "100",
       "special": "mass_heal"
     }
@@ -8584,7 +8611,10 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Take 1d4 + 1 turns in a row; it ends if you affect another creature.",
-    "combat": null
+    "combat": {
+      "target": "self",
+      "special": "time_stop"
+    }
   },
   {
     "id": "true_polymorph",
@@ -8628,7 +8658,10 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Restore a creature dead up to 200 years to full life with a new body if needed (25,000 gp diamonds).",
-    "combat": null
+    "combat": {
+      "target": "ally_dead",
+      "special": "true_resurrection"
+    }
   },
   {
     "id": "weird",
@@ -8686,6 +8719,9 @@
     "ritual": false,
     "duration_rounds": 0,
     "summary": "Duplicate any spell of 8th level or lower without components, or attempt a greater effect at a risk.",
-    "combat": null
+    "combat": {
+      "target": "self",
+      "special": "wish"
+    }
   }
 ]

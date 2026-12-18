@@ -511,8 +511,9 @@ func _power_and_striking() -> void:
 	check(int(hero.save_bonus.wis) == int(plain.save_bonus.wis) + 2, "+2 to saving throws")
 	var fb := _act(eng, hero, "inv:cast:%s:fireball" % uid)
 	check(not fb.is_empty() and fb.slots == [5] and int(fb.item_cost) == 5, "fireball at 5th level for 5 charges")
-	var gm := _act(eng, hero, "inv:rx:%s:n:globe_of_invulnerability" % uid)
-	check(not gm.is_empty(), "globe of invulnerability (resolved by the DM)")
+	# Combat test chat 13: Globe of Invulnerability is automated now, cast like the staff's other spells.
+	var gm := _act(eng, hero, "inv:cast:%s:globe_of_invulnerability" % uid)
+	check(not gm.is_empty() and gm.slots == [6], "globe of invulnerability (6 charges)")
 	var g := _foe(eng, "m1", "ogre", 5, 8)
 	g.hp = 300
 	g.max_hp = 300

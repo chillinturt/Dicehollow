@@ -1610,7 +1610,7 @@ static func _dump_beans(eng: CombatEngine, c: Dictionary, e: Dictionary) -> bool
 	eng.fx("burst", c.pos, c.pos, "#ff7a30", [], "fire")
 	for t in hit:
 		var ok: bool = eng.saving_throw(t, "dex", 15, {}, {"magic": true})
-		eng.apply_damage(t, [{"amount": dmg / 2 if ok else dmg, "type": "fire"}], {}, {"magic": true})
+		eng.apply_damage(t, [{"amount": eng.save_dmg(t, "dex", ok, dmg), "type": "fire"}], {}, {"magic": true})
 	return true
 
 # ================================================================ crystal balls

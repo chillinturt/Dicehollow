@@ -23,7 +23,7 @@ const THEME_CHOICES := [["stone", "Theme: Dungeon stone"], ["cave", "Theme: Cave
 	["village", "Theme: Village"], ["dwarfhold", "Theme: Dwarven hold"], ["glade", "Theme: Elven glade"], ["beach", "Theme: Coast"]]
 
 var state: Dictionary = {}
-var reach_cells: Dictionary = {}
+var reach_cells: Array = []   # squares tinted as in reach (where the mover can stop; a Spiritual Weapon's flight)
 var path_cells: Array = []
 var area_cells: Array = []
 var area_color := Color(1, 0.5, 0.2)
@@ -91,6 +91,26 @@ class GroundLayer extends Node2D:
 			draw_rect(Rect2(-m, -m, size.x * 64 + m * 2, size.y * 64 + m * 2), Color.WHITE)
 
 var ground_layer: GroundLayer
+
+## The overlay (see _draw_overlay): a child drawn just after the map itself.
+## A layer of the map drawn by one of the view's functions (_draw_mid, _draw_shade): each redraws on its own.
+class Layer extends Node2D:
+	var view
+	var fn: StringName
+	func _draw() -> void:
+		view.call(fn, self)
+
+class Overlay extends Node2D:
+	var view
+	func _draw() -> void:
+		view._draw_overlay(self)
+
+var overlay: Overlay
+var mid_layer: Layer
+var shade_layer: Layer
+## What the map itself (terrain, height, props, grid) and the light-and-fog layer were last drawn from (see redraw_changed).
+var _drawn_a := 0
+var _drawn_shade := 0
 var _ground_key := 0
 var _ground_tex: ImageTexture
 ## The index picture last sent to the shader (kept for tests: a dummy renderer can't read textures back).
@@ -104,6 +124,51 @@ func _ready() -> void:
 	ground_layer.show_behind_parent = true
 	ground_layer.visible = false
 	add_child(ground_layer)
+	mid_layer = Layer.new()
+	mid_layer.view = self
+	mid_layer.fn = &"_draw_mid"
+	add_child(mid_layer)
+	shade_layer = Layer.new()
+	shade_layer.view = self
+	shade_layer.fn = &"_draw_shade"
+	add_child(shade_layer)
+	overlay = Overlay.new()
+	overlay.view = self
+	add_child(overlay)
+
+## After a change to the game (or the fog): redraw the layers whose inputs changed. The map itself (terrain, height,
+## props, damage bars, grid) is redrawn only when what it is drawn from changed (_key_a), light and fog likewise
+## (_key_shade); the things on the map and the overlay always are. Settings and tools still call queue_redraw: all of it.
+func redraw_changed() -> void:
+	if state.is_empty() or not _door_anim.is_empty() or _key_a() != _drawn_a:
+		queue_redraw()
+		return
+	mid_layer.queue_redraw()
+	if _key_shade() != _drawn_shade:
+		shade_layer.queue_redraw()
+	overlay.queue_redraw()
+
+## Everything the map itself is drawn from (the parent _draw: background, terrain, height, props, damage bars, grid).
+func _key_a() -> int:
+	if state.is_empty():
+		return 0
+	var strm = state.get("stream", null)
+	var hk = [strm.get("ox", 0), strm.get("oy", 0), strm.get("set", {}).get("seed", 0), strm.get("home", null), strm.get("start", null), Adventure.gen(strm), Adventure.landforms_on(strm)] if strm is Dictionary else null
+	var bg_tex: Texture2D = CharacterStore.bg_texture(str(state.get("bg", "")))
+	return hash([state.w, state.h, state.get("theme", "stone"), state.cells, state.get("ground", null), state.get("props", null), state.get("objects", null),
+		str(state.get("bg", "")), bg_tex.get_instance_id() if bg_tex != null else 0, state.get("bg_top", false), bg_pixel_rect(), bg_alpha, state.get("grid_style", null),
+		hk, show_secrets, terrain_hint, aligning, align_box, TerrainArt.enabled()])
+
+## What light and fog are drawn from.
+func _key_shade() -> int:
+	if state.is_empty():
+		return 0
+	return hash([state.w, state.h, fog_dm, fog, light])
+
+## Redraw only what follows the pointer (the map under it is unchanged).
+func redraw_overlay() -> void:
+	if overlay != null:
+		overlay.queue_redraw()
 
 ## Bring the ground layer up to date with the map being drawn (only rebuilds when something it shows changed).
 func _update_ground(w: int, h: int, cov: Dictionary) -> void:
@@ -131,7 +196,7 @@ func _update_ground(w: int, h: int, cov: Dictionary) -> void:
 		ground_layer.queue_redraw()
 
 ## Lines drawn on the map (state.drawings, see Drawings), then the one being drawn.
-func _draw_drawings() -> void:
+func _draw_drawings(ci: CanvasItem) -> void:
 	for l in state.get("drawings", []):
 		var pts: Array = l.get("pts", [])
 		if pts.size() < 4:
@@ -140,12 +205,12 @@ func _draw_drawings() -> void:
 		for i in range(0, pts.size() - 1, 2):
 			pv.append(Vector2(float(pts[i]), float(pts[i + 1])) * CELL)
 		var cs := str(l.get("col", "#ffd166"))
-		draw_polyline(pv, Color(Color(cs) if Color.html_is_valid(cs) else Color("#ffd166"), 0.9), float(l.get("w", 3)), true)
+		ci.draw_polyline(pv, Color(Color(cs) if Color.html_is_valid(cs) else Color("#ffd166"), 0.9), float(l.get("w", 3)), true)
 	if draft.size() >= 2:
 		var dv := PackedVector2Array()
 		for p in draft:
 			dv.append(p * CELL)
-		draw_polyline(dv, Color(draft_color, 0.9), 3.0, true)
+		ci.draw_polyline(dv, Color(draft_color, 0.9), 3.0, true)
 
 func add_ping(cell: Vector2i, col: Color, who: String) -> void:
 	pings.append({"cell": cell, "color": col, "who": who, "t": 0.0})
@@ -199,19 +264,19 @@ func _process(delta: float) -> void:
 		shared_rulers[k].t = float(shared_rulers[k].t) + delta
 		if float(shared_rulers[k].t) >= SHARED_RULER_TIME:
 			shared_rulers.erase(k)
-	queue_redraw()
+	redraw_overlay()
 
 ## The ruler's length in feet between two cells (5 ft a square, diagonals included).
 static func ruler_feet(a: Vector2i, b: Vector2i) -> int:
 	return maxi(absi(a.x - b.x), absi(a.y - b.y)) * 5
 
-func _draw_ruler() -> void:
+func _draw_ruler(ci: CanvasItem) -> void:
 	if ruler.size() >= 2:
-		_draw_one_ruler(ruler[0], ruler[1], Color("#ffd166"), "", 1.0)
+		_draw_one_ruler(ci, ruler[0], ruler[1], Color("#ffd166"), "", 1.0)
 	for k in shared_rulers:
 		var r: Dictionary = shared_rulers[k]
 		var fade := clampf((SHARED_RULER_TIME - float(r.t)) / 0.5, 0.0, 1.0)
-		_draw_one_ruler(r.from, r.to, r.color, str(r.who), 0.75 * fade)
+		_draw_one_ruler(ci, r.from, r.to, r.color, str(r.who), 0.75 * fade)
 
 ## Someone else's ruler (Session.ruler_shared): drawn faded with their name until they put it away, or until it
 ## hasn't moved for SHARED_RULER_TIME seconds. from = (-1, -1) takes it away.
@@ -222,36 +287,36 @@ func set_shared_ruler(peer: int, from: Vector2i, to: Vector2i, who: String, col:
 		shared_rulers[peer] = {"from": from, "to": to, "who": who, "color": col, "t": 0.0}
 	queue_redraw()
 
-func _draw_one_ruler(fc: Vector2i, tc: Vector2i, col: Color, who: String, alpha: float) -> void:
+func _draw_one_ruler(ci: CanvasItem, fc: Vector2i, tc: Vector2i, col: Color, who: String, alpha: float) -> void:
 	var a := Vector2(fc) * CELL + Vector2(CELL, CELL) * 0.5
 	var b := Vector2(tc) * CELL + Vector2(CELL, CELL) * 0.5
 	col = Color(col, alpha)
-	draw_line(a, b, Color(0, 0, 0, 0.55 * alpha), 6, true)
-	draw_line(a, b, col, 3, true)
-	draw_circle(a, 7, col)
-	draw_circle(b, 7, col)
+	ci.draw_line(a, b, Color(0, 0, 0, 0.55 * alpha), 6, true)
+	ci.draw_line(a, b, col, 3, true)
+	ci.draw_circle(a, 7, col)
+	ci.draw_circle(b, 7, col)
 	var ft := ruler_feet(fc, tc)
 	var txt := ("%s: %d ft" % [who, ft]) if who != "" else "%d ft" % ft
 	var font := ThemeDB.fallback_font
 	var sz := font.get_string_size(txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 22)
 	var at := b + Vector2(14, -14)
-	draw_rect(Rect2(at - Vector2(6, sz.y - 2), sz + Vector2(12, 6)), Color(0.08, 0.06, 0.1, 0.85 * alpha))
-	draw_string(font, at, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, col)
+	ci.draw_rect(Rect2(at - Vector2(6, sz.y - 2), sz + Vector2(12, 6)), Color(0.08, 0.06, 0.1, 0.85 * alpha))
+	ci.draw_string(font, at, txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 22, col)
 
-func _draw_pings() -> void:
+func _draw_pings(ci: CanvasItem) -> void:
 	for p in pings:
 		var c := Vector2(p.cell) * CELL + Vector2(CELL, CELL) * 0.5
 		var f := float(p.t) / PING_TIME
 		var col: Color = p.color
 		for k in 3:
 			var g := fmod(f * 2.0 + k / 3.0, 1.0)
-			draw_arc(c, CELL * (0.2 + g * 1.1), 0, TAU, 40, Color(col, (1.0 - g) * (1.0 - f) * 0.95), 4)
-		draw_circle(c, CELL * 0.14, Color(col, 1.0 - f))
-		draw_string(ThemeDB.fallback_font, c + Vector2(CELL * 0.4, -CELL * 0.4), str(p.who), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 1.0 - f))
+			ci.draw_arc(c, CELL * (0.2 + g * 1.1), 0, TAU, 40, Color(col, (1.0 - g) * (1.0 - f) * 0.95), 4)
+		ci.draw_circle(c, CELL * 0.14, Color(col, 1.0 - f))
+		ci.draw_string(ThemeDB.fallback_font, c + Vector2(CELL * 0.4, -CELL * 0.4), str(p.who), HORIZONTAL_ALIGNMENT_LEFT, -1, 16, Color(1, 1, 1, 1.0 - f))
 
 func set_state(st: Dictionary) -> void:
 	state = st
-	queue_redraw()
+	redraw_changed()
 
 func cell_rect(p: Vector2i) -> Rect2:
 	return Rect2(Vector2(p) * CELL, Vector2(CELL, CELL))
@@ -311,6 +376,7 @@ func _draw_terrain_hint(cells: PackedByteArray, w: int, h: int) -> void:
 			draw_rect(r.grow(-2), Color(col, 0.45), false, 1.5)
 
 func _draw() -> void:
+	_drawn_a = _key_a()
 	if state.is_empty():
 		return
 	var w: int = state.w
@@ -416,6 +482,20 @@ func _draw() -> void:
 			draw_line(Vector2(0, y * CELL), Vector2(w * CELL, y * CELL), gcol, gw)
 	if aligning and bg_tex:
 		_draw_align_overlay(w, h)
+	# Above the map, each a child layer redrawn on its own: the things on it (zones, items, auras, NPCs, labels),
+	# then light and fog, then the overlay (what follows the pointer). A full redraw brings them all along;
+	# redraw_changed redraws only those whose inputs changed.
+	mid_layer.queue_redraw()
+	shade_layer.queue_redraw()
+	overlay.queue_redraw()
+
+## The things on the map, drawn on the mid layer `ci`: spell zones, loose items, illusory doubles, sensors, a
+## manifested mind, spiritual weapons, ropes, auras, NPCs and place names.
+func _draw_mid(ci: CanvasItem) -> void:
+	if state.is_empty():
+		return
+	var w: int = state.w
+	var h: int = state.h
 	# Spell zones.
 	for z in state.get("zones", []):
 		if z.get("hidden", false) or not z.cells.any(_shown):
@@ -423,9 +503,9 @@ func _draw() -> void:
 		var col = Color(z.get("color", "#c8a0ff"))
 		col.a = 0.28
 		for p in z.cells:
-			draw_rect(cell_rect(p), col)
+			ci.draw_rect(cell_rect(p), col)
 		if z.cells.size() > 0:
-			draw_string(ThemeDB.fallback_font, Vector2(z.cells[0]) * CELL + Vector2(4, 14), z.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 1, 1, 0.8))
+			ci.draw_string(ThemeDB.fallback_font, Vector2(z.cells[0]) * CELL + Vector2(4, 14), z.name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 1, 1, 0.8))
 	# Loose items on the ground (magic stones): small glowing pebbles, several per cell fanned out.
 	var per_cell = {}
 	for it in state.get("items", []):
@@ -435,13 +515,13 @@ func _draw() -> void:
 		var i: int = per_cell.get(k, 0)
 		per_cell[k] = i + 1
 		var cen2 = Vector2(k) * CELL + Vector2(CELL * 0.5, CELL * 0.72) + Vector2((i % 3 - 1) * 11, -(i / 3) * 10)
-		draw_circle(cen2, 9.0, Color(0.75, 0.6, 1.0, 0.25))
-		draw_circle(cen2, 5.0, Color("#8c7fa8"))
-		draw_circle(cen2 + Vector2(-1.5, -1.5), 2.2, Color("#e6dcff"))
+		ci.draw_circle(cen2, 9.0, Color(0.75, 0.6, 1.0, 0.25))
+		ci.draw_circle(cen2, 5.0, Color("#8c7fa8"))
+		ci.draw_circle(cen2 + Vector2(-1.5, -1.5), 2.2, Color("#e6dcff"))
 	# Invoke Duplicity: the cleric's illusory duplicates, drawn as faint copies of its token.
 	for cc in state.get("combatants", {}).values():
 		for e in cc.get("effects", []):
-			if str(e.get("tag", "")) != "duplicity":
+			if not str(e.get("tag", "")) in ["duplicity", "mislead"]:
 				continue
 			for q in e.get("dups", []):
 				if not q is Vector2i or not _shown(q):
@@ -449,9 +529,9 @@ func _draw() -> void:
 				var dr := cell_rect(q)
 				var dcol := Color(str(cc.get("color", "#7a5cff")))
 				dcol.a = 0.35
-				draw_circle(dr.get_center(), CELL * 0.38, dcol)
-				draw_arc(dr.get_center(), CELL * 0.38, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.8), 2)
-				draw_string(ThemeDB.fallback_font, dr.position + Vector2(3, CELL - 5), "Duplicate", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
+				ci.draw_circle(dr.get_center(), CELL * 0.38, dcol)
+				ci.draw_arc(dr.get_center(), CELL * 0.38, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.8), 2)
+				ci.draw_string(ThemeDB.fallback_font, dr.position + Vector2(3, CELL - 5), "Double" if str(e.get("tag", "")) == "mislead" else "Duplicate", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
 	# Armory chat 13: a crystal ball's invisible sensor, beside the creature it follows. Drawn for the DM and the
 	# scryer, and as a luminous orb for those whose creatures see invisible things.
 	var me := Session.my_peer()
@@ -464,19 +544,20 @@ func _draw() -> void:
 		if not (me == 1 or int(sn.owner) == me or (see_inv and _shown(sp))):
 			continue
 		var sc := cell_rect(sp).get_center() + Vector2(CELL * 0.32, -CELL * 0.32)
-		draw_circle(sc, 7.0, Color(0.8, 0.9, 1.0, 0.35))
-		draw_circle(sc, 4.0, Color(0.95, 0.98, 1.0, 0.85))
-		draw_arc(sc, 9.0, 0, TAU, 20, Color(0.7, 0.85, 1.0, 0.6), 1.5)
+		ci.draw_circle(sc, 7.0, Color(0.8, 0.9, 1.0, 0.35))
+		ci.draw_circle(sc, 4.0, Color(0.95, 0.98, 1.0, 0.85))
+		ci.draw_arc(sc, 9.0, 0, TAU, 20, Color(0.7, 0.85, 1.0, 0.6), 1.5)
 	# Manifest Mind (Order of Scribes): the spellbook's spectral mind, a pale glowing shape in its space.
 	for cc in state.get("combatants", {}).values():
 		for e in cc.get("effects", []):
 			if str(e.get("tag", "")) != "manifest_mind" or not e.get("pos", null) is Vector2i or not _shown(e.pos):
 				continue
 			var mr := cell_rect(e.pos)
-			draw_circle(mr.get_center(), CELL * 0.34, Color(0.62, 0.85, 1.0, 0.22))
-			draw_arc(mr.get_center(), CELL * 0.34, 0, TAU, 32, Color(0.75, 0.92, 1.0, 0.85), 2)
-			draw_circle(mr.get_center(), CELL * 0.12, Color(0.9, 0.97, 1.0, 0.8))
-			draw_string(ThemeDB.fallback_font, mr.position + Vector2(3, CELL - 5), "Mind", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
+			ci.draw_circle(mr.get_center(), CELL * 0.34, Color(0.62, 0.85, 1.0, 0.22))
+			ci.draw_arc(mr.get_center(), CELL * 0.34, 0, TAU, 32, Color(0.75, 0.92, 1.0, 0.85), 2)
+			ci.draw_circle(mr.get_center(), CELL * 0.12, Color(0.9, 0.97, 1.0, 0.8))
+			ci.draw_string(ThemeDB.fallback_font, mr.position + Vector2(3, CELL - 5), "Mind", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.75))
+	_draw_spirit_weapons(ci)
 	# Rope Tricks: a rope hanging from the shimmer of the entrance overhead.
 	for rp in state.get("ropes", []):
 		if not _shown(rp.pos):
@@ -487,13 +568,13 @@ func _draw() -> void:
 		for i in 9:
 			var f = i / 8.0
 			rope_pts.append(top + Vector2(sin(f * TAU * 1.5) * 3.0, 4 + f * (CELL - 30)))
-		draw_polyline(rope_pts, Color("#3a2c1a"), 5, true)
-		draw_polyline(rope_pts, Color("#d9b77a"), 2.5, true)
-		draw_set_transform(top, 0.0, Vector2(1.0, 0.45))
-		draw_circle(Vector2.ZERO, 15, Color(0.75, 0.6, 1.0, 0.22))
-		draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.9), 2)
-		draw_set_transform(Vector2.ZERO)
-		draw_string(ThemeDB.fallback_font, rr.position + Vector2(3, CELL - 5), str(rp.get("name", "Rope Trick")), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.8))
+		ci.draw_polyline(rope_pts, Color("#3a2c1a"), 5, true)
+		ci.draw_polyline(rope_pts, Color("#d9b77a"), 2.5, true)
+		ci.draw_set_transform(top, 0.0, Vector2(1.0, 0.45))
+		ci.draw_circle(Vector2.ZERO, 15, Color(0.75, 0.6, 1.0, 0.22))
+		ci.draw_arc(Vector2.ZERO, 15, 0, TAU, 32, Color(0.85, 0.75, 1.0, 0.9), 2)
+		ci.draw_set_transform(Vector2.ZERO)
+		ci.draw_string(ThemeDB.fallback_font, rr.position + Vector2(3, CELL - 5), str(rp.get("name", "Rope Trick")), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.8))
 	# Auras around casters.
 	for c in state.get("combatants", {}).values():
 		if c.get("dead", false) or not (fog.is_empty() or fog_dm or Fog.sees(fog, Session.vengine, c)):
@@ -506,63 +587,78 @@ func _draw() -> void:
 				var col2 = Color("#fff2a8") if a.has("temp_hp") else Color("#c8a0ff")
 				# Auras reach squares the grid way (diagonals 5 ft): a square around the creature.
 				var ar := Rect2(cen - Vector2(rad, rad), Vector2(rad, rad) * 2.0)
-				draw_rect(ar, Color(col2, 0.07))
-				draw_rect(ar, Color(col2, 0.5), false, 2)
-	_draw_npcs()
+				ci.draw_rect(ar, Color(col2, 0.07))
+				ci.draw_rect(ar, Color(col2, 0.5), false, 2)
+	_draw_npcs(ci)
 	if show_labels:
-		MapDecor.draw_labels(self, state.get("labels", []), Vector2.ZERO, CELL)
-	_draw_light(w, h)
-	_draw_fog(w, h)
+		MapDecor.draw_labels(ci, state.get("labels", []), Vector2.ZERO, CELL)
+
+## Light and fog, drawn on the shade layer `ci` (records what it was drawn from, see redraw_changed).
+func _draw_shade(ci: CanvasItem) -> void:
+	_drawn_shade = _key_shade()
+	if state.is_empty():
+		return
+	var w: int = state.w
+	var h: int = state.h
+	_draw_light(ci, w, h)
+	_draw_fog(ci, w, h)
+
+## The overlay: the start squares, then everything that follows the pointer (reach, range, targets, the area being
+## aimed, the move path, the hovered square), drawings, rulers and pings. Drawn on `ci` (the overlay layer).
+func _draw_overlay(ci: CanvasItem) -> void:
+	if state.is_empty():
+		return
+	var w: int = state.w
+	var h: int = state.h
 	if show_spawns:
 		for p in state.get("spawns", []):
 			var r2 = cell_rect(p)
-			draw_rect(r2.grow(-6), Color(0.3, 0.7, 1, 0.25))
-			draw_string(ThemeDB.fallback_font, r2.position + Vector2(10, 38), "START", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.6, 0.85, 1))
+			ci.draw_rect(r2.grow(-6), Color(0.3, 0.7, 1, 0.25))
+			ci.draw_string(ThemeDB.fallback_font, r2.position + Vector2(10, 38), "START", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.6, 0.85, 1))
 	# Movement range.
 	for p in reach_cells:
-		if not reach_cells[p].get("occupied", false):
-			draw_rect(cell_rect(p).grow(-2), Color(0.35, 0.65, 1.0, 0.13))
+		ci.draw_rect(cell_rect(p).grow(-2), Color(0.35, 0.65, 1.0, 0.13))
 	# Weapon/spell range: diagonals count 5 ft, so everything within range is a square around the creature.
 	if range_ft > 0:
 		var half: float = (range_ft / 5.0 + range_side * 0.5) * CELL
-		draw_rect(Rect2(range_center - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 0.85, 0.4, 0.45), false, 2)
+		ci.draw_rect(Rect2(range_center - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 0.85, 0.4, 0.45), false, 2)
 	for p in target_cells:
-		draw_rect(cell_rect(p).grow(-3), Color(1, 0.3, 0.25, 0.22))
+		ci.draw_rect(cell_rect(p).grow(-3), Color(1, 0.3, 0.25, 0.22))
 	if aim_corner != NO_CORNER and not area_cells.is_empty():
 		var ac := Vector2(aim_corner) * CELL
-		draw_circle(ac, 7.0, Color(0, 0, 0, 0.55))
-		draw_circle(ac, 5.0, Color(1, 0.75, 0.35, 0.95))
-		draw_line(ac - Vector2(12, 0), ac + Vector2(12, 0), Color(1, 0.85, 0.5, 0.8), 1.5)
-		draw_line(ac - Vector2(0, 12), ac + Vector2(0, 12), Color(1, 0.85, 0.5, 0.8), 1.5)
+		ci.draw_circle(ac, 7.0, Color(0, 0, 0, 0.55))
+		ci.draw_circle(ac, 5.0, Color(1, 0.75, 0.35, 0.95))
+		ci.draw_line(ac - Vector2(12, 0), ac + Vector2(12, 0), Color(1, 0.85, 0.5, 0.8), 1.5)
+		ci.draw_line(ac - Vector2(0, 12), ac + Vector2(0, 12), Color(1, 0.85, 0.5, 0.8), 1.5)
 	# Things in reach to use, and the one under the pointer.
 	for p in usable_cells:
 		if p != use_hover:
 			var ur := cell_rect(p).grow(-3)
-			draw_rect(ur, Color(1, 0.85, 0.45, 0.07))
-			draw_rect(ur, Color(1, 0.85, 0.45, 0.5), false, 2)
+			ci.draw_rect(ur, Color(1, 0.85, 0.45, 0.07))
+			ci.draw_rect(ur, Color(1, 0.85, 0.45, 0.5), false, 2)
 	if use_hover.x >= 0:
 		var hr := cell_rect(use_hover).grow(-2)
-		draw_rect(hr.grow(3), Color(1, 0.85, 0.45, 0.12), false, 5)
-		draw_rect(hr, Color(1, 0.88, 0.5, 0.16))
-		draw_rect(hr, Color(1, 0.88, 0.5, 0.95), false, 3)
+		ci.draw_rect(hr.grow(3), Color(1, 0.85, 0.45, 0.12), false, 5)
+		ci.draw_rect(hr, Color(1, 0.88, 0.5, 0.16))
+		ci.draw_rect(hr, Color(1, 0.88, 0.5, 0.95), false, 3)
 	# Objects the action being aimed can be used on.
 	for p in object_cells:
-		draw_rect(cell_rect(p).grow(-4), Color(1, 0.82, 0.4, 0.85), false, 3)
+		ci.draw_rect(cell_rect(p).grow(-4), Color(1, 0.82, 0.4, 0.85), false, 3)
 	for p in area_cells:
-		draw_rect(cell_rect(p), Color(area_color, 0.32))
-		draw_rect(cell_rect(p), Color(area_color, 0.6), false, 1)
+		ci.draw_rect(cell_rect(p), Color(area_color, 0.32))
+		ci.draw_rect(cell_rect(p), Color(area_color, 0.6), false, 1)
 	if path_cells.size() > 1:
 		var pts = PackedVector2Array()
 		for p in path_cells:
 			pts.append(Vector2(p) * CELL + Vector2(CELL, CELL) * 0.5)
 		var pc := Color(1, 0.4, 0.35) if path_danger else Color(1, 0.9, 0.5)
-		draw_polyline(pts, Color(pc, 0.85), 4, true)
-		draw_circle(pts[pts.size() - 1], 8, pc)
+		ci.draw_polyline(pts, Color(pc, 0.85), 4, true)
+		ci.draw_circle(pts[pts.size() - 1], 8, pc)
 	if hover.x >= 0 and hover.x < w and hover.y >= 0 and hover.y < h:
-		draw_rect(cell_rect(hover), Color(1, 1, 1, 0.5), false, 2)
-	_draw_drawings()
-	_draw_ruler()
-	_draw_pings()
+		ci.draw_rect(cell_rect(hover), Color(1, 1, 1, 0.5), false, 2)
+	_draw_drawings(ci)
+	_draw_ruler(ci)
+	_draw_pings(ci)
 
 ## NPCs (Quests): a portrait disc with a gold rim and their name, a bounty board's notices are a prop. Over
 ## their heads a ! (work on offer) or ? (a quest to hand in). Then the goals of quests under way that lie on this
@@ -635,7 +731,7 @@ func _draw_height(w: int, h: int, cells: PackedByteArray) -> void:
 			if d & 8:
 				draw_line(r.position, Vector2(r.end.x, r.position.y), rim, 4.0)
 
-func _draw_npcs() -> void:
+func _draw_npcs(ci: CanvasItem) -> void:
 	var font := ThemeDB.fallback_font
 	for o in state.get("objects", []):
 		if not o is Dictionary or not Quests.is_npc(o) or not o.get("pos", null) is Vector2i:
@@ -648,26 +744,26 @@ func _draw_npcs() -> void:
 		var a := 0.5 if secret else 1.0
 		if str(o.get("k", "")) == "npc":
 			var col := Color(str(o.get("color", "#5f6b73")))
-			draw_circle(cen + Vector2(2, 3), CELL * 0.4, Color(0, 0, 0, 0.35 * a))
+			ci.draw_circle(cen + Vector2(2, 3), CELL * 0.4, Color(0, 0, 0, 0.35 * a))
 			var tex: Texture2D = PortraitTemplates.preview(str(o.get("icon", "hood")), col, 64)
 			if tex:
-				draw_texture_rect(tex, Rect2(cen - Vector2(CELL, CELL) * 0.4, Vector2(CELL, CELL) * 0.8), false, Color(1, 1, 1, a))
+				ci.draw_texture_rect(tex, Rect2(cen - Vector2(CELL, CELL) * 0.4, Vector2(CELL, CELL) * 0.8), false, Color(1, 1, 1, a))
 			else:
-				draw_circle(cen, CELL * 0.38, Color(col, a))
-			draw_arc(cen, CELL * 0.4, 0, TAU, 40, Color(UIKit.GOLD, 0.95 * a), 3)
+				ci.draw_circle(cen, CELL * 0.38, Color(col, a))
+			ci.draw_arc(cen, CELL * 0.4, 0, TAU, 40, Color(UIKit.GOLD, 0.95 * a), 3)
 			var nm := str(o.get("name", "")).split(" ")[0]
 			var tw := font.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 			var tp := Vector2(cen.x - tw * 0.5, r.end.y + 9)
-			draw_rect(Rect2(tp + Vector2(-3, -11), Vector2(tw + 6, 14)), Color(0, 0, 0, 0.55 * a))
-			draw_string(font, tp, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 0.93, 0.75, a))
+			ci.draw_rect(Rect2(tp + Vector2(-3, -11), Vector2(tw + 6, 14)), Color(0, 0, 0, 0.55 * a))
+			ci.draw_string(font, tp, nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(1, 0.93, 0.75, a))
 		if secret:
-			draw_string(font, r.position + Vector2(3, 12), "hidden", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#c8a0ff"))
+			ci.draw_string(font, r.position + Vector2(3, 12), "hidden", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#c8a0ff"))
 		var mark := Quests.npc_mark(state, o)
 		if mark != "":
 			var mc := r.position + Vector2(CELL * 0.82, CELL * 0.08)
-			draw_circle(mc, 11, Color("#2a1f10"))
-			draw_circle(mc, 9, Color("#ffd166") if mark == "!" else Color("#8fd0ff"))
-			draw_string(font, mc + Vector2(-4 if mark == "!" else -5, 6), mark, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color("#2a1f10"))
+			ci.draw_circle(mc, 11, Color("#2a1f10"))
+			ci.draw_circle(mc, 9, Color("#ffd166") if mark == "!" else Color("#8fd0ff"))
+			ci.draw_string(font, mc + Vector2(-4 if mark == "!" else -5, 6), mark, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, Color("#2a1f10"))
 	for q in state.get("quests", []):
 		if not q is Dictionary or str(q.get("status", "")) != "active" or not str(q.get("target", {}).get("kind", "")) in ["kill", "fetch"]:
 			continue
@@ -676,9 +772,43 @@ func _draw_npcs() -> void:
 			continue
 		var c2 := cell_rect(p).get_center()
 		var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() / 400.0)
-		draw_arc(c2, CELL * (1.6 + 0.15 * pulse), 0, TAU, 48, Color(1, 0.82, 0.4, 0.55), 3)
-		draw_arc(c2, CELL * 2.4, 0, TAU, 48, Color(1, 0.82, 0.4, 0.2), 2)
-		draw_string(font, c2 + Vector2(-CELL * 0.9, -CELL * 1.7), "Quest: " + str(q.get("title", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 0.88, 0.55, 0.9))
+		ci.draw_arc(c2, CELL * (1.6 + 0.15 * pulse), 0, TAU, 48, Color(1, 0.82, 0.4, 0.55), 3)
+		ci.draw_arc(c2, CELL * 2.4, 0, TAU, 48, Color(1, 0.82, 0.4, 0.2), 2)
+		ci.draw_string(font, c2 + Vector2(-CELL * 0.9, -CELL * 1.7), "Quest: " + str(q.get("title", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 14, Color(1, 0.88, 0.55, 0.9))
+
+## Every floating spiritual weapon on the map: [{pos, color (its caster's), caster, name}]. A spell effect on its
+## caster ("wpos"), not a creature, so it has no token of its own.
+static func spirit_weapons(st: Dictionary) -> Array:
+	var out: Array = []
+	for cc in st.get("combatants", {}).values():
+		if cc.get("dead", false):
+			continue
+		for e in cc.get("effects", []):
+			if str(e.get("tag", "")) == "spiritual_weapon" and e.get("wpos", null) is Vector2i:
+				out.append({"pos": e.wpos, "color": str(cc.get("color", "#fff2a8")), "caster": str(cc.get("name", "")), "name": str(e.get("name", "Spiritual Weapon"))})
+	return out
+
+## A spiritual weapon: a pale spectral blade over a glow in its caster's colour, with a "Weapon" label.
+func _draw_spirit_weapons(ci: CanvasItem) -> void:
+	for sw in spirit_weapons(state):
+		if not _shown(sw.pos):
+			continue
+		var r := cell_rect(sw.pos)
+		var cen := r.get_center()
+		var glow := Color(sw.color)
+		ci.draw_circle(cen, CELL * 0.4, Color(glow, 0.18))
+		ci.draw_arc(cen, CELL * 0.4, 0, TAU, 32, Color(1.0, 0.95, 0.66, 0.85), 2)
+		# A sword, point up, tilted a little.
+		var up := Vector2(0.35, -1).normalized()
+		var side := Vector2(-up.y, up.x)
+		var tip := cen + up * CELL * 0.3
+		var hilt := cen - up * CELL * 0.12
+		var blade := PackedVector2Array([tip, hilt + side * 4.0, hilt - side * 4.0])
+		ci.draw_colored_polygon(blade, Color(1.0, 0.97, 0.8, 0.9))
+		ci.draw_line(hilt + side * 9.0, hilt - side * 9.0, Color(1.0, 0.85, 0.45, 0.95), 3.0)
+		ci.draw_line(hilt, cen - up * CELL * 0.24, Color(1.0, 0.85, 0.45, 0.95), 3.0)
+		ci.draw_circle(cen - up * CELL * 0.26, 2.5, Color(1.0, 0.85, 0.45, 0.95))
+		ci.draw_string(ThemeDB.fallback_font, r.position + Vector2(3, CELL - 5), "Weapon", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(1, 1, 1, 0.8))
 
 ## Whether things on cell p (zones, items, ropes) are drawn: in sight, or the DM is looking.
 func _shown(p: Vector2i) -> bool:
@@ -689,7 +819,7 @@ func _shown(p: Vector2i) -> bool:
 
 ## Fog of war over the map. Out of sight: dimmed. Never seen, with hard fog: black. The DM gets the
 ## same picture, only faint, so they can tell what the party can and can't see.
-func _draw_fog(w: int, h: int) -> void:
+func _draw_fog(ci: CanvasItem, w: int, h: int) -> void:
 	if fog.is_empty():
 		return
 	var hard: bool = fog.mode == "hard"
@@ -710,7 +840,7 @@ func _draw_fog(w: int, h: int) -> void:
 					break
 				x2 += 1
 			if shade > 0:
-				draw_rect(Rect2(x * CELL, y * CELL, (x2 - x) * CELL, CELL), black if shade == 2 else dim)
+				ci.draw_rect(Rect2(x * CELL, y * CELL, (x2 - x) * CELL, CELL), black if shade == 2 else dim)
 			x = x2
 	# A soft edge where sight ends, so the boundary doesn't look like a grid of tiles.
 	if not fog_dm:
@@ -726,10 +856,10 @@ func _draw_fog(w: int, h: int) -> void:
 					var r := cell_rect(Vector2i(x, y))
 					var band := 10.0
 					var br := Rect2(r.position + Vector2(maxf(0, d.x) * (CELL - band), maxf(0, d.y) * (CELL - band)), Vector2(float(CELL) if d.x == 0 else band, float(CELL) if d.y == 0 else band))
-					draw_rect(br, edge)
+					ci.draw_rect(br, edge)
 
 ## Darkness and dim light (Lighting): dark cells deep shadow, dim cells a lighter one. Drawn under the fog.
-func _draw_light(w: int, h: int) -> void:
+func _draw_light(ci: CanvasItem, w: int, h: int) -> void:
 	if light.size() != w * h:
 		return
 	var shades := [Color(0.02, 0.02, 0.07, 0.62), Color(0.04, 0.03, 0.10, 0.30)]
@@ -741,5 +871,5 @@ func _draw_light(w: int, h: int) -> void:
 			while x2 < w and light[y * w + x2] == lv:
 				x2 += 1
 			if lv < 2:
-				draw_rect(Rect2(x * CELL, y * CELL, (x2 - x) * CELL, CELL), shades[lv])
+				ci.draw_rect(Rect2(x * CELL, y * CELL, (x2 - x) * CELL, CELL), shades[lv])
 			x = x2

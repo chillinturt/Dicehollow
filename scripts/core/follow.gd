@@ -200,8 +200,7 @@ static func _catch_up(eng: CombatEngine, f: Dictionary, leader: Dictionary, walk
 	var trail: Array = [f.pos]
 	var start: Vector2i = walked[0]
 	if f.pos != start and eng.cheb(f.pos, start) > 1:
-		var reach = eng.reachable(f, 9999, start)
-		var way: Array = eng.path_to(f, start, reach)
+		var way: Array = eng.route(f, 9999, start).path_to(start)
 		if not way.is_empty():
 			way.pop_back()
 			trail.append_array(way)

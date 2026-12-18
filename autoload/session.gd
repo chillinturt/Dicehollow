@@ -1283,6 +1283,18 @@ func _broadcast(events: Array) -> void:
 			_plane_go(tripper, str(trip.get("to", "")), str(trip.get("how", "magic")), bool(trip.get("random", false)))
 			if not is_same(events, engine.events):
 				events.append_array(engine.events.slice(before_trip))
+	# Combat test chat 13: Teleport to a town the party has been to takes the whole party there.
+	if state.get("teleport_trip", null) is Dictionary:
+		var ttrip: Dictionary = state.teleport_trip
+		state.erase("teleport_trip")
+		if Adventure.on(state) and not state.in_combat and ttrip.get("to", null) is Vector2i:
+			var before_tp: int = engine.events.size()
+			var res_tp: Dictionary = MapStream.relocate(engine, ttrip.to)
+			_stream_apply(res_tp, engine.events, true)
+			engine.log_line("[color=#c9b8ff][b]✨ The party steps out near %s.[/b][/color]" % str(ttrip.get("town", "the town")))
+			_save_dirty = true
+			if not is_same(events, engine.events):
+				events.append_array(engine.events.slice(before_tp))
 	# Creatures that drop let go of what they hold; then, on an endless map, new ground appears where the party
 	# can see the edge (which may move everything: the events' cells move with it).
 	MapObjects.sweep(engine)
@@ -1398,6 +1410,8 @@ func _stream_apply(res: Dictionary, events: Array, quiet := false) -> Vector2i:
 		# A lair's boss (its fall clears the lair), and fortress bowmen who duck behind the wall after shooting.
 		if str(f.get("lair", "")) != "" and f.get("boss", false):
 			engine.C(cid).lair_boss = str(f.lair)
+			# At home in its lair: a boss with lair actions (an adult dragon) takes them (CombatEngine "lair actions").
+			engine.C(cid).in_lair = true
 		if f.get("ducks", false):
 			engine.C(cid).ducks = true
 		# A minor site's keepers (Sites); the bandits of a toll wait to be paid before they fight (parley).
@@ -2143,12 +2157,14 @@ func _handle(peer: int, req: Dictionary) -> void:
 	_fix_begin(func(): _handle(peer, req))
 	engine.dm_choose = not Adventure.on(state) or admin_mode   # a DM picks what a Bag of Beans grows (armory chat 13)
 	_in_handle = true
+	var memo_was := engine.memo_suspend()
 	var before: Dictionary = _undo_open
 	var seq := _undo_seq
 	_errors.begin()
 	_handle_op(peer, req)
 	var broke := _errors.end()
 	_in_handle = false
+	engine.memo_resume(memo_was)
 	engine.fix_ask = false
 	if broke > 0:
 		_roll_back(peer, req, before, seq)
@@ -2187,6 +2203,8 @@ func _fix_begin(redo: Callable) -> void:
 	engine.fix_ask = false
 	engine.fix_wait = {}
 	engine.fix_n = 0
+	var fresh := _snap_fresh
+	_snap_fresh = {}
 	if _fix_replaying:
 		_fix_replaying = false
 		engine.fix_answers = _fix_answers
@@ -2204,8 +2222,9 @@ func _fix_begin(redo: Callable) -> void:
 	_fix_redo = redo
 	if not is_server() or not engine.fix_any_manual():
 		return
-	_fix_snap = state.duplicate(true)
-	_fix_rng = {"seed": Dice.rng.seed, "state": Dice.rng.state}
+	# The copy undo has just kept is the same state: it serves here too (copies are never changed, see _state_copy).
+	_fix_snap = fresh if not fresh.is_empty() else _state_copy()
+	_fix_rng = {"seed": Dice.rng.seed, "state": Dice.rng.state, "rigged": Dice.rigged.duplicate(true)}
 	_fix_gseed = randi()
 	seed(_fix_gseed)  # the few spots that use the global random numbers replay the same way
 	engine.fix_ask = true
@@ -2221,6 +2240,7 @@ func _fix_ask_player() -> void:
 		state[k] = snap[k]
 	Dice.rng.seed = int(_fix_rng.seed)
 	Dice.rng.state = int(_fix_rng.state)
+	Dice.rigged = _fix_rng.get("rigged", {}).duplicate(true)   # tests' fixed dice replay the same way too
 	seed(_fix_gseed)
 	_fix_answers = w.answers
 	engine.events = []
@@ -2293,7 +2313,7 @@ func _init_offer_next() -> bool:
 	if state.get("init_hold", false):
 		state.erase("init_hold")
 		if not state.order.is_empty():
-			engine.begin_turn(engine.current())
+			engine.begin_first_turn()   # the lair acts first on initiative count 20
 			return true
 	return false
 
@@ -2927,6 +2947,13 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 					status.emit("None of them prepares spells.")
 					return
 				engine.log_line("[color=#c8a0ff]📖 The DM lets %s prepare spells again.[/color]" % ", ".join(names))
+		"dm_lair":
+			# A monster with lair actions is in its lair (it takes them on initiative count 20) or not.
+			if dm:
+				for t in _targets(req):
+					if t.get("lair_acts", null) is Array and not t.lair_acts.is_empty():
+						t.in_lair = bool(req.get("on", true))
+						engine.log_line("[color=#a59cb5]DM: %s is %s its lair.[/color]" % [t.name, "in" if t.in_lair else "not in"])
 		"dm_condition":
 			if dm:
 				var cond: String = req.cond
@@ -3622,7 +3649,7 @@ const UNDO_SKIP := ["undo", "undo_ask", "undo_answer", "dm_save", "dm_kick", "dm
 ## going back past them would tear the game apart, so the steps before them are dropped.
 const UNDO_BREAK := ["dm_scene_go", "dm_roster", "set_sheet"]
 const UNDO_NAMES := {"dm_hp": "hit points", "dm_set_hp": "set hit points", "dm_fall": "a fall", "dm_edit": "an edit",
-	"dm_condition": "a condition", "dm_exhaustion": "exhaustion", "dm_start_combat": "start of combat", "dm_end_combat": "end of combat",
+	"dm_condition": "a condition", "dm_lair": "a lair switch", "dm_exhaustion": "exhaustion", "dm_start_combat": "start of combat", "dm_end_combat": "end of combat",
 	"dm_next_turn": "next turn", "dm_place_monster": "a monster placed", "dm_remove": "a creature removed", "dm_cells": "terrain painted",
 	"dm_bg_rect": "map picture aligned", "dm_inspiration": "Inspiration", "dm_short_rest": "a short rest", "dm_long_rest": "a long rest",
 	"dm_finish_rest": "the end of a rest", "dm_object": "an object", "dm_team": "a side switched", "dm_hidden": "hidden or revealed",
@@ -3641,6 +3668,14 @@ func _undo_clear() -> void:
 	state.erase("undo_ask")
 	state.erase("undo")
 
+## The copy of the state a request starts from, for undo. The question-and-replay machinery (_fix_begin) uses the
+## very same copy rather than making a second one, so a copy is never changed or handed to the game as it is:
+## whoever restores one duplicates it (_undo_last, _roll_back, _fix_ask_player).
+var _snap_fresh: Dictionary = {}   # the copy _undo_mark has just made, for _fix_begin to use as well
+
+func _state_copy() -> Dictionary:
+	return state.duplicate(true)
+
 ## Before a request: keep the state it starts from.
 func _undo_mark(peer: int, req: Dictionary) -> void:
 	var typ := str(req.get("type", ""))
@@ -3657,15 +3692,17 @@ func _undo_mark(peer: int, req: Dictionary) -> void:
 		if bool(req.get("final", false)):
 			_undo[-1].erase("merge")
 		return
-	_undo_open = {"state": state.duplicate(true), "sheets": sheets.duplicate(true), "label": _undo_label(peer, req),
+	_undo_open = {"state": _state_copy(), "sheets": sheets.duplicate(true), "label": _undo_label(peer, req),
 		"peer": peer, "type": typ, "cid": str(req.get("cid", ""))}
+	_snap_fresh = _undo_open.state
 	if typ == "dm_bg_rect" and not bool(req.get("final", false)):
 		_undo_open.merge = "bg_rect"
 
 ## A monster's (or an absent player's) turn played by the AI is a step of its own.
 func _undo_mark_ai(cur: Dictionary) -> void:
-	_undo_open = {"state": state.duplicate(true), "sheets": sheets.duplicate(true), "label": "%s's turn (AI)" % str(cur.get("name", "?")),
+	_undo_open = {"state": _state_copy(), "sheets": sheets.duplicate(true), "label": "%s's turn (AI)" % str(cur.get("name", "?")),
 		"peer": 1, "type": "ai", "cid": str(cur.get("id", ""))}
+	_snap_fresh = _undo_open.state
 
 ## In _broadcast: the request is through (not waiting on a question), so its copy becomes the newest step.
 func _undo_push() -> void:
@@ -3732,7 +3769,7 @@ func _undo_last(by: String) -> bool:
 		return false
 	var step: Dictionary = _undo.pop_back()
 	var old_sheets: Dictionary = sheets
-	var snap: Dictionary = step.state
+	var snap: Dictionary = step.state.duplicate(true)   # the kept copy may also be a replay's (_state_copy): never handed out
 	# The log is history (chat lines too): it stays as it is.
 	var keep_log: Array = state.get("log", []).duplicate()
 	# The engine keeps a reference to this very dictionary, so it is refilled rather than replaced.
@@ -4180,6 +4217,7 @@ func _run_ai_now(use_resources := true, allow_move := true) -> void:
 			_undo_mark_ai(cur)
 		_fix_begin(func(): _run_ai_now(use_resources, allow_move))
 	_ai_hold = {}
+	var memo_was := engine.memo_suspend()
 	engine.events = []
 	ai.use_resources = use_resources
 	ai.allow_move = allow_move
@@ -4191,6 +4229,7 @@ func _run_ai_now(use_resources := true, allow_move := true) -> void:
 	if state.in_combat and engine.current().get("id", "") == cur.id:
 		engine.end_turn()
 	_check_victory()
+	engine.memo_resume(memo_was)
 	_broadcast(engine.events)
 	if not _in_handle:
 		engine.fix_ask = false
@@ -5920,7 +5959,8 @@ func _apply_sheet(c: Dictionary, sheet: Dictionary) -> void:
 	_sync_alignment(c, sheet)
 	var fresh := CombatantFactory.from_character(c.id, sheet, int(c.owner))
 	var keep := ["id", "name", "owner", "team", "pos", "hp", "temp_hp", "init", "turn", "effects", "conc", "death", "ai",
-		"form", "dead", "hidden", "ward", "acted", "toggles", "recharge", "summoner", "slots_used", "pact_used", "hd_used", "resources", "orphan"]
+		"form", "dead", "hidden", "ward", "acted", "toggles", "recharge", "summoner", "slots_used", "pact_used", "hd_used", "resources", "orphan",
+		"wish_stress", "wish_stress_pending", "no_wish", "wish_dup"]
 	var old_max := int(c.max_hp)
 	var old_res: Dictionary = c.get("resources", {})
 	var old_slots: Array = c.get("slots_used", [])

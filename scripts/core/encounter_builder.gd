@@ -78,10 +78,11 @@ const HABITATS := {
 const REALM_HABITATS := {
 	"underdark_upper": ["drow", "drow_elite_warrior", "duergar", "deep_gnome", "hook_horror", "myconid_adult", "grick", "carrion_crawler", "nothic",
 		"spectator", "giant_spider", "giant_wolf_spider", "phase_spider", "stirge", "gray_ooze", "ochre_jelly", "gelatinous_cube", "rust_monster",
-		"giant_rat", "swarm_of_rats", "chuul", "mimic", "bugbear", "kobold", "shadow", "ghoul", "minotaur", "salamander", "drider"],
+		"giant_rat", "swarm_of_rats", "chuul", "mimic", "bugbear", "kobold", "shadow", "ghoul", "minotaur", "salamander", "drider", "mind_flayer",
+		"drow_priestess"],
 	"underdark_lower": ["drider", "drow_elite_warrior", "hook_horror", "myconid_sovereign", "troll", "black_pudding", "chuul", "earth_elemental",
 		"fire_elemental", "salamander", "stone_giant", "ettin", "wraith", "vampire_spawn", "spectator", "nothic", "phase_spider", "basilisk",
-		"minotaur", "ghast", "giant_spider", "duergar", "drow", "young_red_dragon"],
+		"minotaur", "ghast", "giant_spider", "duergar", "drow", "young_red_dragon", "mind_flayer", "drow_priestess", "beholder", "aboleth", "vampire"],
 	# The Feywild (world generation 10, Feywild): fey and the beasts and monsters that live among them.
 	"feywild": ["sprite", "pixie", "satyr", "dryad", "blink_dog", "quickling", "redcap", "faerie_dragon_violet", "will_o_wisp", "displacer_beast",
 		"green_hag", "night_hag", "twig_blight", "awakened_shrub", "awakened_tree", "treant", "owlbear", "wolf", "dire_wolf", "giant_elk", "brown_bear",

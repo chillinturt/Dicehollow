@@ -480,7 +480,7 @@ static func clean_lamp_into(o: Dictionary, q: Dictionary) -> void:
 
 ## Whether lamp `o` gives light now.
 static func lamp_lit(o: Dictionary) -> bool:
-	return is_lamp(o) and not o.get("out", false) and int(o.get("hp", 1)) > 0 and int(o.get("bright", 0)) + int(o.get("dim", 0)) > 0
+	return int(o.get("bright", 0)) + int(o.get("dim", 0)) > 0 and is_lamp(o) and not o.get("out", false) and int(o.get("hp", 1)) > 0
 static func door_at(s: Dictionary, p: Vector2i) -> Dictionary:
 	for o in list(s):
 		if o.pos == p and is_door(o):
@@ -735,8 +735,8 @@ static func _trap_hits(eng: CombatEngine, o: Dictionary, t: Dictionary) -> void:
 	elif str(o.get("save", "")) != "":
 		var ok: bool = eng.saving_throw(t, str(o.save), int(o.get("dc", 10)), {}, {"dmg_type": dtype, "cond": str(o.get("cond", ""))})
 		hit = not ok
-		if ok:
-			mult = 0.5 if o.get("half", false) else 0.0
+		# Evasion (monk and rogue 7th) and Circle of Power: the same rule as any save for half damage.
+		mult = float(eng.save_dmg(t, str(o.save), ok, 100, o.get("half", false), o.get("magic", false) or str(o.get("preset", "")) in ["glyph", "symbol"])) / 100.0
 	if dmg != "" and mult > 0.0:
 		var amount := int(floor(Dice.roll(dmg).total * mult))
 		if amount > 0:
@@ -1144,7 +1144,11 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 	if aid == "obj_drop":
 		return drop(eng, c, true)
 	if aid.begins_with("inv:"):
-		return Inventory.execute(eng, c, a, targets, cellp)
+		# Combat test chat 14: what a magic item does is magic (an Antimagic Field suppresses it).
+		var fx_before: Dictionary = eng.effect_ids()
+		var inv_ok := Inventory.execute(eng, c, a, targets, cellp)
+		eng.mark_item_magic(c, a, fx_before)
+		return inv_ok
 	if aid == "obj_stow_held":
 		var h := held(c)
 		if str(h.get("k", "")) != "item":

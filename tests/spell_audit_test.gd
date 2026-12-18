@@ -350,8 +350,9 @@ func _tier2_control() -> void:
 	cast(cs[0], "compelled_duel", {"targets": [cs[1].id]})
 	check(eng.attack_advantage(cs[1], cs[0], true) == 0 and eng.attack_advantage(cs[1], cs[2], true) < 0, "Compelled Duel: disadvantage against anyone but the caster")
 	give_turn(cs[1])
-	var reach = eng.reachable(cs[1], 60)
-	check(not reach.has(Vector2i(14, 5)) and reach.has(Vector2i(10, 5)), "Compelled Duel: the target can't move more than 30 ft away")
+	rig_saves(cs[1], false)
+	eng.move(cs[1], Vector2i(14, 5))
+	check(eng.dist(cs[0], cs[1]) <= 30, "Compelled Duel: a failed WIS save keeps the target within 30 ft")
 	# --- Ray of Sickness: poisoned only on a failed CON save.
 	cs = board([["mage", "party", Vector2i(2, 5)], ["ogre", "enemy", Vector2i(8, 5)]])
 	tough(cs[1])
@@ -811,14 +812,14 @@ func _small_fixes() -> void:
 	check(str(cs[0].conc.get("spell", "")) == "pass_without_trace", "Pass without Trace takes concentration")
 	eng.end_concentration(cs[0], true)
 	check(eng.skill_bonus(cs[1], "stealth") == base_a, "Pass without Trace ends with its concentration")
-	# --- See Invisibility: the caster sees invisible creatures and they lose their edge against it.
+	# --- See Invisibility: the caster sees invisible creatures; the condition's attack effects stay (PHB p.291).
 	cs = board([["mage", "party", Vector2i(2, 2)], ["knight", "enemy", Vector2i(5, 2)]])
 	eng.add_effect(cs[1], {"name": "Invisible", "cond": "invisible", "src": cs[1].id, "rounds": 100, "tick_cid": cs[1].id})
 	check(not eng.can_see(cs[0], cs[1]) and eng.attack_advantage(cs[1], cs[0], true) > 0, "an invisible creature is unseen and attacks with advantage")
 	check(cast(cs[0], "see_invisibility", {}), "See Invisibility can be cast")
 	check(eng.can_see(cs[0], cs[1]), "See Invisibility: the caster sees the invisible creature")
-	check(eng.attack_advantage(cs[1], cs[0], true) <= 0, "See Invisibility: no advantage for the invisible attacker")
-	check(eng.attack_advantage(cs[0], cs[1], true) >= 0, "See Invisibility: no disadvantage attacking it")
+	check(eng.attack_advantage(cs[1], cs[0], true) > 0, "See Invisibility: the invisible attacker keeps advantage")
+	check(eng.attack_advantage(cs[0], cs[1], true) < 0, "See Invisibility: attacking it still has disadvantage")
 	# --- Remove Curse: ends curses on the creature (and the cursing caster's concentration), breaks cursed attunement.
 	cs = board([["priest", "party", Vector2i(5, 5)], ["knight", "party", Vector2i(6, 5)], ["mage", "enemy", Vector2i(9, 5)]])
 	no_counter(cs[2])

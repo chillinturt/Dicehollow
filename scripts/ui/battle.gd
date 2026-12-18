@@ -58,6 +58,7 @@ var _hurt_warned := {}   # cid -> true once "badly hurt" has sounded, until heal
 var selected_cid := ""
 var control_cid := ""
 var mode := ""              # "", "target", "paint", "place_monster", "spawn"
+var move_reach: PathFlood   # the movement preview's search (where the controlled creature can go this turn), or null
 var pending := {}
 var paint_value := 1
 var brush := 1
@@ -2357,6 +2358,15 @@ func _on_sheets_changed() -> void:
 # ================================================================ state sync & events
 
 func _on_state(events: Array) -> void:
+	# The screen catches up with the game: it only reads it, so all of it is one read-only spell (see _refresh_ui).
+	var eng_m: CombatEngine = Session.vengine
+	if eng_m != null:
+		eng_m.memo_open()
+	_on_state_in(events)
+	if eng_m != null:
+		eng_m.memo_close()
+
+func _on_state_in(events: Array) -> void:
 	# Endless map: new ground to the west / north moved everything; the view and anything still on its
 	# way to the screen move with it, so nothing seems to jump.
 	for e in events:
@@ -2449,6 +2459,14 @@ func _sync_tokens(events: Array) -> void:
 ## Fog of war for this screen. Players see what their side (or, with vision not shared, their own
 ## characters) can see; the DM sees everything, with the party's blind spots shaded, unless previewing.
 func _update_fog() -> void:
+	var eng_m: CombatEngine = Session.vengine
+	if eng_m != null:
+		eng_m.memo_open()
+	_update_fog_in()
+	if eng_m != null:
+		eng_m.memo_close()
+
+func _update_fog_in() -> void:
 	var eng: CombatEngine = Session.vengine
 	# Light and darkness, shaded on the map (see Lighting).
 	# Players see it through their characters' eyes (darkvision lifts the shade); the DM sees the true light,
@@ -2472,7 +2490,7 @@ func _update_fog() -> void:
 		map_view.fog_dm = false
 		map_view.show_secrets = false
 		map_view.terrain_hint = false
-	map_view.queue_redraw()
+	map_view.redraw_changed()   # only the layers whose inputs changed (MapView)
 	# Players lose sight of (and their selection of) a creature that slips into the fog.
 	if not fog_view.is_empty() and selected_cid != "" and not _seen(_find(selected_cid)):
 		selected_cid = ""
@@ -2887,7 +2905,17 @@ func _set_admin(on: bool) -> void:
 	_flash("Admin mode on: the DM tools are back (F1 hides them). The fog still shows the party's view; untick \"Preview the players' view\" on the Map tab to see everything." if on
 		else "Admin mode off: you see what the party sees.")
 
+## The HUD after a change. It only reads the game, so it runs as a read-only spell (EngineBase.memo_open): the light
+## map and lines of sight are worked out once for all its parts.
 func _refresh_ui() -> void:
+	var eng_m: CombatEngine = Session.vengine
+	if eng_m != null:
+		eng_m.memo_open()
+	_refresh_ui_in()
+	if eng_m != null:
+		eng_m.memo_close()
+
+func _refresh_ui_in() -> void:
 	var eng: CombatEngine = Session.vengine
 	var st: Dictionary = Session.vstate
 	# Who do I control right now?
@@ -3466,90 +3494,130 @@ func _ask_hit(p: Dictionary, picks: Dictionary, left: Array) -> void:
 	ui.add_child(pm)
 	pm.popup(Rect2i(Vector2i(ui.get_viewport().get_mouse_position()), Vector2i(300, 0)))
 
+## The initiative strip. Each place is rebuilt only when something it shows has changed (_init_sig): with dozens of
+## creatures in a fight, building every panel again after each move made the screen stutter.
+var _init_cache := {}   # id -> {"sig": Array, "node": Control}
+
 func _refresh_initiative() -> void:
-	UIKit.clear(init_row)
 	var eng: CombatEngine = Session.vengine
 	var ids: Array = Session.vstate.order if Session.vstate.in_combat else Session.vstate.combatants.keys()
 	var cur = eng.current()
 	var next_id := _next_in_order()
+	var cache := {}
+	var shown: Array = []
 	for id in ids:
 		var c = eng.C(id)
 		if c.is_empty() or (c.dead and not Session.vstate.in_combat):
 			continue
 		var is_cur: bool = not cur.is_empty() and cur.id == id
-		if not _seen(c):
-			# Out of sight in the fog of war: a place in the order, nothing more.
-			if not Session.vstate.in_combat:
-				continue
-			var up = UIKit.panel(null, Color("#2a2338") if not is_cur else Color("#4a3a68"), UIKit.GOLD if is_cur else UIKit.MUTED)
-			up.custom_minimum_size = Vector2(78, 70)
-			var ul = UIKit.lbl("?", 26, UIKit.MUTED)
-			ul.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			ul.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-			up.add_child(ul)
-			up.tooltip_text = "Something you can't see"
-			init_row.add_child(up)
+		var seen := _seen(c)
+		if not seen and not Session.vstate.in_combat:
 			continue
-		var p = UIKit.panel(null, Color("#2a2338") if not is_cur else Color("#4a3a68"), UIKit.GOLD if is_cur else (UIKit.PARTY if c.team == "party" else UIKit.ENEMY))
-		if is_cur:
-			p.add_theme_stylebox_override("panel", UIKit.sb(Color("#4a3a68"), UIKit.GOLD, 2, 8, 10))
-		p.custom_minimum_size = Vector2(78, 70)
-		var v = UIKit.vbox(0)
-		p.add_child(v)
-		if Session.vstate.in_combat:
-			# A thin top line: "NEXT" on the left for whoever goes after this turn, initiative on the right.
-			var top := UIKit.hbox(0)
-			top.custom_minimum_size = Vector2(0, 11)
-			var nx = UIKit.lbl("NEXT" if id == next_id and not is_cur else ("NOW" if is_cur else ""), 9, UIKit.GOLD)
-			nx.add_theme_constant_override("line_spacing", -4)
-			top.add_child(UIKit.expand(nx))
-			var il = UIKit.lbl(str(int(c.get("init", 0))), 9, UIKit.MUTED)
-			il.add_theme_constant_override("line_spacing", -4)
-			top.add_child(il)
-			v.add_child(top)
-		var tex = CharacterStore.portrait_texture(c.portrait)
-		var icon = MonsterIcons.for_combatant(c) if tex == null else null
-		if tex or icon:
-			var pic = TextureRect.new()
-			pic.texture = tex if tex else icon
-			if icon:
-				pic.modulate = Color(c.color).lightened(0.3)
-			pic.custom_minimum_size = Vector2(28, 28)
-			pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			v.add_child(pic)
-		else:
-			var l = UIKit.lbl(UIKit.initials(c.name), 18, Color(c.color).lightened(0.35))
-			l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
-			l.add_theme_constant_override("outline_size", 4)
-			l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			v.add_child(l)
-		# "Tamsin (Chronurgist)" fits as "Tamsin": the subclass is on the sheet and in the tooltip.
-		var nl = UIKit.lbl(str(c.name).get_slice(" (", 0).substr(0, 11), 11)
-		nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		v.add_child(nl)
-		var show_hp: bool = c.team == "party" or _dm()
-		var frac = float(maxi(c.hp, 0)) / maxf(1.0, c.max_hp)
-		v.add_child(UIKit.bar(c.hp if show_hp else frac * 100.0, c.max_hp if show_hp else 100.0, UIKit.GOOD if frac > 0.5 else (Color("#e8b84a") if frac > 0.25 else UIKit.BAD), 5))
-		if c.dead or c.death.dead:
-			p.modulate = Color(0.5, 0.5, 0.5, 0.6)
-		var cid: String = c.id
-		p.gui_input.connect(func(ev):
-			if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
-				if ev.double_click and _can_view_sheet(Session.vengine.C(cid)):
-					_open_sheet(cid)
-					return
-				selected_cid = cid
-				_center_on(cid)
-				_refresh_ui())
-		p.tooltip_text = "%s — initiative %d" % [c.name, int(c.get("init", 0))] if Session.vstate.in_combat else str(c.name)
-		if is_cur:
-			p.tooltip_text += "\nTaking its turn now"
-		elif id == next_id:
-			p.tooltip_text += "\nGoes next"
-		if _can_view_sheet(c):
-			p.tooltip_text += "\nDouble-click for the character sheet"
-		init_row.add_child(p)
+		var sig: Array = _init_sig(c, str(id), is_cur, seen, next_id)
+		var old = _init_cache.get(id)
+		var node: Control = old.node if old != null and is_instance_valid(old.node) and old.sig == sig and not cache.has(id) else null
+		if node == null:
+			node = _init_unseen(is_cur) if not seen else _init_place(c, str(id), is_cur, next_id)
+		cache[id] = {"sig": sig, "node": node}
+		shown.append(node)
+	var keep := {}
+	for n in shown:
+		keep[n] = true
+	for ch in init_row.get_children():
+		if not keep.has(ch):
+			init_row.remove_child(ch)
+			ch.queue_free()
+	for i in shown.size():
+		var n: Control = shown[i]
+		if n.get_parent() != init_row:
+			init_row.add_child(n)
+		if n.get_index() != i:
+			init_row.move_child(n, i)
+	_init_cache = cache
+
+## Everything a place in the strip shows (and its tooltip says): the same signature, the same panel.
+func _init_sig(c: Dictionary, id: String, is_cur: bool, seen: bool, next_id: String) -> Array:
+	if not seen:
+		return ["unseen", is_cur]
+	var tex = CharacterStore.portrait_texture(c.portrait)
+	var icon = MonsterIcons.for_combatant(c) if tex == null else null
+	return ["seen", is_cur, Session.vstate.in_combat, id == next_id, int(c.get("init", 0)), tex, icon, str(c.color), str(c.name), str(c.team),
+		_dm(), c.hp, c.max_hp, c.dead, c.death.dead, _can_view_sheet(c)]
+
+## Out of sight in the fog of war: a place in the order, nothing more.
+func _init_unseen(is_cur: bool) -> Control:
+	var up = UIKit.panel(null, Color("#2a2338") if not is_cur else Color("#4a3a68"), UIKit.GOLD if is_cur else UIKit.MUTED)
+	up.custom_minimum_size = Vector2(78, 70)
+	var ul = UIKit.lbl("?", 26, UIKit.MUTED)
+	ul.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ul.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	up.add_child(ul)
+	up.tooltip_text = "Something you can't see"
+	return up
+
+## One creature's place in the strip.
+func _init_place(c: Dictionary, id: String, is_cur: bool, next_id: String) -> Control:
+	var eng: CombatEngine = Session.vengine
+	var p = UIKit.panel(null, Color("#2a2338") if not is_cur else Color("#4a3a68"), UIKit.GOLD if is_cur else (UIKit.PARTY if c.team == "party" else UIKit.ENEMY))
+	if is_cur:
+		p.add_theme_stylebox_override("panel", UIKit.sb(Color("#4a3a68"), UIKit.GOLD, 2, 8, 10))
+	p.custom_minimum_size = Vector2(78, 70)
+	var v = UIKit.vbox(0)
+	p.add_child(v)
+	if Session.vstate.in_combat:
+		# A thin top line: "NEXT" on the left for whoever goes after this turn, initiative on the right.
+		var top := UIKit.hbox(0)
+		top.custom_minimum_size = Vector2(0, 11)
+		var nx = UIKit.lbl("NEXT" if id == next_id and not is_cur else ("NOW" if is_cur else ""), 9, UIKit.GOLD)
+		nx.add_theme_constant_override("line_spacing", -4)
+		top.add_child(UIKit.expand(nx))
+		var il = UIKit.lbl(str(int(c.get("init", 0))), 9, UIKit.MUTED)
+		il.add_theme_constant_override("line_spacing", -4)
+		top.add_child(il)
+		v.add_child(top)
+	var tex = CharacterStore.portrait_texture(c.portrait)
+	var icon = MonsterIcons.for_combatant(c) if tex == null else null
+	if tex or icon:
+		var pic = TextureRect.new()
+		pic.texture = tex if tex else icon
+		if icon:
+			pic.modulate = Color(c.color).lightened(0.3)
+		pic.custom_minimum_size = Vector2(28, 28)
+		pic.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		pic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		v.add_child(pic)
+	else:
+		var l = UIKit.lbl(UIKit.initials(c.name), 18, Color(c.color).lightened(0.35))
+		l.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.8))
+		l.add_theme_constant_override("outline_size", 4)
+		l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		v.add_child(l)
+	# "Tamsin (Chronurgist)" fits as "Tamsin": the subclass is on the sheet and in the tooltip.
+	var nl = UIKit.lbl(str(c.name).get_slice(" (", 0).substr(0, 11), 11)
+	nl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	v.add_child(nl)
+	var show_hp: bool = c.team == "party" or _dm()
+	var frac = float(maxi(c.hp, 0)) / maxf(1.0, c.max_hp)
+	v.add_child(UIKit.bar(c.hp if show_hp else frac * 100.0, c.max_hp if show_hp else 100.0, UIKit.GOOD if frac > 0.5 else (Color("#e8b84a") if frac > 0.25 else UIKit.BAD), 5))
+	if c.dead or c.death.dead:
+		p.modulate = Color(0.5, 0.5, 0.5, 0.6)
+	var cid: String = c.id
+	p.gui_input.connect(func(ev):
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			if ev.double_click and _can_view_sheet(Session.vengine.C(cid)):
+				_open_sheet(cid)
+				return
+			selected_cid = cid
+			_center_on(cid)
+			_refresh_ui())
+	p.tooltip_text = "%s — initiative %d" % [c.name, int(c.get("init", 0))] if Session.vstate.in_combat else str(c.name)
+	if is_cur:
+		p.tooltip_text += "\nTaking its turn now"
+	elif id == next_id:
+		p.tooltip_text += "\nGoes next"
+	if _can_view_sheet(c):
+		p.tooltip_text += "\nDouble-click for the character sheet"
+	return p
 
 ## Who acts after the current creature: the next one in the order that is still in the fight.
 func _next_in_order() -> String:
@@ -3797,12 +3865,15 @@ func _refresh_card() -> void:
 	end_btn.disabled = not (Session.vstate.in_combat and my_turn)
 	auto_btn.disabled = not (Session.vstate.in_combat and my_turn)
 
+var _hot_key = null   # what the hotbar's buttons were last built from (see _refresh_hotbar)
+
 func _refresh_hotbar() -> void:
-	UIKit.clear(hotbar)
-	UIKit.clear(hot_row)
-	UIKit.clear(phone_more_box)
 	var c = Session.vengine.C(control_cid)
 	if c.is_empty():
+		_hot_key = null
+		UIKit.clear(hotbar)
+		UIKit.clear(hot_row)
+		UIKit.clear(phone_more_box)
 		_refresh_cat_row([])
 		_set_end_glow(false)
 		if compact:
@@ -3829,6 +3900,15 @@ func _refresh_hotbar() -> void:
 	var arrows: bool = _hint_arrows and Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c)
 	var arrowed := false
 	end_btn.text = "End Turn  ◀" if arrows else "End Turn"
+	# The same buttons as last time (the same actions, with the same names, costs, states and reasons): kept as
+	# they are. Rebuilding them is most of a refresh while the monsters take their turns.
+	var hk = null if compact else [control_cid, shown, plan.more, hot_more, arrows]
+	if hk != null and hk == _hot_key and hotbar.get_child_count() > 0:
+		return
+	_hot_key = hk
+	UIKit.clear(hotbar)
+	UIKit.clear(hot_row)
+	UIKit.clear(phone_more_box)
 	if compact:
 		_refresh_phone_bar(actions, arrows)
 		return
@@ -3897,7 +3977,8 @@ func _refresh_cat_row(actions: Array) -> void:
 func _hot_button(a: Dictionary, n: int) -> Button:
 	var cat: String = a.cat
 	var txt: String = a.name
-	if cat == "spell":
+	# (A spell's repeat action, "rp:" such as Call Lightning's next bolt, has no level of its own: no mark.)
+	if cat == "spell" and a.has("level"):
 		txt = ("◇ " if int(a.level) == 0 else "L%d " % int(a.level)) + txt
 	if a.cost == "bonus": txt += "  ◐"
 	if a.kind == "toggle":
@@ -3958,7 +4039,7 @@ func _press_entry(e: Dictionary) -> void:
 		_on_action_pressed(e.pick)
 		return
 	var on: Array = e.variants.filter(func(v): return v.enabled)
-	if str(e.id) == "help":
+	if str(e.id) in ["help", "help_bonus"]:
 		var fits: Array = on.filter(func(v): return _help_fits(v))
 		if fits.size() == 1:
 			_on_action_pressed(fits[0])
@@ -3981,15 +4062,17 @@ func _choose_variant(e: Dictionary, vs: Array, title: String) -> void:
 				_on_action_pressed(v)
 				return)
 
-## Can this form of Help be used right now: an enemy within 5 ft to distract, or an ally within 5 ft to help?
+## Can this form of Help be used right now: an enemy in reach to distract (5 ft, or 30 ft with Master of Tactics),
+## or an ally within 5 ft to help?
 func _help_fits(v: Dictionary) -> bool:
 	var eng: CombatEngine = Session.vengine
 	var c: Dictionary = eng.C(control_cid)
 	if c.is_empty():
 		return false
-	if str(v.id) == "help":
-		return eng.enemies_of(c).any(func(o): return eng.alive(o) and eng.dist(c, o) <= 5)
-	return eng.allies_of(c, false).any(func(o): return eng.alive(o) and eng.dist(c, o) <= 5)
+	var rng: int = maxi(5, int(v.get("range", 5)))
+	if str(v.id) in ["help", "b_help"]:
+		return eng.enemies_of(c).any(func(o): return eng.alive(o) and eng.dist(c, o) <= rng)
+	return eng.allies_of(c, false).any(func(o): return eng.alive(o) and o.id != c.id and eng.dist(c, o) <= rng)
 
 ## True in a run of one of the res://tests/ scenes (nothing is written to the player's settings).
 func _test_run() -> bool:
@@ -4037,12 +4120,22 @@ func _sel_req(req: Dictionary) -> Dictionary:
 	req.cids = _selection()
 	return req
 
+var _inspect_idle = null   # what the "nothing selected" inspect panel was built for (see _refresh_inspect)
+
 func _refresh_inspect() -> void:
 	# Don't rebuild under the DM's fingers while they are typing a number or a name.
 	var fo = get_viewport().gui_get_focus_owner()
 	if fo != null and inspect_box.is_ancestor_of(fo) and (fo is LineEdit or fo is SpinBox or fo is TextEdit) and _inspect_key == _selection_key():
 		return
 	_inspect_key = _selection_key()
+	# Nothing selected: the hint and the guide, which only change with who is looking and the tips setting. Kept
+	# as they are when those haven't changed (rebuilding the guide's text is most of this refresh).
+	var idle_key = null
+	if _find(selected_cid).is_empty() and not (_dm() and sel_obj.x >= 0):
+		idle_key = [_dm(), _tips_on(), compact or OS.has_feature("mobile")]
+		if idle_key == _inspect_idle and inspect_box.get_child_count() > 0:
+			return
+	_inspect_idle = idle_key
 	UIKit.clear(inspect_box)
 	# Long names, summaries and check boxes wrap inside the column instead of widening it.
 	_wrap_texts.call_deferred(inspect_box)
@@ -4184,6 +4277,12 @@ func _refresh_inspect() -> void:
 	rs.prefix = "rd"
 	h2.add_child(rs)
 	box.add_child(h2)
+	# A monster with lair actions (an adult dragon, a mummy lord): is it in its lair?
+	if sel.size() == 1 and c.get("lair_acts", null) is Array and not c.lair_acts.is_empty():
+		var lair_on: bool = c.get("in_lair", false)
+		box.add_child(UIKit.btn("🏰 In its lair: %s" % ("yes" if lair_on else "no"), func(): Session.request(_sel_req({"type": "dm_lair", "on": not lair_on})),
+			"In its lair it takes a lair action on initiative count 20 each round (losing ties): %s. Run by the game, it picks one itself; run by you, you're asked which." \
+				% ", ".join(c.lair_acts.map(func(la): return str(la.get("name", "?"))))))
 	var h3 = UIKit.hbox(4)
 	h3.add_child(UIKit.lbl("Exhaustion %d" % eng.exhaustion(c), 13, UIKit.MUTED))
 	h3.add_child(UIKit.btn("＋", func(): Session.request(_sel_req({"type": "dm_exhaustion", "delta": 1})), "Add a level of exhaustion"))
@@ -4861,7 +4960,8 @@ func _remove_selected() -> void:
 func _refresh_highlights() -> void:
 	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
-	map_view.reach_cells = {}
+	map_view.reach_cells = []
+	move_reach = null
 	map_view.path_cells = []
 	map_view.area_cells = []
 	map_view.target_cells = []
@@ -4875,13 +4975,19 @@ func _refresh_highlights() -> void:
 		tk.is_targetable = false
 		tk.queue_redraw()
 	if c.is_empty():
-		map_view.queue_redraw()
+		map_view.redraw_overlay()
 		return
 	if mode == "target":
 		var a: Dictionary = pending.action
 		map_view.range_center = eng.center_of(c) * CELL
 		map_view.range_side = int(sqrt(eng.occupied_cells(c).size()))
 		map_view.range_ft = int(a.range)
+		# Spiritual Weapon: its reach is measured from where it floats; the squares it can fly to are lit up.
+		if a.get("via_weapon", false) and eng.sw_pos(c).x >= 0:
+			map_view.range_center = (Vector2(eng.sw_pos(c)) + Vector2(0.5, 0.5)) * CELL
+			map_view.range_side = 1
+			if a.target == "point":
+				map_view.reach_cells = eng.sw_reach(c).keys()
 		for o in Session.vstate.combatants.values():
 			if _valid_target(c, a, o):
 				tokens[o.id].is_targetable = true
@@ -4890,8 +4996,10 @@ func _refresh_highlights() -> void:
 				if Fog.cell_visible(fog_view, eng, ob.pos):
 					map_view.object_cells.append(ob.pos)
 	elif mode == "" and Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c):
-		map_view.reach_cells = eng.reachable(c, eng.move_budget(c))
-	map_view.queue_redraw()
+		# The search itself, not reachable()'s Dictionary: building that took about a third of the time.
+		move_reach = eng.flood(c, eng.move_budget(c))
+		map_view.reach_cells = move_reach.stop_cells()
+	map_view.redraw_overlay()
 
 func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 	var eng: CombatEngine = Session.vengine
@@ -4911,6 +5019,9 @@ func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 			if not eng.alive(o): return false
 		_:
 			return false
+	# Spiritual Weapon: the floating weapon has to reach the creature (it flies 20 ft, then strikes within 5 ft).
+	if a.get("via_weapon", false):
+		return eng.sw_strike_spot(c, o).x >= 0
 	# Manifest Mind (Order of Scribes): a wizard spell can reach from the spectral mind's space.
 	var via_mind: bool = a.get("kind", "") == "spell" and o.id != c.id and eng._cast_from_mind(c, a, o.pos, o)
 	if int(a.range) > 0 and eng.dist(c, o) > int(a.range) and not via_mind:
@@ -4920,7 +5031,16 @@ func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 		return false
 	return o.id == c.id or eng.los(c, o) or via_mind
 
+## The pointer over `cell`: the move path, the area or the target under it, and the tip (read-only, see _refresh_ui).
 func _preview_at(cell: Vector2i) -> void:
+	var eng_m: CombatEngine = Session.vengine
+	if eng_m != null:
+		eng_m.memo_open()
+	_preview_at_in(cell)
+	if eng_m != null:
+		eng_m.memo_close()
+
+func _preview_at_in(cell: Vector2i) -> void:
 	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
 	map_view.hover = cell
@@ -4935,10 +5055,10 @@ func _preview_at(cell: Vector2i) -> void:
 		var oc = _creature_at_pointer(cell)
 		if not oc.is_empty():
 			_show_tip(_creature_tip(oc))
-		map_view.queue_redraw()
+		map_view.redraw_overlay()
 		return
 	if c.is_empty():
-		map_view.queue_redraw()
+		map_view.redraw_overlay()
 		return
 	if mode == "aim_light":
 		map_view.area_cells = Lighting.beam_cells(eng, c, cell)
@@ -4967,6 +5087,11 @@ func _preview_at(cell: Vector2i) -> void:
 				map_view.area_cells = [cell]
 			if a.target == "point" and int(a.range) > 0 and eng.dist_to_point(c, pt, area) > int(a.range) and not a.get("no_los", false) and not (a.get("kind", "") == "spell" and eng._cast_from_mind(c, a, cell, {})):
 				_show_tip("[color=#ff9c8f]Out of range[/color] (%d ft max)" % int(a.range), UIKit.BAD)
+			elif a.target == "point" and a.get("via_weapon", false):
+				if eng.sw_reach(c).has(cell) and cell != eng.sw_pos(c):
+					_show_tip("[b]%s[/b]\nThe weapon flies here (%d ft)." % [_bb(a.name), int(eng.sw_reach(c)[cell])])
+				else:
+					_show_tip("[color=#ff9c8f]Too far[/color]: the weapon flies only 20 ft, and not through walls", UIKit.BAD)
 		elif a.target == "object":
 			var ob: Dictionary = MapObjects.target_at(eng, c, a, cell) if Fog.cell_visible(fog_view, eng, cell) else {}
 			if ob.is_empty():
@@ -4994,18 +5119,21 @@ func _preview_at(cell: Vector2i) -> void:
 					_show_tip("[color=#ff9c8f]Not a valid target[/color] for %s" % _bb(a.name), UIKit.BAD)
 	elif mode == "":
 		var o2 = _creature_at_pointer(cell)
-		var reach: Dictionary = map_view.reach_cells
+		var reach: PathFlood = move_reach
+		var in_reach: bool = reach != null and reach.has(cell)
 		var obj_here: Array = MapObjects.at(Session.vstate, cell) if Fog.cell_visible(fog_view, eng, cell) else []
 		# Traps and secret doors nobody has found stay secret (the DM sees them unless previewing the party's view).
 		obj_here = obj_here.filter(func(ob): return not MapObjects.hidden(ob) or (_dm() and not fog_preview))
 		if not o2.is_empty():
 			_show_tip(_creature_tip(o2))
-		elif not obj_here.is_empty() and not (Session.vstate.in_combat and reach.has(cell)):
+		elif not obj_here.is_empty() and not (Session.vstate.in_combat and in_reach):
 			_show_tip(MapObjects.tip(obj_here[0], _dm()) + ("\n[color=#a59cb5]Click to use it · right-click for every option[/color]" if _tips_on() else ""))
-		elif Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and reach.has(cell) and not reach[cell].get("occupied", false):
-			var path: Array = eng.path_to(c, cell, reach)
+		elif _spirit_weapon_tip(cell) != "" and not (Session.vstate.in_combat and in_reach):
+			_show_tip(_spirit_weapon_tip(cell))
+		elif Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and in_reach and not reach.occupied_at(cell):
+			var path: Array = reach.path_to(cell)
 			map_view.path_cells = [c.pos] + path
-			var cost := int(reach[cell].cost)
+			var cost := reach.cost_at(cell)
 			var txt := "Move %d ft  ·  %d ft left after" % [cost, maxi(0, eng.move_budget(c) - cost)]
 			# Leaving an enemy's reach provokes an opportunity attack: say so before the click.
 			var threats: Array = eng.opportunity_threats(c, path).filter(_seen)
@@ -5026,13 +5154,23 @@ func _preview_at(cell: Vector2i) -> void:
 	elif mode == "paint" or mode == "spawn" or mode == "place_monster" or mode == "place_object" or mode == "pick_object":
 		map_view.area_cells = _brush_cells(cell) if mode == "paint" else [cell]
 		map_view.area_color = Color(0.6, 0.8, 1.0)
-	map_view.queue_redraw()
+	map_view.redraw_overlay()
+
+## The hover text for a floating spiritual weapon on `cell` ("" when there is none, or it is out of sight).
+func _spirit_weapon_tip(cell: Vector2i) -> String:
+	if not Fog.cell_visible(fog_view, Session.vengine, cell):
+		return ""
+	for sw in MapViewScript.spirit_weapons(Session.vstate):
+		if sw.pos == cell:
+			return "[b]Spiritual Weapon[/b] (%s's)\n[color=#a59cb5]A floating spectral weapon, not a creature. On its caster's turn, a bonus action: it flies up to 20 ft and strikes a creature within 5 ft of it.[/color]" % _bb(sw.caster)
+	return ""
 
 func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
 	var eng: CombatEngine = Session.vengine
 	if a.kind == "weapon" or a.has("atk"):
 		var atk: Dictionary = a.atk
-		var od: Dictionary = eng.attack_odds(c, o, atk)
+		# Spiritual Weapon strikes from the square beside the target it flies to.
+		var od: Dictionary = eng.attack_odds_from(c, eng.sw_strike_spot(c, o), o, atk, {"spell": true}) if a.get("via_weapon", false) else eng.attack_odds(c, o, atk)
 		var p: float = od.p
 		var dmg = 0.0
 		for d in atk.damage:
@@ -5045,7 +5183,9 @@ func _target_tip(c: Dictionary, a: Dictionary, o: Dictionary) -> String:
 		var cb = sp.get("combat", null)
 		if cb is Dictionary:
 			if cb.get("attack", null) != null:
-				var od2: Dictionary = eng.attack_odds(c, o, {"to_hit": int(a.spell_attack), "melee": cb.attack == "melee", "range": int(sp.range)}, {"spell": true})
+				var atk2 := {"to_hit": int(a.spell_attack), "melee": cb.attack == "melee", "range": int(sp.range)}
+				# Spiritual Weapon appears beside the creature and strikes from there.
+				var od2: Dictionary = eng.attack_odds_from(c, eng.sw_cast_spot(c, o), o, atk2, {"spell": true}) if str(cb.get("special", "")) == "spiritual_weapon" else eng.attack_odds(c, o, atk2, {"spell": true})
 				var p2: float = od2.p
 				return "[b]%s[/b] → %s\n%s%s%s%s" % [_bb(sp.name), _bb(o.name), _odds("Hit chance", p2), _adv_txt(od2.adv), _odds_notes(od2), _odds_word(p2)] + _light_note(c, o)
 			if cb.get("save", null) != null:
@@ -5281,33 +5421,10 @@ func _resume_action(a: Dictionary, choice: Dictionary) -> void:
 	if mode != "target":
 		pending = {}
 
+## The damage types to offer for a spell (Chromatic Orb, Dragon's Breath, an element to pick, the Awakened Spellbook):
+## the engine's list, which it also checks the pick against.
 func _dtype_options(c: Dictionary, a: Dictionary, slot: int) -> Array:
-	var sp = Data.spell(a.spell)
-	var cb = sp.get("combat", null)
-	if sp.id == "dragons_breath":
-		return ["acid", "cold", "fire", "lightning", "poison"]
-	# Spells that let the caster pick an element (Protection from Energy, Elemental Weapon, Fire Shield...).
-	if cb is Dictionary and cb.get("choose_type", []).size() > 1:
-		return cb.choose_type
-	if not cb is Dictionary or cb.get("damage", []).is_empty():
-		return []
-	if sp.id == "chromatic_orb":
-		return ["acid", "cold", "fire", "lightning", "poison", "thunder"]
-	if c.features.has("awakened_spellbook") and a.get("class", "") == "wizard" and slot > 0 and int(a.get("ritual", 0)) == 0:
-		var types: Array = [cb.damage[0].type]
-		for e in c.casting:
-			if e["class"] != "wizard":
-				continue
-			# Awakened Spellbook draws on any spell in the book, prepared or not.
-			for sid in e.get("spellbook", e.spells):
-				var o = Data.spell(sid)
-				var oc = o.get("combat", null)
-				if int(o.get("level", 0)) == slot and oc is Dictionary:
-					for d in oc.get("damage", []):
-						if not d.type in types:
-							types.append(d.type)
-		return types
-	return []
+	return Session.vengine.dtype_options(c, a, slot)
 
 func _max_targets(a: Dictionary) -> int:
 	var n = int(a.get("max_targets", 1)) + int(a.get("targets_per_slot", 0)) * maxi(0, int(pending.get("slot", 0)) - int(a.get("level", 0)))
@@ -5374,7 +5491,7 @@ func _set_mode(m: String) -> void:
 			var a: Dictionary = pending.action
 			var mx = _max_targets(a)
 			pending.max = mx
-			var what = "a point" if a.target in ["point", "self_area"] else ("up to %d targets" % mx if mx > 1 else "a target")
+			var what = "a point" if a.target in ["point", "self_area"] else (("any number of targets" if mx >= 99 else "up to %d targets" % mx) if mx > 1 else "a target")
 			if a.target == "object":
 				what = "an object (outlined in gold)"
 				mx = 1

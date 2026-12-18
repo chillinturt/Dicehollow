@@ -28,6 +28,7 @@ const AMBIENTS := ["bright", "daylight", "dim", "dark"]
 const LABELS := {"bright": "Bright light", "daylight": "Daylight (direct sunlight)", "dim": "Dim light", "dark": "Darkness"}
 
 static var _cache := {}
+static var _sense_re := {}   # compiled "<sense> <feet>" patterns (sense_ft)
 
 static func ambient_name(s: Dictionary) -> String:
 	var a := str(s.get("light", "bright"))
@@ -56,8 +57,11 @@ static func senses_text(c: Dictionary) -> String:
 
 ## The best range in feet of `sense` (darkvision, blindsight, truesight...), 0 without it.
 static func sense_ft(c: Dictionary, sense: String) -> int:
-	var re := RegEx.new()
-	re.compile(sense + "\\s*(\\d+)")
+	var re: RegEx = _sense_re.get(sense, null)
+	if re == null:
+		re = RegEx.new()
+		re.compile(sense + "\\s*(\\d+)")
+		_sense_re[sense] = re
 	var best := 0
 	for m in re.search_all(senses_text(c)):
 		best = maxi(best, int(m.get_string(1)))
@@ -84,14 +88,25 @@ static func devils_sight(c: Dictionary) -> bool:
 static func sources(eng: EngineBase) -> Array:
 	var out: Array = []
 	for c in eng.all_combatants():
-		if not eng.alive(c) or not c.has("pos") or eng.rope_space(c) != "":
+		if not c.has("pos"):
+			continue
+		# (What it carries is looked at first: most creatures have no light, and whether they are alive and here
+		# is asked only of those that do.)
+		var srcs: Array = Inventory.light_sources(c)
+		if srcs.is_empty() and not c.get("effects", []).any(func(e): return e.get("tag", "") == "manifest_mind"):
+			continue
+		if not eng.alive(c) or eng.rope_space(c) != "":
 			continue
 		var f = c.get("facing", [1, 0])
 		var dir := Vector2i(int(f[0]), int(f[1])) if f is Array and f.size() == 2 and (int(f[0]) != 0 or int(f[1]) != 0) else Vector2i(1, 0)
-		for src in Inventory.light_sources(c):
+		for src in srcs:
 			out.append({"pos": c.pos, "cells": eng.occupied_cells(c), "ft": int(src.ft), "bright": int(src.get("bright", int(src.ft) / 2)),
 				"cone": bool(src.get("cone", false)), "dir": dir, "spell": str(src.get("spell", "")), "level": int(src.get("level", 0)),
 				"owner": c.id, "eid": str(src.get("eid", ""))})
+		# Manifest Mind (Order of Scribes): the spectral mind sheds dim light in a 10-ft radius where it hovers.
+		for e in c.get("effects", []):
+			if e.get("tag", "") == "manifest_mind" and e.get("pos", null) is Vector2i:
+				out.append({"pos": e.pos, "cells": [e.pos], "ft": 10, "bright": 0, "cone": false, "dir": Vector2i(1, 0), "spell": "", "level": 0, "owner": c.id})
 	for z in eng.s.get("zones", []):
 		var li = z.get("data", {}).get("light", null)
 		if not li is Dictionary or not z.get("center", null) is Vector2i:
@@ -128,6 +143,39 @@ static func magic_dark_mask(eng: EngineBase) -> PackedByteArray:
 ## {"grid": light level of every cell (ambient + sources, magical darkness 0), "lit": light from sources alone,
 ## "magic": magical darkness mask}. Cached on everything that can change it.
 static func maps(eng: EngineBase) -> Dictionary:
+	# Inside a read-only spell (EngineBase.memo_open) only the acting creature's square can change: the map is
+	# reused while the creatures that carry lights stand where they stood.
+	if eng.memo_depth > 0:
+		var sk := _scope_key(eng)
+		var kept = eng.memo.get(sk)
+		if kept != null:
+			if EngineBase.memo_check:
+				EngineBase.memo_verify("light map", kept, _maps(eng))
+			return kept
+		var made := _maps(eng)
+		eng.memo[sk] = made
+		return made
+	return _maps(eng)
+
+## What the light map depends on that may change inside a read-only spell: the squares and facing of the
+## creatures that carry a light (worked out once per spell; nothing else changes in one).
+static func _scope_key(eng: EngineBase) -> Array:
+	var owners = eng.memo.get("light_owners")
+	if owners == null:
+		var seen := {}
+		for l in sources(eng):
+			if str(l.owner) != "":
+				seen[str(l.owner)] = true
+		owners = seen.keys()
+		eng.memo["light_owners"] = owners
+	var k: Array = ["light"]
+	for id in owners:
+		var c: Dictionary = eng.C(id)
+		k.append(c.get("pos"))
+		k.append(c.get("facing"))
+	return k
+
+static func _maps(eng: EngineBase) -> Dictionary:
 	var s: Dictionary = eng.s
 	var w: int = s.w
 	var h: int = s.h
@@ -288,13 +336,22 @@ static func all_bright(eng: EngineBase) -> bool:
 static func seen_level(eng: EngineBase, o: Dictionary, p: Vector2i) -> int:
 	if all_bright(eng) or not o.has("pos"):
 		return BRIGHT
+	return _seen_level(eng, {}, o, p)
+
+## seen_level once the plainly-lit case is ruled out. `m`: the light map (maps) if already fetched, else {} (it is
+## fetched only if needed, once).
+static func _seen_level(eng: EngineBase, m: Dictionary, o: Dictionary, p: Vector2i) -> int:
 	var d: int = eng.dist_to_cell(o, p)
 	if sense_ft(o, "blindsight") >= d:
 		return BRIGHT
 	var true_ft := sense_ft(o, "truesight")
-	if is_magic_dark(eng, p):
+	if m.is_empty():
+		m = maps(eng)
+	var inside: bool = eng.in_bounds(p)
+	var i: int = p.y * int(eng.s.w) + p.x
+	if inside and m.magic[i] == 1:
 		return BRIGHT if true_ft >= d or (_devils_sight(o) and d <= 120) else DARK
-	var lv := level_at(eng, p)
+	var lv: int = m.grid[i] if inside else ambient(eng.s)
 	if lv == BRIGHT or true_ft >= d or (_devils_sight(o) and d <= 120):
 		return BRIGHT
 	if sense_ft(o, "darkvision") >= d:
@@ -305,9 +362,10 @@ static func seen_level(eng: EngineBase, o: Dictionary, p: Vector2i) -> int:
 static func creature_level(eng: EngineBase, o: Dictionary, t: Dictionary) -> int:
 	if all_bright(eng) or not t.has("pos") or not o.has("pos"):
 		return BRIGHT
+	var m: Dictionary = maps(eng)
 	var best := DARK
 	for q in eng.occupied_cells(t):
-		best = maxi(best, seen_level(eng, o, q))
+		best = maxi(best, _seen_level(eng, m, o, q))
 		if best == BRIGHT:
 			break
 	return best
@@ -365,12 +423,13 @@ static func darkness_dispels(eng: EngineBase, cells: Array) -> Array:
 		gone.append(str(Data.spell(str(l.spell)).get("name", l.spell)))
 	return gone
 
-## Daylight dispels magical darkness of 3rd level or lower that its 60-ft sphere overlaps (PHB p.230).
+## Daylight dispels magical darkness of 3rd level or lower that its 60-ft sphere overlaps (PHB p.230). Darkness that
+## isn't a spell (a black dragon's lair) stays.
 static func daylight_dispels(eng: EngineBase, center: Vector2i, radius_ft: int) -> int:
 	var n := 0
 	var keep: Array = []
 	for z in eng.s.get("zones", []):
-		if str(z.get("data", {}).get("obscure", "")) == "darkness" and int(Data.spell(str(z.get("spell", ""))).get("level", 2)) + int(z.get("upl", 0)) <= 3:
+		if str(z.get("data", {}).get("obscure", "")) == "darkness" and str(z.get("spell", "")) != "" and int(Data.spell(str(z.get("spell", ""))).get("level", 2)) + int(z.get("upl", 0)) <= 3:
 			var hit := false
 			for q in z.cells:
 				if eng.cheb(center, q) * 5 <= radius_ft:

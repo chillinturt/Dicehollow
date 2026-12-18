@@ -483,14 +483,14 @@ func _firearms() -> void:
 	check(hurt >= 2 and away.hp == 100, "a bomb burns what's within 5 ft of where it lands (%d of 3), not one 5 squares off" % hurt)
 	check(Inventory.count(th, "bomb") == 1, "...and is used up")
 	var lost: int = 100 - int(near[1].hp)
-	check(lost >= 3 and lost <= 18, "...3d6 fire, half on a save (%d)" % lost)
+	check(lost >= 1 and lost <= 18, "...3d6 fire, half on a save (%d)" % lost)   # a save halves as little as 3 to 1
 	for g in near:
 		g.hp = 100
 	away.hp = 100
 	e2.execute(th.id, "inv:burst:" + uid_of(th, "gunpowder_keg"), {"cell": Vector2i(12, 6)})
 	check(near.all(func(g): return g.hp < 100) and away.hp < 100, "a gunpowder keg reaches 20 ft: the far goblin burns too")
 	var klost: int = 100 - int(near[1].hp)
-	check(klost >= 7 and klost <= 42, "...7d6 (%d)" % klost)
+	check(klost >= 3 and klost <= 42, "...7d6, half on a save (%d)" % klost)   # DC 12 DEX: a save halves as little as 7 to 3
 	# Gunsmiths in towns.
 	_towns()
 	Inventory.firearms_on = false

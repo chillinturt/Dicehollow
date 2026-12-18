@@ -154,6 +154,9 @@ static func _clear_opacity(w: int, h: int) -> PackedByteArray:
 	return o
 
 static func _obscures(z: Dictionary) -> bool:
+	# An opaque wall (a dragon's lair: thorns, ice) hides what is behind it too.
+	if z.get("data", {}).get("opaque", false):
+		return true
 	var ob = z.get("data", {}).get("obscure", false)
 	return ob != "" if ob is String else bool(ob)
 

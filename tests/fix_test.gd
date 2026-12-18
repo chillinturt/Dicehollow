@@ -474,7 +474,7 @@ func _reactions_engine() -> void:
 	eng.begin_turn(mage)
 	eng.fix_ask = true
 	eng.execute(mage.id, "sp:fire_bolt", {"targets": [pc.id]})
-	check(str(eng.fix_wait.get("key", "")) != "counterspell", "a cantrip can't be counterspelled: no question about it")
+	check(str(eng.fix_wait.get("key", "")) == "counterspell", "PHB 228: a cantrip can be counterspelled too, so the player is asked")
 	b = _caster_board(7)
 	eng = b[0]
 	pc = b[1]
@@ -495,6 +495,8 @@ func _reactions_engine() -> void:
 	mage = b[4]
 	eng.s.turn = eng.s.order.find(mage.id)
 	eng.begin_turn(mage)
+	# (The mage's reaction is already spent, so it can't counter the wizard's Counterspell back: see below.)
+	mage.turn.reaction = false
 	eng.fix_ask = true
 	eng.fix_answers = [4]
 	eng.execute(mage.id, "sp:fireball", {"cell": pc.pos})
@@ -545,7 +547,9 @@ func _reactions_engine() -> void:
 	eng.begin_turn(pc)
 	eng.fix_ask = true
 	eng.execute(pc.id, "sp:fireball", {"cell": mage.pos})
-	check(eng.fix_wait.is_empty() and _slots_used(mage) >= 1 and mage.hp == 200, "an enemy mage counterspells the wizard's Fireball by itself")
+	check(_slots_used(mage) >= 1 and mage.hp == 200, "an enemy mage counterspells the wizard's Fireball by itself")
+	check(str(eng.fix_wait.get("key", "")) == "counterspell" and str(eng.fix_wait.get("cid", "")) == pc.id,
+		"PHB 228: Counterspell is a spell, so the wizard is asked whether to counter the mage's Counterspell")
 
 	# ---- Feather Fall and falling.
 	b = _caster_board()
@@ -647,6 +651,8 @@ func _reactions_session() -> void:
 	Session.auto_monsters = false
 	eng.s.turn = eng.s.order.find(mid)
 	eng.begin_turn(eng.C(mid))
+	# (The mage's reaction is already spent, so it can't counter the wizard's Counterspell back.)
+	eng.C(mid).turn.reaction = false
 	Session._handle(1, {"type": "action", "cid": mid, "aid": "sp:fireball", "params": {"cell": eng.C(pid).pos}})
 	q = Session.state.get("pending_fix", {})
 	check(str(q.get("key", "")) == "counterspell" and q.has("options"), "the server's question about Counterspell carries the slot choices")

@@ -169,7 +169,8 @@ func _rules() -> void:
 	for fid in EngineBase.FIX_NAMES:
 		check(EngineBase.FIX_RULES.has(fid) or EngineBase.FIX_SPELLS.has(fid) or fid in ["lucky", "indomitable", "flash_of_genius", "favored_by_the_gods", "guided_strike", "war_gods_blessing",
 			"destructive_wrath", "sentinel_at_deaths_door", "protective_bond", "precision", "bardic_inspiration", "guidance", "emboldening_bond", "relentless_avenger", "soul_of_vengeance",
-			"aura_of_the_guardian", "rebuke_the_violent", "glorious_defense", "inspiring_smite", "living_legend", "magical_inspiration", "counterstrike"], "ask-first ability %s has a readiness rule" % fid)
+			"aura_of_the_guardian", "rebuke_the_violent", "glorious_defense", "inspiring_smite", "living_legend", "magical_inspiration", "counterstrike",
+			"lair_action", "legendary_resistance"], "ask-first ability %s has a readiness rule" % fid)
 
 # ------------------------------------------------------------------ Spell Mastery, Signature Spells
 
@@ -243,6 +244,8 @@ func _signature_spells() -> void:
 	b = board([[cs, Vector2i(2, 2)]], [["mage", "enemy", Vector2i(8, 2)]])
 	w = b[0]
 	var mage: Dictionary = b[1]
+	# (The mage's reaction is already spent, so it can't counter the wizard's Counterspell back: PHB p.228.)
+	mage.turn["reaction"] = false
 	w.slots_used[2] = w.slots_max[2]
 	check(eng.fix_ready(w, "counterspell") and eng.free_cast_level(w, "counterspell") == 3, "Signature Spell: Counterspell is ready without a 3rd-level slot")
 	var before: Array = w.slots_used.duplicate()

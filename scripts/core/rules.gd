@@ -974,7 +974,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("soul_of_the_forge") and str(armor.get("category", "")) == "heavy":
 		ac += 1
 	# Enhanced Defense: on the infused armor or shield (Inventory "infused"); older sheets always have it.
-	if "enhanced_defense" in ch.get("infusions", []) and cl.get("artificer", 0) >= 2 and (not ch.get("inventory", null) is Array or eq.get("defense_infused", false)):
+	if "enhanced_defense" in ch.get("infusions", []) and cl.get("artificer", 0) >= 2 and (not ch.get("inventory", null) is Array or eq.get("defense_infused", false)) and not Inventory.mundane:
 		ac += 2 if cl.artificer >= 10 else 1
 	# Dual Wielder: +1 AC while wielding a separate melee weapon in each hand (so no shield).
 	if "dual_wielder" in feat_list and not shield:
@@ -1374,7 +1374,7 @@ static func derive(ch: Dictionary) -> Dictionary:
 	if feats_set.has("ki"): add_res.call("ki", "Ki", monk, "short")
 	if feats_set.has("lay_on_hands"): add_res.call("lay_on_hands", "Lay on Hands", 5 * cl.get("paladin", 0), "long")
 	# Paladin features with their own uses.
-	if feats_set.has("divine_sense"): add_res.call("divine_sense", "Divine Sense", maxi(1, 1 + mods.cha), "long")
+	if feats_set.has("divine_sense"): add_res.call("divine_sense", "Divine Sense", 1 + mods.cha, "long")
 	if feats_set.has("cleansing_touch"): add_res.call("cleansing_touch", "Cleansing Touch", maxi(1, mods.cha), "long")
 	if feats_set.has("glorious_defense"): add_res.call("glorious_defense", "Glorious Defense", maxi(1, mods.cha), "long")
 	for once_id in ["holy_nimbus", "undying_sentinel", "elder_champion", "avenging_angel", "invincible_conqueror", "living_legend"]:
@@ -2117,21 +2117,29 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 	# Enhanced Weapon: with an inventory, only the infused weapon (Inventory: an entry's "infused"); older
 	# sheets without one treat every weapon as infused.
 	var infuse_b: int = 2 if st.class_levels.get("artificer", 0) >= 10 else 1
-	var old_infuse: bool = "enhanced_weapon" in ch.get("infusions", []) and st.class_levels.get("artificer", 0) >= 2
+	var old_infuse: bool = "enhanced_weapon" in ch.get("infusions", []) and st.class_levels.get("artificer", 0) >= 2 and not Inventory.mundane
 	var has_inv: bool = ch.get("inventory", null) is Array
 	if not has_inv:
 		if old_infuse:
 			wbonus = maxi(wbonus, infuse_b)
 	var weapons: Array = eq.get("weapons", [])
 	var melee_count = 0
+	var light_melee = 0
 	for wid in weapons:
 		if Data.item(wid).get("melee", false):
 			melee_count += 1
-	var dual = melee_count >= 2
+			if "light" in Data.item(wid).get("props", []):
+				light_melee += 1
+	# Fighting with a weapon in each hand (PHB p.195): two light melee weapons (any two with Dual Wielder), and no
+	# shield on the arm. Only that rules out Dueling and a two-handed versatile grip: a spare javelin carried
+	# beside a longsword and shield is not a second weapon in hand.
+	var dual = not eq.get("shield", false) and (light_melee >= 2 or (melee_count >= 2 and "dual_wielder" in st.get("feats", [])))
 	var seen = {}
 	var light_ids: Array = []
+	# Martial Arts (PHB p.78) works only without armor and without a shield.
+	var martial: bool = f.has("martial_arts") and str(eq.get("armor", "")) == "" and not eq.get("shield", false)
 	# Blessing of the Forge on a weapon: the first nonmagical one carried becomes a +1 weapon.
-	var forge_left: bool = f.has("blessing_of_the_forge") and forge_blessing(ch) == "weapon"
+	var forge_left: bool = f.has("blessing_of_the_forge") and forge_blessing(ch) == "weapon" and not Inventory.mundane
 	# Dedicated Weapon (monk 2nd, TCoE optional): one weapon the monk is proficient with counts as a monk weapon.
 	var ded_w: String = dedicated_weapon(ch, st) if f.has("dedicated_weapon") else ""
 	# Path of the Kensei: the chosen kensei weapons are monk weapons (longbow included).
@@ -2147,7 +2155,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 		seen[wid] = true
 		var ability = "str" if w.melee else "dex"
 		var finesse: bool = "finesse" in w.props or eq.get("weapon_finesse", {}).has(wid)
-		var monk_w: bool = f.has("martial_arts") and (is_monk_weapon(w) or str(w.id) == ded_w or str(w.id) in kensei_w)
+		var monk_w: bool = martial and (is_monk_weapon(w) or str(w.id) == ded_w or str(w.id) in kensei_w)
 		if finesse or monk_w:
 			ability = "dex" if mods.dex > mods.str else "str"
 		# A magic weapon's own bonus, name and extra damage (Inventory.equipment_of: a +1 longsword, a Flame Tongue).
@@ -2192,7 +2200,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 		var reach = 10 if "reach" in w.props else 5
 		var atk = {
 			"id": "w_" + wid, "name": wname, "weapon": wid, "melee": w.melee, "ability": ability,
-			"to_hit": to_hit, "damage": [{"dice": Dice.add(die, str(dmg_bonus)), "type": wtype}] + extra.duplicate(true),
+			"to_hit": to_hit, "damage": [{"dice": Dice.add(die, str(dmg_bonus)), "type": wtype}] + extra.map(func(x): return x.merged({"item_extra": true}) if x is Dictionary else x),
 			"die": die, "reach": reach, "range": int(w.get("range", 0)), "long_range": int(w.get("long_range", 0)),
 			"props": w.props, "magic": magic, "finesse": finesse,
 			"heavy": "heavy" in w.props, "two_handed": "two_handed" in w.props or (die != w.damage and "versatile" in w.props),
@@ -2265,11 +2273,21 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 			"to_hit": mods[ability] + (pb if is_proficient_weapon(ow, st.weapon_prof) else 0) + owb, "damage": [{"dice": Dice.add(ow.damage, str(dmg + owb)), "type": ow.type}] + eq.get("weapon_extra", {}).get(oid, []).duplicate(true),
 			"die": ow.damage, "reach": 5, "range": 0, "long_range": 0, "props": ow.props, "magic": owb > 0 or eq.get("weapon_magic", {}).has(oid),
 			"finesse": "finesse" in ow.props, "offhand": true, "cost": "bonus"})
+		# "If either weapon has the thrown property, you can throw the weapon" (PHB p.195).
+		if "thrown" in ow.props:
+			var oth: Dictionary = out.back().duplicate(true)
+			oth.id = "offhand_throw"
+			oth.name = "Throw " + str(oth.name)
+			oth.melee = false
+			oth.thrown = true
+			oth.range = int(ow.get("range", 20))
+			oth.long_range = int(ow.get("long_range", 60))
+			out.append(oth)
 	# Unarmed strike.
 	var ua_die = "1"
 	var ua_type = "bludgeoning"
 	var ua_ab = "str"
-	if f.has("martial_arts"):
+	if martial:
 		ua_die = "1d%d" % st.vals.martial_die
 		ua_ab = "dex" if mods.dex > mods.str else "str"
 	elif st.tags.has("claws"):
@@ -2281,7 +2299,7 @@ static func build_weapon_attacks(ch: Dictionary, st: Dictionary) -> Array:
 	out.append({"id": "unarmed", "name": "Unarmed Strike", "weapon": "", "melee": true, "ability": ua_ab,
 		"to_hit": mods[ua_ab] + pb, "damage": [{"dice": Dice.add(ua_die, str(mods[ua_ab])), "type": ua_type}],
 		"die": ua_die, "reach": 5, "range": 0, "long_range": 0, "props": [], "magic": f.has("ki_empowered_strikes"),
-		"unarmed": true, "monk": f.has("martial_arts")})
+		"unarmed": true, "monk": martial})
 	# Armorer weapons.
 	if f.has("armor_model"):
 		var model: String = ch.get("choices", {}).get("armor_model", "guardian")

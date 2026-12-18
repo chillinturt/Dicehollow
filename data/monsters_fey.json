@@ -16,8 +16,8 @@
   "bonus_actions":[],"reactions":[],
   "legendary_actions":[
    {"name":"Hooves","cost":1,"kind":"use","action":"Hooves"},
-   {"name":"Shimmering Shield","cost":2,"kind":"special","desc":"The unicorn creates a shimmering, magical field around itself or another creature it can see within 60 ft. The target gains a +2 bonus to AC until the end of the unicorn's next turn (the DM applies the bonus)."},
-   {"name":"Heal Self","cost":3,"kind":"special","desc":"The unicorn magically regains 11 (2d8 + 2) hit points (the DM applies the healing)."}],
+   {"name":"Shimmering Shield","cost":2,"kind":"shield","range":60,"ac":2,"desc":"The unicorn creates a shimmering, magical field around itself or another creature it can see within 60 feet of it. The target gains a +2 bonus to AC until the end of the unicorn's next turn."},
+   {"name":"Heal Self","cost":3,"kind":"heal","heal":"2d8+2","desc":"The unicorn magically regains 11 (2d8 + 2) hit points."}],
   "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["detect_evil_and_good","druidcraft","pass_without_trace"],"spells":["calm_emotions","dispel_evil_and_good","entangle"]},
   "icon":"horse","token_color":"#e8e4f4"},
 
@@ -31,9 +31,9 @@
    {"name":"Tree Stride","desc":"Once on its turn, it can use 10 ft of its movement to step magically into one living tree within its reach and emerge from a second living tree within 60 ft of the first, appearing in an unoccupied space within 5 ft of the second tree. Both trees must be Large or bigger (not automated: the DM moves it)."}],
   "actions":[
    {"name":"Club","kind":"melee","to_hit":2,"reach":5,"damage":[{"dice":"1d4","type":"bludgeoning"}],"desc":"With Shillelagh: +6 to hit and 1d8 + 4 bludgeoning (magical)."},
-   {"name":"Fey Charm","kind":"save","save":"wis","dc":14,"range":30,"condition":"charmed","duration_rounds":600,"desc":"One humanoid or beast it can see within 30 ft is magically charmed. The charmed creature regards the dryad as a trusted friend to be heeded and protected. The charm lasts 24 hours (the game keeps it for an hour), or until the dryad dies, is on a different plane, or ends it as a bonus action. If the dryad or its companions do anything harmful to the target, it can repeat the save, ending the effect on a success. A creature that succeeds is immune to this dryad's Fey Charm for 24 hours. It can have no more than one humanoid and up to three beasts charmed at a time."}],
+   {"name":"Fey Charm","magic":true,"kind":"save","save":"wis","dc":14,"range":30,"condition":"charmed","duration_rounds":600,"desc":"One humanoid or beast it can see within 30 ft is magically charmed. The charmed creature regards the dryad as a trusted friend to be heeded and protected. The charm lasts 24 hours (the game keeps it for an hour), or until the dryad dies, is on a different plane, or ends it as a bonus action. If the dryad or its companions do anything harmful to the target, it can repeat the save, ending the effect on a success. A creature that succeeds is immune to this dryad's Fey Charm for 24 hours. It can have no more than one humanoid and up to three beasts charmed at a time."}],
   "bonus_actions":[],"reactions":[],"legendary_actions":[],
-  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["druidcraft"],"spells":["entangle","goodberry","barkskin","pass_without_trace","shillelagh"]},
+  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["druidcraft"],"spells":["entangle","goodberry","barkskin","pass_without_trace","shillelagh"],"per_day":{"entangle":3,"goodberry":3}},
   "token_color":"#5f8f3a"},
 
  {"id":"satyr","name":"Satyr","size":"medium","type":"fey","alignment":"chaotic neutral","cr":0.5,"xp":100,"ac":14,"ac_note":"leather armor","hp":31,"hit_dice":"7d8","speed":40,"fly":0,"swim":0,"climb":0,
@@ -97,7 +97,7 @@
    {"name":"Etherealness","kind":"special","desc":"Magically enters the Ethereal Plane from the Material Plane, or vice versa, using its heartstone (the game has no Ethereal Plane yet: the DM removes or returns its token)."},
    {"name":"Nightmare Haunting","kind":"special","desc":"1/day. While on the Ethereal Plane, it touches a sleeping humanoid on the Material Plane. A protection from evil and good cast on the target prevents this contact, as does a magic circle. While the contact lasts, the target has dreadful visions. If they last at least 1 hour, the target gains no benefit from its rest, and its hit point maximum is reduced by 5 (1d10). If this reduces its hit point maximum to 0, the target dies, and if it was evil, its soul is trapped in the hag's soul bag. The reduction lasts until removed by greater restoration or similar magic. Not automated: the DM resolves it between sessions or during a rest."}],
   "bonus_actions":[],"reactions":[],"legendary_actions":[],
-  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["detect_magic","magic_missile"],"spells":["ray_of_enfeeblement","sleep"]},
+  "spellcasting":{"ability":"cha","dc":14,"attack":6,"slots":[],"at_will":["detect_magic","magic_missile"],"spells":["ray_of_enfeeblement","sleep"],"per_day":{"ray_of_enfeeblement":2,"sleep":2}},
   "icon":"hat","token_color":"#4a3a5a"},
 
  {"id":"awakened_tree","name":"Awakened Tree","size":"huge","type":"plant","alignment":"unaligned","cr":2,"xp":450,"ac":13,"ac_note":"natural armor","hp":59,"hit_dice":"7d12+14","speed":20,"fly":0,"swim":0,"climb":0,

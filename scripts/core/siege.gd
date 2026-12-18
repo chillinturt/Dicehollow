@@ -799,7 +799,7 @@ static func tip(eng: CombatEngine, c: Dictionary, k: Dictionary, p: Vector2i) ->
 		var saved: bool = eng.saving_throw(t, "dex", CAULDRON_DC, c, {})
 		var dmg := int(Dice.roll("3d6").total)
 		eng.log_line("  %s %s." % [eng.nm(t), "leaps aside from most of it (DEX save)" if saved else "is scalded"])
-		eng.apply_damage(t, [{"amount": dmg / 2 if saved else dmg, "type": "fire"}], c, {})
+		eng.apply_damage(t, [{"amount": eng.save_dmg(t, "dex", saved, dmg, true, false), "type": "fire"}], c, {})
 
 ## Climb from siege tower tw over the wall onto square p.
 static func climb(eng: CombatEngine, c: Dictionary, tw: Dictionary, p: Vector2i) -> bool:

@@ -1,22 +1,116 @@
 [
- {"id":"mimic","name":"Mimic","size":"medium","type":"monstrosity","alignment":"neutral","cr":2,"xp":450,"ac":12,"ac_note":"natural armor","hp":58,"hit_dice":"9d8+18","speed":15,"fly":0,"swim":0,"climb":0,
-  "scores":{"str":17,"dex":12,"con":15,"int":5,"wis":13,"cha":8},"prof":2,"saves":{},"skills":{"stealth":5},"resist":[],"immune":["acid"],"vulnerable":[],"condition_immune":["prone"],
-  "senses":"darkvision 60 ft., passive Perception 11","languages":"—",
-  "traits":[
-   {"name":"Shapechanger","desc":"Can turn into an object (a chest, a door) or back into its true gluey form as an action. Its stats stay the same."},
-   {"name":"Adhesive (Object Form)","desc":"While in object form, anything that touches it sticks to it. A creature it hits with a pseudopod is grappled (escape DC 13); Strength checks to escape or free another are made at disadvantage."},
-   {"name":"False Appearance","desc":"While motionless in object form, it is indistinguishable from an ordinary object.","tag":"false_appearance"},
-   {"name":"Grappler","desc":"Advantage on attack rolls against any creature grappled by it."}],
-  "actions":[
-   {"name":"Pseudopod","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d8+3","type":"bludgeoning"}],"desc":"In object form the target is also subjected to its Adhesive trait."},
-   {"name":"Bite","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d8+3","type":"piercing"},{"dice":"1d8","type":"acid"}]}],
-  "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#8a6a3a"},
+ {
+ "id": "mimic",
+ "name": "Mimic",
+ "size": "medium",
+ "type": "monstrosity",
+ "alignment": "neutral",
+ "cr": 2,
+ "xp": 450,
+ "ac": 12,
+ "ac_note": "natural armor",
+ "hp": 58,
+ "hit_dice": "9d8+18",
+ "speed": 15,
+ "fly": 0,
+ "swim": 0,
+ "climb": 0,
+ "scores": {
+  "str": 17,
+  "dex": 12,
+  "con": 15,
+  "int": 5,
+  "wis": 13,
+  "cha": 8
+ },
+ "prof": 2,
+ "saves": {},
+ "skills": {
+  "stealth": 5
+ },
+ "resist": [],
+ "immune": [
+  "acid"
+ ],
+ "vulnerable": [],
+ "condition_immune": [
+  "prone"
+ ],
+ "senses": "darkvision 60 ft., passive Perception 11",
+ "languages": "—",
+ "traits": [
+  {
+   "name": "Shapechanger",
+   "desc": "Can turn into an object (a chest, a door) or back into its true gluey form as an action. Its stats stay the same."
+  },
+  {
+   "name": "Adhesive (Object Form)",
+   "desc": "While in object form, anything that touches it sticks to it. A creature it hits with a pseudopod is grappled (escape DC 13); Strength checks to escape or free another are made at disadvantage."
+  },
+  {
+   "name": "False Appearance",
+   "desc": "While motionless in object form, it is indistinguishable from an ordinary object.",
+   "tag": "false_appearance"
+  },
+  {
+   "name": "Grappler",
+   "desc": "Advantage on attack rolls against any creature grappled by it.",
+   "tag": "grappler"
+  }
+ ],
+ "actions": [
+  {
+   "name": "Change Shape",
+   "kind": "shapechange",
+   "desc": "Turn into an object, or back into its true form. It starts in object form."
+  },
+  {
+   "name": "Pseudopod",
+   "kind": "melee",
+   "to_hit": 5,
+   "reach": 5,
+   "damage": [
+    {
+     "dice": "1d8+3",
+     "type": "bludgeoning"
+    }
+   ],
+   "desc": "In object form the target is also subjected to its Adhesive trait.",
+   "on_hit": {
+    "condition": "grappled",
+    "escape_dc": 13,
+    "escape_dis": true,
+    "object_form": true
+   }
+  },
+  {
+   "name": "Bite",
+   "kind": "melee",
+   "to_hit": 5,
+   "reach": 5,
+   "damage": [
+    {
+     "dice": "1d8+3",
+     "type": "piercing"
+    },
+    {
+     "dice": "1d8",
+     "type": "acid"
+    }
+   ]
+  }
+ ],
+ "bonus_actions": [],
+ "reactions": [],
+ "legendary_actions": [],
+ "token_color": "#8a6a3a"
+},
 
  {"id":"stirge","name":"Stirge","size":"tiny","type":"beast","alignment":"unaligned","cr":0.125,"xp":25,"ac":14,"ac_note":"natural armor","hp":2,"hit_dice":"1d4","speed":10,"fly":40,"swim":0,"climb":0,
   "scores":{"str":4,"dex":16,"con":11,"int":2,"wis":8,"cha":6},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
   "senses":"darkvision 60 ft., passive Perception 9","languages":"—","traits":[],
   "actions":[
-   {"name":"Blood Drain","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d4+3","type":"piercing"}],"desc":"On a hit it attaches to the target and doesn't attack again. While attached, at the start of each of its turns the target loses 1d4+3 hit points to blood loss. It detaches when full (after draining 10 hit points), when the target dies, or when it is killed or pulled off (an action)."}],
+   {"name":"Blood Drain","kind":"melee","to_hit":5,"reach":5,"damage":[{"dice":"1d4+3","type":"piercing"}],"on_hit":{"attach":{"dice":"1d4+3","full":10}},"desc":"On a hit it attaches to the target and doesn't attack again. While attached, at the start of each of its turns the target loses 1d4+3 hit points to blood loss. It detaches when full (after draining 10 hit points), when the target dies, or when it is killed or pulled off (an action)."}],
   "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#a05a4a"},
 
  {"id":"giant_wolf_spider","name":"Giant Wolf Spider","size":"medium","type":"beast","alignment":"unaligned","cr":0.25,"xp":50,"ac":13,"ac_note":"natural armor","hp":11,"hit_dice":"2d8+2","speed":40,"fly":0,"swim":0,"climb":40,
@@ -105,15 +199,94 @@
    {"name":"Bite","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"2d4+2","type":"piercing"}]}],
   "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#5a6a3a"},
 
- {"id":"phase_spider","name":"Phase Spider","size":"large","type":"monstrosity","alignment":"unaligned","cr":3,"xp":700,"ac":13,"ac_note":"natural armor","hp":32,"hit_dice":"5d10+5","speed":30,"fly":0,"swim":0,"climb":30,
-  "scores":{"str":15,"dex":15,"con":12,"int":6,"wis":10,"cha":6},"prof":2,"saves":{},"skills":{"stealth":6},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
-  "senses":"darkvision 60 ft., passive Perception 10","languages":"—",
-  "traits":[
-   {"name":"Ethereal Jaunt","desc":"As a bonus action, can magically shift from the Material Plane to the Ethereal Plane, or back."},
-   {"name":"Spider Climb","desc":"Can climb difficult surfaces, including ceilings, without a check.","tag":"spider_climb"},
-   {"name":"Web Walker","desc":"Ignores movement restrictions caused by webbing."}],
-  "actions":[{"name":"Bite","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d10+2","type":"piercing"}],"on_hit":{"save":"con","dc":11,"damage":[{"dice":"4d8","type":"poison"}],"half_on_save":true}}],
-  "bonus_actions":[],"reactions":[],"legendary_actions":[],"icon":"spider","token_color":"#4a5a8a"},
+ {
+ "id": "phase_spider",
+ "name": "Phase Spider",
+ "size": "large",
+ "type": "monstrosity",
+ "alignment": "unaligned",
+ "cr": 3,
+ "xp": 700,
+ "ac": 13,
+ "ac_note": "natural armor",
+ "hp": 32,
+ "hit_dice": "5d10+5",
+ "speed": 30,
+ "fly": 0,
+ "swim": 0,
+ "climb": 30,
+ "scores": {
+  "str": 15,
+  "dex": 15,
+  "con": 12,
+  "int": 6,
+  "wis": 10,
+  "cha": 6
+ },
+ "prof": 2,
+ "saves": {},
+ "skills": {
+  "stealth": 6
+ },
+ "resist": [],
+ "immune": [],
+ "vulnerable": [],
+ "condition_immune": [],
+ "senses": "darkvision 60 ft., passive Perception 10",
+ "languages": "—",
+ "traits": [
+  {
+   "name": "Ethereal Jaunt",
+   "desc": "As a bonus action, can magically shift from the Material Plane to the Ethereal Plane, or back."
+  },
+  {
+   "name": "Spider Climb",
+   "desc": "Can climb difficult surfaces, including ceilings, without a check.",
+   "tag": "spider_climb"
+  },
+  {
+   "name": "Web Walker",
+   "desc": "Ignores movement restrictions caused by webbing."
+  }
+ ],
+ "actions": [
+  {
+   "name": "Bite",
+   "kind": "melee",
+   "to_hit": 4,
+   "reach": 5,
+   "damage": [
+    {
+     "dice": "1d10+2",
+     "type": "piercing"
+    }
+   ],
+   "on_hit": {
+    "save": "con",
+    "dc": 11,
+    "damage": [
+     {
+      "dice": "4d8",
+      "type": "poison"
+     }
+    ],
+    "half_on_save": true,
+    "zero_stable": true
+   }
+  }
+ ],
+ "bonus_actions": [
+  {
+   "name": "Ethereal Jaunt",
+   "kind": "ethereal_jaunt",
+   "desc": "Shift from the Material Plane to the Ethereal Plane, or back."
+  }
+ ],
+ "reactions": [],
+ "legendary_actions": [],
+ "icon": "spider",
+ "token_color": "#4a5a8a"
+},
 
  {"id":"displacer_beast","name":"Displacer Beast","size":"large","type":"monstrosity","alignment":"lawful evil","cr":3,"xp":700,"ac":13,"ac_note":"natural armor","hp":85,"hit_dice":"10d10+30","speed":40,"fly":0,"swim":0,"climb":0,
   "scores":{"str":18,"dex":15,"con":16,"int":6,"wis":12,"cha":8},"prof":2,"saves":{},"skills":{},"resist":[],"immune":[],"vulnerable":[],"condition_immune":[],
@@ -182,7 +355,7 @@
   "actions":[
    {"name":"Multiattack","kind":"multiattack","sequence":["Claws","Claws"],"desc":"Two claw attacks."},
    {"name":"Claws","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+3","type":"slashing"}]},
-   {"name":"Rotting Gaze","kind":"save","save":"con","dc":12,"range":30,"damage":[{"dice":"3d6","type":"necrotic"}],"desc":"One creature it can see within 30 ft takes 3d6 necrotic damage on a failed save, none on a success."},
+   {"name":"Rotting Gaze","magic":true,"kind":"save","save":"con","dc":12,"range":30,"damage":[{"dice":"3d6","type":"necrotic"}],"desc":"One creature it can see within 30 ft takes 3d6 necrotic damage on a failed save, none on a success."},
    {"name":"Weird Insight","kind":"special","desc":"Picks a creature it can see within 30 ft. They make a contested Charisma (Deception) check against the nothic's Wisdom (Insight). If the nothic wins, it magically learns one fact or secret about the target."}],
   "bonus_actions":[],"reactions":[],"legendary_actions":[],"token_color":"#7a6a50"},
 
@@ -208,9 +381,9 @@
   "actions":[
    {"name":"Bite","kind":"melee","to_hit":1,"reach":5,"damage":[{"dice":"1d6-1","type":"piercing"}]},
    {"name":"Eye Rays","kind":"special","desc":"Shoots up to two of the following rays at random (rerolling duplicates), each at a different creature it can see within 90 ft: 1 Confusion, 2 Paralyzing, 3 Fear, 4 Wounding. Each is listed as its own action so the DM can pick."},
-   {"name":"Paralyzing Ray","kind":"save","save":"con","dc":13,"range":90,"condition":"paralyzed","save_ends":true,"duration_rounds":10,"desc":"Paralyzed for 1 minute; repeats the save at the end of each of its turns."},
-   {"name":"Fear Ray","kind":"save","save":"wis","dc":13,"range":90,"condition":"frightened","save_ends":true,"duration_rounds":10,"desc":"Frightened for 1 minute; repeats the save at the end of each of its turns."},
-   {"name":"Wounding Ray","kind":"save","save":"con","dc":13,"range":90,"damage":[{"dice":"3d10","type":"necrotic"}],"half_on_save":true},
+   {"name":"Paralyzing Ray","magic":true,"kind":"save","save":"con","dc":13,"range":90,"condition":"paralyzed","save_ends":true,"duration_rounds":10,"desc":"Paralyzed for 1 minute; repeats the save at the end of each of its turns."},
+   {"name":"Fear Ray","magic":true,"kind":"save","save":"wis","dc":13,"range":90,"condition":"frightened","save_ends":true,"duration_rounds":10,"desc":"Frightened for 1 minute; repeats the save at the end of each of its turns."},
+   {"name":"Wounding Ray","magic":true,"kind":"save","save":"con","dc":13,"range":90,"damage":[{"dice":"3d10","type":"necrotic"}],"half_on_save":true},
    {"name":"Confusion Ray","kind":"special","desc":"One creature within 90 ft makes a DC 13 Wisdom save or can't take reactions, and uses its action to move in a random direction, make no attack, or attack a random creature for 1 minute (the DM rolls). It repeats the save at the end of each of its turns."}],
   "bonus_actions":[],"reactions":[{"name":"Spell Reflection","kind":"special","desc":"If it makes a successful saving throw against a spell, or a spell attack misses it, it can choose another creature (including the caster) in line of sight and make that creature the spell's target."}],
   "legendary_actions":[],"token_color":"#6a3a7a"},
@@ -226,7 +399,7 @@
    {"name":"Shortsword","kind":"melee","to_hit":4,"reach":5,"damage":[{"dice":"1d6+2","type":"piercing"}]},
    {"name":"Hand Crossbow","kind":"ranged","to_hit":4,"range":30,"long_range":120,"damage":[{"dice":"1d6+2","type":"piercing"}],"on_hit":{"save":"con","dc":13,"condition":"poisoned","duration_rounds":600,"desc":"Poisoned for 1 hour. If it fails by 5 or more, the target is also unconscious while poisoned; it wakes if it takes damage or another creature uses an action to shake it."}}],
   "bonus_actions":[],"reactions":[],"legendary_actions":[],
-  "spellcasting":{"ability":"cha","dc":11,"attack":3,"slots":[1,1],"at_will":["dancing_lights"],"spells":["faerie_fire","darkness"]},
+  "spellcasting":{"ability":"cha","dc":11,"attack":3,"slots":[],"at_will":["dancing_lights"],"spells":["faerie_fire","darkness"]},
   "icon":"hood","token_color":"#3a2a5a"},
 
  {"id":"duergar","name":"Duergar","size":"medium","type":"humanoid","alignment":"lawful evil","cr":1,"xp":200,"ac":16,"ac_note":"scale mail, shield","hp":26,"hit_dice":"4d8+8","speed":25,"fly":0,"swim":0,"climb":0,

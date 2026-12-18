@@ -205,7 +205,7 @@
    {"name": "Scimitar", "kind": "melee", "to_hit": 10, "reach": 5, "damage": [{"dice": "2d6+6", "type": "slashing"}, {"dice": "2d6", "type": "fire"}]},
    {"name": "Hurl Flame", "kind": "ranged", "to_hit": 7, "range": 120, "damage": [{"dice": "5d6", "type": "fire"}]}
   ],
-  "spellcasting": {"ability": "cha", "dc": 15, "attack": 7, "slots": [], "at_will": ["detect_magic"], "spells": ["enlarge_reduce", "invisibility", "wall_of_fire"]},
+  "spellcasting": {"ability": "cha", "dc": 15, "attack": 7, "slots": [], "at_will": ["detect_magic"], "spells": ["enlarge_reduce", "invisibility", "wall_of_fire"], "per_day": {"enlarge_reduce": 3}},
   "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#c8401a"
  },
  {
@@ -219,21 +219,27 @@
   "senses": "darkvision 60 ft., passive Perception 14", "languages": "the languages it knew in life",
   "traits": [
    {"name": "Magic Resistance", "desc": "Advantage on saving throws against spells and other magical effects.", "tag": "magic_resistance"},
-   {"name": "Rejuvenation", "desc": "A destroyed mummy lord gains a new body in 24 hours if its heart is intact, regaining all its hit points. The new body appears within 5 feet of the heart."},
-   {"name": "Legendary Resistance (3/Day)", "tag": "legendary_resistance", "value": 3, "desc": "If it fails a saving throw, it can choose to succeed instead."}
+   {"name": "Rejuvenation", "desc": "A destroyed mummy lord gains a new body in 24 hours if its heart is intact, regaining all its hit points. The new body appears within 5 feet of the heart."}
   ],
   "actions": [
    {"name": "Multiattack", "kind": "multiattack", "sequence": ["Dreadful Glare", "Rotting Fist"], "desc": "It can use its Dreadful Glare and makes one attack with its rotting fist."},
-   {"name": "Rotting Fist", "kind": "melee", "to_hit": 9, "reach": 5, "damage": [{"dice": "3d6+4", "type": "bludgeoning"}, {"dice": "6d6", "type": "necrotic"}], "desc": "Cursed with mummy rot: it can't regain hit points, and its hit point maximum drops by 3d6 every 24 hours (the DM tracks it) until the curse is lifted."},
-   {"name": "Dreadful Glare", "kind": "save", "save": "wis", "dc": 16, "range": 60, "condition": "frightened", "duration_rounds": 1, "desc": "One creature it can see within 60 feet: a DC 16 Wisdom save or frightened until the end of the mummy lord's next turn."}
+   {"name": "Rotting Fist", "kind": "melee", "to_hit": 9, "reach": 5, "damage": [{"dice": "3d6+4", "type": "bludgeoning"}, {"dice": "6d6", "type": "necrotic"}], "on_hit": {"save": "con", "dc": 16, "curse": "mummy_rot", "desc": "Mummy rot: cannot regain HP and max HP drops by 3d6 every 24 hours."}, "desc": "Cursed with mummy rot: it can't regain hit points, and its hit point maximum drops by 3d6 every 24 hours (the DM tracks it) until the curse is lifted."},
+   {"name": "Dreadful Glare", "kind": "save", "save": "wis", "dc": 16, "range": 60, "condition": "frightened", "duration_rounds": 1, "magic": true, "needs": "see", "until": "src_next_end", "paralyze_by": 5, "immune_on_save": true, "immune_group": "mummy_lord", "immune_also": ["mummy"], "desc": "The mummy lord targets one creature it can see within 60 feet of it. If the target can see the mummy lord, it must succeed on a DC 16 Wisdom saving throw against this magic or become frightened until the end of the mummy's next turn. If the target fails the saving throw by 5 or more, it is also paralyzed for the same duration. A target that succeeds on the saving throw is immune to the Dreadful Glare of all mummies and mummy lords for the next 24 hours."}
   ],
   "spellcasting": {"ability": "wis", "dc": 17, "attack": 9, "slots": [4, 3, 3, 3, 2, 1], "at_will": ["sacred_flame", "thaumaturgy"],
    "spells": ["command", "guiding_bolt", "shield_of_faith", "hold_person", "silence", "spiritual_weapon", "animate_dead", "dispel_magic", "guardian_of_faith", "insect_plague", "harm"]},
   "bonus_actions": [], "reactions": [],
   "legendary_actions": [
    {"name": "Attack", "cost": 1, "kind": "use", "action": "Rotting Fist"},
-   {"name": "Blinding Dust", "cost": 1, "kind": "special", "desc": "Each creature within 5 feet: a DC 16 Constitution save or blinded until the end of its next turn."},
-   {"name": "Blasphemous Word", "cost": 2, "kind": "special", "desc": "Each non-undead creature within 10 feet that can hear: a DC 16 Constitution save or stunned until the end of the mummy lord's next turn."}
+   {"name": "Blinding Dust", "cost": 1, "kind": "save", "save": "con", "dc": 16, "area": {"shape": "emanation", "size": 5}, "condition": "blinded", "until": "target_next_end", "magic": true, "desc": "Blinding dust and sand swirls magically around the mummy lord. Each creature within 5 feet of the mummy lord must succeed on a DC 16 Constitution saving throw or be blinded until the end of the creature's next turn."},
+   {"name": "Blasphemous Word", "cost": 2, "kind": "save", "save": "con", "dc": 16, "area": {"shape": "emanation", "size": 10}, "condition": "stunned", "until": "src_next_end", "magic": true, "except_types": ["undead"], "needs": "hear", "desc": "The mummy lord utters a blasphemous word. Each non-undead creature within 10 feet of the mummy lord that can hear the magical utterance must succeed on a DC 16 Constitution saving throw or be stunned until the end of the mummy lord's next turn."},
+   {"name": "Channel Negative Energy", "cost": 2, "kind": "no_heal", "radius": 60, "desc": "The mummy lord magically unleashes negative energy. Creatures within 60 feet of the mummy lord, including ones behind barriers and around corners, can't regain hit points until the end of the mummy lord's next turn."},
+   {"name": "Whirlwind of Sand", "cost": 2, "kind": "whirlwind", "feet": 60, "desc": "The mummy lord magically transforms into a whirlwind of sand, moves up to 60 feet, and reverts to its normal form. While in whirlwind form, the mummy lord is immune to all damage, and it can't be grappled, petrified, knocked prone, restrained, or stunned. Equipment worn or carried by the mummy lord remains in its possession."}
+  ],
+  "lair_actions": [
+   {"id": "pinpoint", "name": "Undead Senses", "kind": "pinpoint", "range": 120, "desc": "Each undead creature in the lair can pinpoint the location of each living creature within 120 feet of it until initiative count 20 on the next round."},
+   {"id": "turning", "name": "Unholy Defiance", "kind": "turn_adv", "desc": "Each undead creature in the lair has advantage on saving throws against effects that turn undead until initiative count 20 on the next round."},
+   {"id": "pain", "name": "Wracking Pain", "kind": "spell_pain", "dc": 16, "max_level": 4, "die": "1d6", "desc": "Until initiative count 20 on the next round, any non-undead creature that tries to cast a spell of 4th level or lower in the mummy lord's lair is wracked with pain. The affected creature can choose another action, but if it tries to cast the spell, it must make a DC 16 Constitution saving throw. On a failed save, it takes 1d6 necrotic damage per level of the spell, and the spell has no effect and is wasted."}
   ],
   "token_color": "#8a7a4a"
  }

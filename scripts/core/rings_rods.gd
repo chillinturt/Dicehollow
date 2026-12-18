@@ -278,7 +278,7 @@ static func execute(eng: CombatEngine, c: Dictionary, a: Dictionary, targets: Ar
 				for i in ns:
 					var ok2: bool = eng.saving_throw(o, "dex", 15, c, {"dmg_type": "fire", "magic": true})
 					var amt := int(Dice.roll("5d4").total)
-					total += amt / 2 if ok2 else amt
+					total += eng.save_dmg(o, "dex", ok2, amt)
 				eng.apply_damage(o, [{"amount": total, "type": "fire"}], c, {"magic": true})
 		"absorb_slot":
 			var L := int(str(a.get("picked", {}).get("level", "0")))
@@ -452,6 +452,12 @@ static func ward(eng: CombatEngine, caster: Dictionary, sp: Dictionary, cbd: Dic
 		for o in eng.all_combatants():
 			if o.id != caster.id and o.get("tags", {}).has("mind_shield") and eng.alive(o) and o.has("pos") and eng.dist(caster, o) <= 60:
 				eng.log_line("  [color=#c8a0ff]The spell finds nothing in %s: a Ring of Mind Shielding closes their mind to it.[/color]" % eng.nm(o))
+			# Mind Blank (PHB p.259): immune to anything that would sense its emotions or read its thoughts.
+			elif o.id != caster.id and eng.has_tag(o, "mind_blank") and eng.alive(o) and o.has("pos") and eng.dist(caster, o) <= 60:
+				eng.log_line("  [color=#c8a0ff]The spell finds nothing in %s: Mind Blank hides their thoughts and feelings.[/color]" % eng.nm(o))
+			# Soul of Deceit (Mastermind 17th, XGtE p.46): thoughts unreadable unless allowed, lies pass as truth.
+			elif o.id != caster.id and o.get("features", {}).has("soul_of_deceit") and eng.alive(o) and o.has("pos") and eng.dist(caster, o) <= 60:
+				eng.log_line("  [color=#c8a0ff]%s's mind stays closed (Soul of Deceit): the spell reads only what they allow (false thoughts on a Deception check against the caster's Insight), shows them truthful if they wish, and can't compel them to tell the truth.[/color]" % eng.nm(o))
 	if targets.is_empty():
 		return targets
 	var ids := {}

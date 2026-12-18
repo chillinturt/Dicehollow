@@ -111,12 +111,12 @@ func _ready() -> void:
 			crit_ok = false
 	check(crit_ok, "ranged hits on a paralysed creature within 5 ft are critical hits")
 
-	# --- Invisibility gives no edge against blindsight.
+	# --- Blindsight perceives an invisible creature, but the condition's attack effects stay (PHB p.291).
 	orc.senses = "blindsight 30 ft."
 	eng.add_effect(gob, {"name": "Invisible", "cond": "invisible", "src": "dm", "rounds": 99, "tick_cid": "none"})
 	eng.remove_effects_where(gob, func(e): return e.get("cond", "") == "paralyzed")
-	check(eng.attack_advantage(orc, gob, true) == 0, "attacking an invisible creature you sense with blindsight: no disadvantage")
-	check(eng.attack_advantage(gob, orc, true) == 0, "an invisible attacker gets no advantage against blindsight")
+	check(eng.can_see(orc, gob) and eng.attack_advantage(orc, gob, true) == -1, "attacking an invisible creature you sense with blindsight: still disadvantage")
+	check(eng.attack_advantage(gob, orc, true) == 1, "an invisible attacker keeps advantage against blindsight")
 	orc.senses = ""
 	check(eng.attack_advantage(orc, gob, true) == -1, "without blindsight the invisible goblin imposes disadvantage")
 

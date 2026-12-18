@@ -1735,7 +1735,7 @@
   "concentration": true,
   "ritual": false,
   "duration_rounds": 10,
-  "summary": "A creature within 30 ft makes a WIS save or has disadvantage attacking anyone but you and can't willingly move more than 30 ft from you.",
+  "summary": "A creature within 30 ft makes a WIS save or has disadvantage attacking anyone but you and needs another WIS save to move more than 30 ft from you.",
   "combat": {
    "target": "enemy",
    "save": "wis",
@@ -2291,6 +2291,7 @@
      "grants_advantage": true
     },
     "duration_rounds": 1,
+    "until_caster_turn_end": true,
     "one_attack": true
    }
   }
@@ -3881,6 +3882,9 @@
       "type": "radiant"
      }
     },
+    "on_hit": {
+     "brand": true
+    },
     "duration_rounds": 10
    }
   }
@@ -4823,6 +4827,7 @@
     "trigger": "start_turn",
     "save": "con",
     "half_on_save": true,
+    "shapechanger_dis": true,
     "damage": [
      {
       "dice": "2d10",

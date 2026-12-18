@@ -36,6 +36,12 @@ func run_turn(c: Dictionary) -> void:
 			eng.execute(c.id, "dodge", {})
 		return
 	_command_beast(c)
+	# A phase spider that is out on the Ethereal Plane comes back first: there is nothing to bite from there.
+	if eng.ethereal_jaunt_on(c):
+		for a in eng.get_actions(c):
+			if a.kind == "mjaunt" and a.enabled:
+				eng.execute(c.id, a.id, {})
+				break
 	# Armory chat 29 (poll): a creature beside a siege engine of its own side works it, and stays at its post.
 	if MapObjects.SIEGE.ai_turn(eng, c):
 		return
@@ -346,6 +352,14 @@ func _pre_buffs(c: Dictionary) -> void:
 # ---------------------------------------------------------------- planning
 
 func _best_plan(c: Dictionary, costs: Array) -> Dictionary:
+	# Weighing the options changes nothing (but the squares c is tried out on): a read-only spell, so the light
+	# map, lines of sight and the squares' order are worked out once for all of them (EngineBase.memo_open).
+	eng.memo_open(c)
+	var best := _best_plan_in(c, costs)
+	eng.memo_close()
+	return best
+
+func _best_plan_in(c: Dictionary, costs: Array) -> Dictionary:
 	var actions = eng.get_actions(c)
 	var reach = eng.reachable(c, eng.move_budget(c) if eng.s.in_combat and allow_move else 0)
 	var best = {}
@@ -353,7 +367,7 @@ func _best_plan(c: Dictionary, costs: Array) -> Dictionary:
 	for a in actions:
 		# Items from the pack (potions, scrolls, wand charges) are the player's to spend, not the AI's.
 		# (Magic or silvered ammunition too: its own attack buttons carry "ammo_uid".)
-		if not a.enabled or not a.cost in costs or a.kind in ["toggle", "mspecial"] or (a.kind == "basic" and a.id != "stabilize") or str(a.id).begins_with("inv:") or a.has("ammo_uid"):
+		if not a.enabled or not a.cost in costs or a.kind in ["toggle", "mspecial", "mjaunt", "mshape", "meminence"] or (a.kind == "basic" and not a.id in ["stabilize", "b_help"]) or str(a.id).begins_with("inv:") or a.has("ammo_uid"):
 			continue
 		if not use_resources and _costs_resources(a):
 			continue
@@ -367,25 +381,100 @@ func _best_plan(c: Dictionary, costs: Array) -> Dictionary:
 
 func _candidate_cells(c: Dictionary, t: Dictionary, rng: int, reach: Dictionary, ranged: bool, sight := false) -> Dictionary:
 	# Cheapest cell from which `t` is within range and visible. Ranged attackers avoid melee.
+	# A cell's score doesn't depend on the target, so the cells are put in order of score once (_cells_by_score,
+	# ties in the reach's own order) and the first that works is the one the plain search over every cell would
+	# keep. A target too far from every cell for the range is passed over before any square is tried.
+	var cells: Dictionary = _cells_by_score(c, reach, ranged)
+	var order: Array = cells.order
+	if order.is_empty() or (t.id != c.id and _gap(cells.box, _box(t)) * 5 > rng):
+		return {}
+	var tb := _box(t)
+	var fs: int = cells.fs
 	var saved: Vector2i = c.pos
 	var best = {}
-	var best_score = 999999.0
-	for cell in reach:
-		if reach[cell].get("occupied", false):
+	for e in order:
+		var cell: Vector2i = e[1]
+		# (The squares c fills from there lie in this box: farther than `rng` from it, they are out of range.)
+		if t.id != c.id and _gap(Rect2i(cell, Vector2i(fs, fs)), tb) * 5 > rng:
 			continue
 		c.pos = cell
 		# Spells that need "a creature you can see" also need the target in sight from there (light, darkness).
 		if eng.dist(c, t) <= rng and (t.id == c.id or eng.los(c, t)) and (not sight or t.id == c.id or eng.can_see(c, t)):
-			var score: float = reach[cell].cost
-			if ranged:
+			if float(e[0]) < 999999.0:
+				best = {"cell": cell, "cost": reach[cell].cost}
+			break
+	c.pos = saved
+	return best
+
+## The squares of `reach` c can stop on, by score: {"order": [[score, cell]...] lowest first (ties in the reach's
+## order), "box": a Rect2i holding every square c would fill from any of them, "fs": c's footprint}. The score is
+## the movement cost, and for a ranged attacker 40 more for each conscious enemy within 5 ft there. Reused within a
+## read-only spell (the AI weighing its options) for the same reach.
+func _cells_by_score(c: Dictionary, reach: Dictionary, ranged: bool) -> Dictionary:
+	var key := ["cells_by_score", str(c.id), ranged]
+	if eng.memo_depth > 0:
+		var kept = eng.memo.get(key)
+		if kept != null and is_same(kept.reach, reach):
+			if EngineBase.memo_check:
+				EngineBase.memo_verify("cell order", kept.out, _score_cells(c, reach, ranged))
+			return kept.out
+	var out := _score_cells(c, reach, ranged)
+	if eng.memo_depth > 0:
+		eng.memo[key] = {"reach": reach, "out": out}
+	return out
+
+func _score_cells(c: Dictionary, reach: Dictionary, ranged: bool) -> Dictionary:
+	var fs: int = eng.foot_sz(c)
+	var saved: Vector2i = c.pos
+	# The enemies that could count against a square: what enemies_of(c) keeps, less the part that depends on
+	# where c stands (a hidden one counts only if c's blindsense finds it from there).
+	var near: Array = []
+	var pit: bool = str(c.get("bout_vs", "")) != ""
+	if ranged and not pit:
+		var all_foes: bool = eng._sees_all_as_enemies(c)
+		for o in eng.all_combatants():
+			if eng.alive(o) and (o.team != c.team or (all_foes and o.id != c.id)) and eng.same_space(c, o) and eng.conscious(o):
+				near.append([o, _box(o)])
+	var order: Array = []
+	var lo := Vector2i(1 << 30, 1 << 30)
+	var hi := Vector2i(-(1 << 30), -(1 << 30))
+	var i := 0
+	for cell in reach:
+		if reach[cell].get("occupied", false):
+			continue
+		var score: float = reach[cell].cost
+		if ranged:
+			c.pos = cell
+			if pit:
 				for o in eng.enemies_of(c):
 					if eng.conscious(o) and eng.dist(c, o) <= 5:
 						score += 40.0
-			if score < best_score:
-				best_score = score
-				best = {"cell": cell, "cost": reach[cell].cost}
+			else:
+				var cb := Rect2i(cell, Vector2i(fs, fs))
+				for ob in near:
+					var o: Dictionary = ob[0]
+					if _gap(cb, ob[1]) <= 1 and eng.dist(c, o) <= 5 and (not o.get("hidden", false) or eng.blindsense_finds(c, o)):
+						score += 40.0
+		order.append([score, cell, i])
+		i += 1
+		lo = Vector2i(mini(lo.x, cell.x), mini(lo.y, cell.y))
+		hi = Vector2i(maxi(hi.x, cell.x), maxi(hi.y, cell.y))
 	c.pos = saved
-	return best
+	order.sort_custom(func(x, y): return x[0] < y[0] or (x[0] == y[0] and x[2] < y[2]))
+	var box := Rect2i(lo, hi - lo + Vector2i(fs, fs)) if not order.is_empty() else Rect2i()
+	return {"order": order, "box": box, "fs": fs}
+
+## The box of squares creature `o` may fill (its footprint, mount included; walls can only shrink what it fills).
+func _box(o: Dictionary) -> Rect2i:
+	var sz: int = eng.foot_sz(o)
+	return Rect2i(o.pos, Vector2i(sz, sz))
+
+## Squares between two boxes (0 when they touch or overlap): no square of one is nearer than this to a square of the
+## other, so eng.dist between creatures inside them is at least 5 times this.
+static func _gap(a: Rect2i, b: Rect2i) -> int:
+	var gx: int = maxi(0, maxi(b.position.x - (a.position.x + a.size.x - 1), a.position.x - (b.position.x + b.size.x - 1)))
+	var gy: int = maxi(0, maxi(b.position.y - (a.position.y + a.size.y - 1), a.position.y - (b.position.y + b.size.y - 1)))
+	return maxi(gx, gy)
 
 ## An open space within 15 ft of Echo Knight `c` and beside creature `t`, or (-1, -1).
 func _echo_spot(c: Dictionary, t: Dictionary) -> Vector2i:
@@ -418,6 +507,22 @@ func _eval_echo_attack(c: Dictionary, a: Dictionary) -> Dictionary:
 			best = {"aid": a.id, "value": ev, "targets": [t.id]}
 	return best
 
+## Spiritual Weapon: strike a creature the floating weapon can reach (20 ft flight, then 5 ft), from its square, no
+## moving. Flying it without a strike ("spiritual_weapon_move") is left to the player.
+func _eval_weapon_strike(c: Dictionary, a: Dictionary) -> Dictionary:
+	if not a.has("atk"):
+		return {}
+	var best = {}
+	for t in eng.enemies_of(c):
+		var spot: Vector2i = eng.sw_strike_spot(c, t)
+		if spot.x < 0:
+			continue
+		var od: Dictionary = eng.attack_odds_from(c, spot, t, a.atk, {"spell": true})
+		var ev: float = _target_value(c, t, float(od.p) * _avg_parts(a.atk.get("damage", [])))
+		if best.is_empty() or ev > best.value:
+			best = {"aid": a.id, "value": ev, "targets": [t.id]}
+	return best
+
 func _evaluate(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 	match a.kind:
 		"weapon":
@@ -434,7 +539,13 @@ func _evaluate(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 				return {}
 			return _eval_attack(c, a, reach, atks)
 		"msave":
-			return _eval_area(c, a, reach, a.m.get("damage", []), int(a.m.get("dc", 10)), a.m.get("save", "dex"), a.m.get("half_on_save", true), a.m.get("condition", ""))
+			# Frightful Presence comes free with a dragon's Multiattack: not worth a whole action on its own.
+			for x in c.get("mactions", []):
+				if str(x.get("kind", "")) == "multiattack" and str(a.m.get("name", "")) in x.get("sequence", []):
+					return {}
+			# A wail that drops whoever fails is worth far more than the damage a success takes.
+			var mdmg: Array = [{"dice": "10d6", "type": "psychic"}] if a.m.get("drop_on_fail", false) else a.m.get("damage", [])
+			return _eval_area(c, a, reach, mdmg, int(a.m.get("dc", 10)), a.m.get("save", "dex"), a.m.get("half_on_save", true), a.m.get("condition", ""))
 		"spell":
 			# Rituals are for players: the AI casts with slots (the quick ritual is kept for them too).
 			if int(a.get("ritual", 0)) > 0:
@@ -450,6 +561,28 @@ func _evaluate(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 						var pos = _candidate_cells(c, o, 5, reach, false)
 						if not pos.is_empty():
 							return {"aid": a.id, "value": 9.0, "targets": [o.id], "cell": pos.cell}
+			elif a.id == "b_help":
+				return _eval_tactics_help(c, a, reach)
+		"mswallow":
+			# A giant toad swallows the creature it holds: the bite, then the acid every turn and the creature out of the fight.
+			var held: Dictionary = eng.swallow_target(c, a.m)
+			if held.is_empty():
+				return {}
+			var bite: Dictionary = {}
+			for x in eng.attacks_of(c):
+				if str(x.name) == str(a.m.get("attack", "Bite")):
+					bite = x
+			if bite.is_empty():
+				return {}
+			var p_hit: float = eng.hit_chance(int(bite.get("to_hit", 0)), eng.eff_ac(held), eng.attack_advantage(c, held, true, bite))
+			var acid: float = _avg_parts([a.m.get("acid", {"dice": "3d6", "type": "acid"})])
+			return {"aid": a.id, "value": p_hit * (_avg_parts(bite.get("damage", [])) + acid * 2.0) + 4.0, "targets": [held.id], "cell": c.pos}
+		"meyes":
+			var seen: Array = eng.enemies_of(c).filter(func(o): return int(o.hp) > 0 and eng.dist(c, o) <= int(a.range) and eng.can_see(c, o) and eng.los(c, o) and not eng.in_antimagic(o))
+			if seen.is_empty():
+				return {}
+			seen.sort_custom(func(x, y): return int(x.hp) < int(y.hp))
+			return {"aid": a.id, "value": 30.0, "targets": seen.slice(0, 3).map(func(o): return o.id), "cell": c.pos}
 		"mprotector":
 			var n = 0
 			for o in eng.allies_of(c):
@@ -485,6 +618,8 @@ func _eval_attack(c: Dictionary, a: Dictionary, reach: Dictionary, atks: Array) 
 	# Enemies Abound: every creature looks like a foe and the target is picked at random.
 	var confused: bool = eng._sees_all_as_enemies(c)
 	for t in eng.enemies_of(c):
+		if atks.size() == 1 and eng.attack_requirement(c, t, first) != "":
+			continue
 		var pos = _candidate_cells(c, t, rng, reach, not first.get("melee", true))
 		if pos.is_empty():
 			continue
@@ -672,6 +807,13 @@ func _eval_spell(c: Dictionary, a: Dictionary, reach: Dictionary, override: Dict
 		for o in eng.enemies_of(c):
 			if eng.dist(c, o) <= int(cbd.aura.get("radius", 10)) + 15:
 				n += 1
+		# Circle of Power: worth it for the friends it covers, while foes are close.
+		if cbd.aura.get("circle_of_power", false):
+			var na: int = 1
+			for o in eng.allies_of(c):
+				if o.id != c.id and eng.dist(c, o) <= 30:
+					na += 1
+			return {"aid": a.id, "value": (na * 4.0 if n > 0 else 0.0) - cost_pen, "slot": slot}
 		return {"aid": a.id, "value": n * Dice.average(cbd.aura.get("damage", [{"dice": "2d8"}])[0].dice) * 1.2 - cost_pen, "slot": slot}
 	# Buffs on allies (Bless etc.) when enemies are near.
 	# Skip buffs the engine can't make do anything (Guidance, effects without mods), and
@@ -721,6 +863,35 @@ func _eval_repeat(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary
 func caster_mod(c: Dictionary, a: Dictionary) -> int:
 	return int(eng.caster_entry(c, a.get("class", "")).get("mod", 0))
 
+## Master of Tactics (Mastermind 3rd): a bonus-action Help on an enemy within 30 ft that one of the mastermind's
+## allies is fighting (beside it, or shooting at it), so that ally's next attack has advantage. Not on an enemy
+## already helped against, and only where the enemy can see or hear the mastermind. Moves no further for it.
+func _eval_tactics_help(c: Dictionary, a: Dictionary, _reach: Dictionary) -> Dictionary:
+	var best: Dictionary = {}
+	var best_v := 0.0
+	for t in eng.enemies_of(c):
+		if t.hp <= 0 or not eng.alive(t) or eng.dist(c, t) > int(a.range) or not eng.los(c, t):
+			continue
+		if t.get("effects", []).any(func(e): return e.get("tag", "") == "helped" and str(e.get("for_team", "")) == str(c.team)):
+			continue
+		if eng.dist(c, t) > 5 and not eng.can_see(t, c) and eng.has_cond(t, "deafened"):
+			continue
+		var v := 0.0
+		for o in eng.allies_of(c, false):
+			if o.id == c.id or o.get("no_attack", false) or o.hp <= 0 or eng.is_incapacitated(o):
+				continue
+			var melee_ok: bool = eng.dist(o, t) <= 5
+			var shoots: bool = eng.dist(o, t) <= 80 and eng.attacks_of(o).any(func(x): return not x.get("melee", true))
+			if melee_ok or shoots:
+				# Advantage is worth more to a rogue (it turns on Sneak Attack).
+				v = maxf(v, 4.0 if o.get("features", {}).has("sneak_attack") else 2.5)
+		if v > best_v:
+			best_v = v
+			best = t
+	if best.is_empty():
+		return {}
+	return {"aid": a.id, "value": best_v, "targets": [best.id]}
+
 func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionary:
 	if a.get("repeat", false):
 		return _eval_repeat(c, a, reach)
@@ -728,6 +899,8 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 		return _eval_attack(c, a, reach, [a.atk, a.atk])
 	if a.get("from_echo", false):
 		return _eval_echo_attack(c, a)
+	if a.get("via_weapon", false):
+		return _eval_weapon_strike(c, a)
 	if a.has("atk"):
 		return _eval_attack(c, a, reach, [a.atk])
 	match a.id:
@@ -770,6 +943,10 @@ func _eval_feature(c: Dictionary, a: Dictionary, reach: Dictionary) -> Dictionar
 			for o in eng.enemies_of(c):
 				if eng.dist(c, o) <= int(a.range) and o.hp > 0 and not eng.has_tag(o, "turned") and (not kinds.has(a.id) or str(o.get("type", "")) in kinds[a.id]):
 					n += 1
+			# Turning reaches every creature of the kind in range, the AI's own side's too: it doesn't turn its own.
+			if kinds.has(a.id) and eng.all_combatants().any(func(o): return o.id != c.id and eng.alive(o) and o.hp > 0 and not eng.hostile(c, o) \
+					and eng.dist(c, o) <= int(a.range) and str(o.get("type", "")) in kinds[a.id]):
+				n = 0
 			if n >= 2 or (n >= 1 and a.id == "radiance_of_the_dawn"):
 				return {"aid": a.id, "value": 6.0 * n}
 		"preserve_life", "balm_of_peace":

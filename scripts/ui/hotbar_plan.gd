@@ -18,6 +18,8 @@ const GROUPS := {
 	"disengage": "disengage", "b_disengage": "disengage",
 	"hide": "hide", "b_hide": "hide", "hide_careful": "hide",
 	"help": "help", "help_check": "help",
+	# Master of Tactics (Mastermind): the bonus-action Help is its own button on the main bar.
+	"b_help": "help_bonus", "b_help_check": "help_bonus",
 	"shove_prone": "shove", "shove_push": "shove",
 	# Armory chat 26: digging, one Build entry (only for a character carrying a shovel or a miner's pick).
 	"bld_dig": "build", "bld_shaft": "build", "bld_fill": "build", "bld_cover": "build", "bld_bury": "build",
@@ -30,9 +32,9 @@ const GROUPS := {
 	"sg_build": "build", "sg_work": "build", "sg_fab": "build", "sg_pack": "build", "sg_unpack": "build",
 	"sg_load": "siege", "sg_aim": "siege", "sg_fire": "siege", "sg_ram": "siege", "sg_tip": "siege", "sg_climb": "siege", "sg_push": "siege",
 }
-const GROUP_NAMES := {"dash": "Dash", "disengage": "Disengage", "hide": "Hide", "help": "Help", "shove": "Shove", "build": "⛏ Build", "siege": "🎯 Siege Engine"}
+const GROUP_NAMES := {"dash": "Dash", "disengage": "Disengage", "hide": "Hide", "help": "Help", "help_bonus": "Help (bonus)", "shove": "Shove", "build": "⛏ Build", "siege": "🎯 Siege Engine"}
 ## Groups whose press asks which of its actions (not a bonus/action split).
-const ASK_GROUPS := ["help", "shove", "build", "siege"]
+const ASK_GROUPS := ["help", "help_bonus", "shove", "build", "siege"]
 ## Buttons that sit in the More fold of the All tab.
 const MORE := ["disengage", "help", "ready", "grapple", "shove", "build"]
 ## Item uses that stay on the main bar (healing and thrown flasks); every other item use (lights, Swap Weapons,
@@ -42,6 +44,7 @@ const BAR_ITEMS := ["inv:drink:", "inv:kit:", "inv:throw:", "inv:bolt:", "inv:br
 const BAR_TOGGLES := ["use_insp"]
 ## Labels for the choice a press of Help or Shove asks.
 const CHOICE_LABELS := {"help": "Help with an attack", "help_check": "Help with a check",
+	"b_help": "Help with an attack (bonus action)", "b_help_check": "Help with a check (bonus action)",
 	"hide_careful": "Hide carefully: the whole party takes a minute, every d20 counts as a 20",
 	"shove_prone": "Knock prone", "shove_push": "Push away",
 	"bld_dig": "Dig (a hole, deeper, a tunnel, or dig up a cache)", "bld_shaft": "Dig a shaft down to the Underdark", "bld_fill": "Fill in a hole (or bury a cache)",
@@ -79,7 +82,7 @@ static func build(actions: Array, cat: String, classic: bool, in_combat: bool) -
 	for a in list:
 		var g: String = str(GROUPS.get(str(a.id), ""))
 		# Out of a fight there is no attack to help with: only the check form is left.
-		if str(a.id) == "help" and not in_combat:
+		if str(a.id) in ["help", "b_help"] and not in_combat:
 			continue
 		if g == "":
 			if _in_tab(a, cat, false):
@@ -161,10 +164,10 @@ static func _merge(e: Dictionary) -> void:
 		e.choose = false
 		e.split = on2.size() > 1
 	var shown: Dictionary = (e.pick if not e.pick.is_empty() else vs[0]).duplicate()
-	if vs.size() > 1 or g in ["help", "build", "siege"]:
+	if vs.size() > 1 or g in ["help", "help_bonus", "build", "siege"]:
 		shown.name = str(GROUP_NAMES.get(g, shown.name))
 		if g in ASK_GROUPS and e.choose:
-			shown.cost = "action" if g in ["help", "siege"] else ("free" if g == "build" else "attack")
+			shown.cost = "action" if g in ["help", "siege"] else ("bonus" if g == "help_bonus" else ("free" if g == "build" else "attack"))
 		shown.desc = _merged_desc(e)
 	if e.pick.is_empty():
 		shown.enabled = false

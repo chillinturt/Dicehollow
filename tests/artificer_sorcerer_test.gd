@@ -180,6 +180,7 @@ func _rules() -> void:
 
 func _tinkering_and_tools() -> void:
 	var sh: Dictionary = artificer("alchemist", 1, {"inventory": []})
+	Inventory.add(sh, "tinkers_tools", 1)
 	var cands: Array = []
 	for i in 6:
 		cands.append(Inventory.add(sh, "candle", 1))
@@ -188,7 +189,7 @@ func _tinkering_and_tools() -> void:
 	check(Inventory.tinker(sh, sh, stack.uid, "light") == "", "Magical Tinkering: a candle gets the light property")
 	var lit: Array = Inventory.list(sh).filter(func(e): return str(e.get("tinker", "")) == "light")
 	check(lit.size() == 1 and int(lit[0].qty) == 1, "Magical Tinkering: one object from a stack")
-	check(Inventory.light_sources(sh).any(func(l): return int(l.ft) == 5), "Magical Tinkering: it sheds light in 5 ft")
+	check(Inventory.light_sources(sh).any(func(l): return int(l.ft) == 10 and int(l.bright) == 5), "Magical Tinkering: bright light in 5 ft, dim 5 ft more")
 	for i in 5:
 		var rest: Array = Inventory.list(sh).filter(func(e): return str(e.id) == "candle" and str(e.get("tinker", "")) == "")
 		Inventory.tinker(sh, sh, rest[0].uid, "sound")

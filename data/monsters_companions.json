@@ -422,7 +422,7 @@
   "actions": [
    {"name": "Multiattack", "kind": "multiattack", "sequence": ["Scimitar", "Scimitar", "Scimitar"], "desc": "Three scimitar attacks."},
    {"name": "Scimitar", "kind": "melee", "to_hit": 9, "reach": 5, "damage": [{"dice": "2d6+5", "type": "slashing"}, {"dice": "1d6", "type": "lightning"}]},
-   {"name": "Create Whirlwind", "kind": "save", "save": "str", "dc": 18, "area": {"shape": "emanation", "size": 5}, "damage": [{"dice": "3d8", "type": "bludgeoning"}], "half_on_save": true, "recharge": 5, "condition": "prone", "desc": "A whirlwind of air: each creature within 5 ft takes bludgeoning damage and is knocked prone on a failure; half damage on a success."}
+   {"name": "Create Whirlwind", "magic": true, "kind": "save", "save": "str", "dc": 18, "area": {"shape": "emanation", "size": 5}, "damage": [{"dice": "3d8", "type": "bludgeoning"}], "half_on_save": true, "recharge": 5, "condition": "prone", "desc": "A whirlwind of air: each creature within 5 ft takes bludgeoning damage and is knocked prone on a failure; half damage on a success."}
   ],
   "bonus_actions": [], "reactions": [], "legendary_actions": [], "token_color": "#6fc6e8"
  },

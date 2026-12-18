@@ -504,6 +504,9 @@ func _kas_and_orcus() -> void:
 	var kas := Inventory.add_entry(hero, Inventory.make_magic(RandomNumberGenerator.new(), "sword_of_kas", false))
 	kas.eq = true
 	kas.att = true
+	# A random major property can be a once-a-dawn casting of one of the sword's own spells: count the sword's alone.
+	if kas.get("art", null) is Dictionary:
+		kas.art.props = kas.art.get("props", []).filter(func(p): return str(p.get("spell", "")) == "")
 	check(CS.crit_from({"item": "sword_of_kas", "item_uid": str(kas.uid)}) == 19, "Kas scores a critical hit on 19-20")
 	check(CS.describe(kas).contains("Sentient"), "Kas is sentient")
 	var daily := 0

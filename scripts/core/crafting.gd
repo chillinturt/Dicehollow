@@ -221,6 +221,31 @@ static func grants(ch: Dictionary) -> Array:
 	push.call(str(Data.race(race).get("name", Data.pretty(race))), "race:" + race, RACE_TOOLS.get(race, []))
 	var rs := "%s/%s" % [race, str(ch.get("subrace", ""))]
 	push.call(str(Data.race(race).get("name", Data.pretty(race))), "race:" + rs, RACE_TOOLS.get(rs, []))
+	# Master of Intrigue (Mastermind 3rd, XGtE p.46): the disguise kit, the forgery kit and one gaming set. A kit
+	# the character already has from elsewhere (a charlatan's, say) becomes a free pick of another tool (PHB p.125).
+	for c in ch.get("classes", []):
+		if str(c.get("id", "")) == "rogue" and str(c.get("subclass", "")) == "mastermind" and int(c.get("level", 0)) >= 3:
+			var have := {}
+			for g in out:
+				have[pick_of(ch, g)] = true
+			var mm: Array = []
+			for t in ["disguise_kit", "forgery_kit"]:
+				if have.has(t):
+					var spare := ""
+					for x in all_tools(["artisan", "gaming", "instrument", "kit"]):
+						if not have.has(x) and not x in ["disguise_kit", "forgery_kit"] and not mm.any(func(m): return m is Dictionary and str(m.def) == x):
+							spare = x
+							break
+					mm.append({"of": ["artisan", "gaming", "instrument", "kit"], "def": spare if spare != "" else t})
+				else:
+					mm.append(t)
+			var game := "dice_set"
+			for x in all_tools(["gaming"]):
+				if not have.has(x):
+					game = x
+					break
+			mm.append({"of": ["gaming"], "def": game})
+			push.call("Mastermind", "sub:mastermind", mm)
 	return out
 
 ## The tool a pick slot holds: the player's choice if it's allowed, else the default.
@@ -322,6 +347,21 @@ static func bg_languages(ch: Dictionary) -> Array:
 	for t in custom_bg(ch).get("tools", []):
 		if str(t).begins_with("lang:"):
 			out.append(str(t).substr(5))
+	return out
+
+## Languages picked on the sheet beyond the race's own: a custom background's, and the two from Master of
+## Intrigue (Mastermind 3rd; sheet choices mastermind_lang_a / _b, see Progression.feature_choices).
+const MASTERMIND_LANGS := [["mastermind_lang_a", "Elvish"], ["mastermind_lang_b", "Infernal"]]
+static func languages(ch: Dictionary) -> Array:
+	var out: Array = bg_languages(ch)
+	if Rules.class_level(ch, "rogue") >= 3 and ch.get("classes", []).any(func(c): return str(c.get("id", "")) == "rogue" and str(c.get("subclass", "")) == "mastermind"):
+		var picks = ch.get("choices", {})
+		for row in MASTERMIND_LANGS:
+			var l := str(picks.get(row[0], row[1])) if picks is Dictionary else str(row[1])
+			if not l in LANGUAGES:
+				l = str(row[1])
+			if not l in out:
+				out.append(l)
 	return out
 
 ## What's wrong with a custom background ("" if it's fine).

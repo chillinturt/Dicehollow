@@ -378,17 +378,26 @@ func _legendary() -> void:
 	check(e.parry_bonus(dr, pc) == 3, "Parry: +3 AC against the hero")
 	req({"type": "dm_start_combat"})
 	Session.auto_monsters = true
-	# The hero's turn: the drake's legendary actions show for the DM while it isn't its turn.
+	# The hero's turn: the drake's legendary actions show for the DM while it isn't its turn. MM 11: one at the end of
+	# another creature's turn; taken while the hero is busy (here, after a move), it waits for that turn to end.
 	e.s.turn = e.s.order.find(pid)
 	e.begin_turn(pc)
+	pc.turn.moved = 5
 	var la: Dictionary = e.find_action(dr, "leg:leg0")
 	check(not la.is_empty() and la.enabled and la.cost == "legendary", "the DM can take a legendary action during the hero's turn")
 	check(not e.find_action(dr, "leg:leg3").is_empty(), "including a text-only one")
-	var hp0: int = int(pc.hp)
 	mark()
-	check(e.execute(dr.id, "leg:leg0", {"targets": [pid]}), "Claw as a legendary action")
-	check(int(dr.legendary.left) == 2 and "legendary action" in log_text(), "one point spent (%d left)" % int(dr.legendary.left))
-	check(e.execute(dr.id, "leg:leg1", {"targets": [pid], "cell": dr.pos}) and int(dr.legendary.left) == 0, "Tail Sweep costs two")
+	check(e.execute(dr.id, "leg:leg0", {"targets": [pid]}) and int(dr.legendary.left) == 3 and "at the end of" in log_text(),
+		"Claw as a legendary action: it waits for the end of the hero's turn")
+	check(not e.find_action(dr, "leg:leg1").enabled, "one legendary action at the end of each turn")
+	e._legendary_window(pc)   # the hero's turn ends
+	check(int(dr.legendary.left) == 2 and "takes a legendary action: Claw" in log_text(), "as it ends, the Claw: one point spent (%d left)" % int(dr.legendary.left))
+	# The hero's next turn: Tail Sweep at its end.
+	e.begin_turn(pc)
+	pc.turn.moved = 5
+	check(e.execute(dr.id, "leg:leg1", {"targets": [pid], "cell": dr.pos}), "Tail Sweep, declared during the hero's next turn")
+	e._legendary_window(pc)
+	check(int(dr.legendary.left) == 0, "Tail Sweep costs two")
 	check(not e.find_action(dr, "leg:leg0").enabled, "none left now")
 	# Its own turn: the points come back, and legendary actions can't be taken then.
 	e.s.turn = e.s.order.find(dr.id)

@@ -32,6 +32,11 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	c.sz = 1
 	c.size = str(Data.race(ch.get("race", "")).get("size", "medium"))
 	c.race = str(ch.get("race", ""))   # kinship in Adventure towns (Adventure.race_of)
+	# Racial traits about air and water, read by EngineBase "underwater" (Amphibious, Hold Breath...).
+	var air_traits: Array = (Data.race(c.race).get("traits", []) + Data.subrace(c.race, str(ch.get("subrace", ""))).get("traits", [])).filter(
+		func(t): return str(t.get("name", "")).to_lower() in ["amphibious", "child of the sea", "hold breath", "unending breath"])
+	if not air_traits.is_empty():
+		c.race_traits = air_traits
 	c.alignment = Rules.alignment_code(ch.get("alignment", ""))   # "" until an old sheet's alignment is picked
 	if str(ch.get("deity", "")) != "":
 		c.deity = str(ch.deity)   # a cleric's or paladin's god (armory chat 3: its shrines answer them more readily)
@@ -137,6 +142,23 @@ static func from_character(id: String, ch: Dictionary, owner: int) -> Dictionary
 	if ch.get("legend", null) is Dictionary and not ch.legend.is_empty():
 		c.legend = ch.legend.duplicate(true)
 		EngineBase.AF.reapply(null, c)
+		# Combat test chat 14: Wish's resistance stays for good.
+		for r in c.legend.get("wish_resist", []):
+			if not r in c.resist:
+				c.resist.append(r)
+	# Combat test chat 14: the character with every magic item asleep (an Antimagic Field's sphere): the armor class,
+	# saves and resistances it falls back on there (EngineBase.eff_ac, saving_throw, apply_damage). Empty: no magic.
+	c.amf_base = {}
+	if (ch.get("inventory", []) if ch.get("inventory", null) is Array else []).any(func(e): return e is Dictionary and Inventory.is_magic(Inventory.def(e))) \
+			or not ch.get("infusions", []).is_empty() or st.features.has("blessing_of_the_forge"):
+		Inventory.mundane = true
+		var st0: Dictionary = Rules.derive(ch)
+		Inventory.mundane = false
+		var r0: Array = st0.resist.duplicate()
+		for r in c.get("legend", {}).get("wish_resist", []):
+			if not r in r0:
+				r0.append(r)
+		c.amf_base = {"ac": int(st0.ac), "save_bonus": st0.save_bonus.duplicate(), "resist": r0, "immune": st0.immune.duplicate()}
 	return c
 
 static func _race_name(ch: Dictionary) -> String:
@@ -195,29 +217,47 @@ static func from_monster(id: String, mid: String) -> Dictionary:
 	for t in m.get("traits", []):
 		if t.has("tag"):
 			tags[t.tag] = t.get("value", true)
+		else:
+			# A trait typed in by name (a custom monster) still works when it is one the game knows.
+			var kt: Array = known_trait_tag(str(t.get("name", "")))
+			if not kt.is_empty() and not tags.has(kt[0]):
+				tags[kt[0]] = kt[1]
 		if "Mundane" in str(t.get("name", "")) or "nonmagical" in str(t.get("desc", "")).to_lower():
 			mundane = true
+		# Regeneration's off switches (a troll: acid and fire; a vampire: radiant and sunlight); a golem's absorption.
+		if t.get("stopped_by", null) is Array:
+			c.regen_stop = t.stopped_by.duplicate()
+		if t.get("not_in_sunlight", false):
+			c.regen_not_in_sun = true
+		if t.get("absorbs", null) is Array:
+			c.absorbs = t.absorbs.duplicate()
 	c.tags = tags
 	c.mundane_resist = mundane
 	# "... nonmagical attacks that aren't silvered": a silvered weapon gets through as well (lycanthropes).
 	c.mundane_silver = m.get("traits", []).any(func(t): return "silvered" in str(t.get("desc", "")).to_lower())
 	if tags.has("legendary_resistance"):
-		c.legendary_res = int(tags.legendary_resistance) if tags.legendary_resistance is int else 3
+		c.legendary_res = int(tags.legendary_resistance) if (tags.legendary_resistance is int or tags.legendary_resistance is float) else 3
 	# Monster actions -> attack profiles + special actions.
 	var attacks: Array = []
 	var mact: Array = []
 	var idx = 0
+	# A monster's attacks are magical only where its stat block says so (a golem's Magic Weapons), whatever its CR.
+	var magic_weapons: bool = m.get("traits", []).any(func(t): return "Magic Weapons" in str(t.get("name", "")) or "weapon attacks are magic" in str(t.get("desc", "")).to_lower())
 	for a in m.get("actions", []):
 		var kind: String = a.get("kind", "special")
 		var aid = "m%d" % idx
 		idx += 1
+		if int(a.get("per_day", 0)) > 0:
+			c.resources["mact_" + str(a.name)] = {"name": "%s (%d/day)" % [a.name, int(a.per_day)], "max": int(a.per_day), "cur": int(a.per_day), "reset": "long"}
 		if kind == "melee" or kind == "ranged":
 			attacks.append({
 				"id": aid, "name": a.name, "melee": kind == "melee", "to_hit": int(a.get("to_hit", 0)),
 				"damage": a.get("damage", []), "reach": int(a.get("reach", 5)), "range": int(a.get("range", 0)),
-				"long_range": int(a.get("long_range", 0)), "on_hit": a.get("on_hit", {}), "magic": c.cr >= 4,
+				"long_range": int(a.get("long_range", 0)), "on_hit": a.get("on_hit", {}), "magic": bool(a.get("magic", magic_weapons)),
 				"props": [], "monster": true, "recharge": int(a.get("recharge", 0)), "desc": a.get("desc", ""),
 			})
+			if a.has("requires"):
+				attacks[-1].requires = str(a.requires)
 		else:
 			var d: Dictionary = a.duplicate(true)
 			d.id = aid
@@ -246,6 +286,16 @@ static func from_monster(id: String, mid: String) -> Dictionary:
 			c.legendary_acts.append(la)
 		var n: int = clampi(int(m.get("legendary_count", 3)), 1, 5)
 		c.legendary = {"max": n, "left": n}
+	# Lair actions (CombatEngine "lair actions", MM p.11): taken on initiative count 20 while it is in its lair
+	# (c.in_lair: the DM's switch, or an Adventure lair's boss).
+	var lair: Array = m.get("lair_actions", []) if m.get("lair_actions", null) is Array else []
+	if not lair.is_empty():
+		c.lair_acts = []
+		for i in lair.size():
+			var la: Dictionary = lair[i].duplicate(true) if lair[i] is Dictionary else {}
+			if str(la.get("id", "")) == "":
+				la.id = "lair%d" % i
+			c.lair_acts.append(la)
 	c.traits = m.get("traits", [])
 	var sc: Dictionary = m.get("spellcasting", {})
 	if not sc.is_empty():
@@ -264,9 +314,30 @@ static func from_monster(id: String, mid: String) -> Dictionary:
 			"bonus_spells": [], "pact": false, "max_level": slots.size(),
 		}]
 		if not once.is_empty():
+			# Innate Spellcasting (MM p.10): "3/day each" is per_day {"entangle": 3, ...}; anything not listed is 1/day.
+			var per_day: Dictionary = sc.get("per_day", {}) if sc.get("per_day", null) is Dictionary else {}
 			for s in once:
-				c.resources["innate_" + s] = {"name": Data.spell(s).get("name", s) + " (1/day)", "max": 1, "cur": 1, "reset": "long"}
+				var n: int = maxi(1, int(per_day.get(s, 1)))
+				c.resources["innate_" + s] = {"name": "%s (%d/day)" % [Data.spell(s).get("name", s), n], "max": n, "cur": n, "reset": "long"}
 	return c
+
+## The tag the game uses for a trait it knows by name ("Magic Resistance", "Turn Resistance", "Turn Immunity",
+## "Legendary Resistance (3/Day)"...), as [tag, value]; [] for any other name.
+static func known_trait_tag(trait_name: String) -> Array:
+	var n := trait_name.strip_edges().to_lower()
+	if n.begins_with("legendary resistance"):
+		var mt := RegEx.create_from_string("([0-9]+) */ *day").search(n)
+		return ["legendary_resistance", int(mt.get_string(1)) if mt else 3]
+	match n:
+		"magic resistance":
+			return ["magic_resistance", true]
+		"turn resistance", "turn defiance":
+			return ["turn_resistance", true]
+		"turn immunity":
+			return ["turn_immunity", true]
+		"marshal undead":
+			return ["marshal_undead", true]
+	return []
 
 ## Beast form for Wild Shape: overlays physical stats onto the druid.
 static func wild_shape_form(mid: String) -> Dictionary:

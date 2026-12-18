@@ -204,7 +204,10 @@ func _monsters() -> void:
 			breath = a
 	check(breath.get("recharge", 0) == 5 and breath.get("dc", 0) == 16 and breath.damage[0].dice == "10d10", "blue dragon: Lightning Breath DC 16, 10d10, recharge 5-6")
 	check(Data.monster("flameskull").spellcasting.slots == [3, 2, 1], "flameskull has three 1st, two 2nd, one 3rd level slots")
-	check(Data.monster("drow").spellcasting.slots == [1, 1], "drow: darkness and faerie fire once each")
+	# MM 128: Innate Spellcasting, 1/day each darkness and faerie fire (no spell slots).
+	var drow: Dictionary = CombatantFactory.from_monster("x", "drow")
+	check(Data.monster("drow").spellcasting.slots == [] and int(drow.resources.get("innate_darkness", {}).get("max", 0)) == 1
+		and int(drow.resources.get("innate_faerie_fire", {}).get("max", 0)) == 1, "drow: darkness and faerie fire once each")
 	# Every one of them fights without errors, as the party's foe and as the party's ally-less brawl.
 	var party := CharacterStore.premades()
 	var rounds := 0

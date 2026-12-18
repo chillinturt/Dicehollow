@@ -195,6 +195,7 @@
    {"id":"arcane_trickster","name":"Arcane Trickster","source":"PHB","caster":"third","spell_ability":"int","spell_list":"wizard",
     "cantrips":[0,0,3,3,3,3,3,3,3,4,4,4,4,4,4,4,4,4,4,4],"known":[0,0,3,4,4,4,5,6,6,7,8,8,9,10,10,11,11,11,12,13],
     "features":{"3":["spellcasting","mage_hand_legerdemain"],"9":["magical_ambush"],"13":["versatile_trickster"],"17":["spell_thief"]}},
+   {"id":"mastermind","name":"Mastermind","source":"XGtE","features":{"3":["master_of_intrigue","master_of_tactics"],"9":["insightful_manipulator"],"13":["misdirection"],"17":["soul_of_deceit"]}},
    {"id":"swashbuckler","name":"Swashbuckler","source":"XGtE","features":{"3":["fancy_footwork","rakish_audacity"],"9":["panache"],"13":["elegant_maneuver"],"17":["master_duelist"]}},
    {"id":"scout","name":"Scout","source":"XGtE","features":{"3":["skirmisher","survivalist"],"9":["superior_mobility"],"13":["ambush_master"],"17":["sudden_strike"]}},
    {"id":"phantom","name":"Phantom","source":"TCoE","features":{"3":["whispers_of_the_dead","wails_from_the_grave"],"9":["tokens_of_the_departed"],"13":["ghost_walk"],"17":["deaths_friend"]}},
