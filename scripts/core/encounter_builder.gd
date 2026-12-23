@@ -93,8 +93,10 @@ const REALM_HABITATS := {
 const WATER_HABITATS := ["ocean", "coast", "lake"]
 ## Water cells a map needs before sea creatures may be picked for it.
 const WATER_NEEDED := 12
-## Harmless sea life that never makes a wandering monster.
-const NOT_WILD := ["sea_horse", "quaal_roc", "giant_fly", "ivory_goat_traveling", "ivory_goat_terror", "pink_toad", "mummy_lord", "shrieker", "flesh_golem", "clay_golem", "stone_golem", "iron_golem"]   # + armory chat 13: figurine and bean-only creatures; chat 17: golems come from a Manual of Golems
+## Monsters never met in the wild: harmless sea life, and creatures that only come from an item or a spell (the
+## Avatar of Death from a Deck of Many Things, a figurine's goats, a bean's creatures, a Manual of Golems' golems,
+## an Apparatus of Kwalish). Anything with "no_xp" (a summoned-only stat block) is kept out as well (wild_ok).
+const NOT_WILD := ["avatar_of_death", "mighty_servant_of_leuko", "apparatus_of_kwalish", "sea_horse", "quaal_roc", "giant_fly", "ivory_goat_traveling", "ivory_goat_terror", "pink_toad", "mummy_lord", "shrieker", "flesh_golem", "clay_golem", "stone_golem", "iron_golem"]   # + armory chat 13: figurine and bean-only creatures; chat 17: golems come from a Manual of Golems
 const TYPE_HABITATS := {
 	"aberration": ["dungeon", "cave", "swamp"], "beast": ["forest", "swamp", "mountain", "arctic", "cave", "badlands"],
 	"construct": ["dungeon", "town"], "dragon": ["mountain", "cave", "forest", "swamp", "arctic"],
@@ -204,7 +206,7 @@ static func party_profile(party: Array) -> Dictionary:
 
 static func habitats_of(m: Dictionary) -> Array:
 	var out: Array = []
-	if str(m.get("id", "")) in NOT_WILD:
+	if not wild_ok(m):
 		return out
 	for h in HABITATS:
 		if str(m.get("id", "")) in HABITATS[h]:
@@ -213,6 +215,15 @@ static func habitats_of(m: Dictionary) -> Array:
 		# A fish isn't a forest beast: a sea creature belongs in the water.
 		out = WATER_HABITATS.duplicate() if aquatic(m) else TYPE_HABITATS.get(str(m.get("type", "")), [])
 	return out
+
+## Whether monster `m` may turn up in the wild (wandering groups, quests, lairs, raids): not on NOT_WILD, not a
+## summoned-only stat block ("no_xp"), and not a creature whose XP is far below what it can do. A stat block with
+## no CR is worth 10 XP to the builder, so a 50-hp, AC 20 Avatar of Death once came in hordes as a "trivial" fight.
+static func wild_ok(m: Dictionary) -> bool:
+	if m.is_empty() or str(m.get("id", "")) in NOT_WILD or bool(m.get("no_xp", false)):
+		return false
+	# Worth 25 XP or less (CR 1/8 or below) but as tough as a CR 1+ monster: a misfiled summon, never wild.
+	return not (monster_xp(m) <= 25 and (int(m.get("hp", 0)) > 40 or int(m.get("ac", 10)) >= 19))
 
 ## A sea creature: it swims, and has no land speed worth the name (10 ft or less: a quipper, an octopus, a
 ## shark, a merrow). It is only ever placed in water. Works on a monster entry or a combatant.
@@ -240,7 +251,7 @@ static func pool(settings: Dictionary, max_xp: int) -> Array:
 		var kept: Array = []
 		for id in only:
 			var om: Dictionary = Data.monster(str(id))
-			if not om.is_empty() and monster_xp(om) <= max_xp and not str(id) in exclude and not (no_aquatic and aquatic(om)) and not (no_land and not wets_ok(om)):
+			if wild_ok(om) and monster_xp(om) <= max_xp and not str(id) in exclude and not (no_aquatic and aquatic(om)) and not (no_land and not wets_ok(om)):
 				kept.append(om)
 		if not kept.is_empty():
 			kept.sort_custom(func(a, b): return str(a.id) < str(b.id))
@@ -249,7 +260,7 @@ static func pool(settings: Dictionary, max_xp: int) -> Array:
 	var loose: Array = []
 	for m in Data.monsters_sorted():
 		var mid := str(m.id)
-		if mid in exclude or mid == "commoner" or mid == "cat" or mid in NOT_WILD:
+		if mid in exclude or mid == "commoner" or mid == "cat" or not wild_ok(m):
 			continue
 		if (no_aquatic and aquatic(m)) or (no_land and not wets_ok(m)):
 			continue

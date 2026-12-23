@@ -2203,7 +2203,11 @@ static func ring_danger(st: Dictionary, wp: Vector2) -> int:
 		return Realms.danger(st, wp)   # each realm below has its own band
 	if _fey(st):
 		return clampi(ring_danger(Realms.view(st, ""), wp) + Feywild.up(st) + LandPaint.layer_danger(st, wp), 1, MAX_DANGER)   # (poll: the surface's + 1; armory chat 22: a dial)
-	return clampi(1 + int(wp.distance_to(_home(st)) / WorldSpec.danger_step(st, wp)), 1, MAX_DANGER)
+	# Pace 2 (new adventures): the first ring runs CALM_HOME squares further out, room to find your feet.
+	var d := wp.distance_to(_home(st))
+	if pace(st) >= 2:
+		d = maxf(0.0, d - CALM_HOME)
+	return clampi(1 + int(d / WorldSpec.danger_step(st, wp)), 1, MAX_DANGER)
 
 ## How the land moves danger in chunk ck: {"mod": the sum, "why": [[change, reason]...]} (world generation 4).
 static func danger_mod(st: Dictionary, ck: Vector2i) -> Dictionary:
@@ -3838,7 +3842,12 @@ static func notes(eng: EngineBase) -> Array:
 					head += " Its banners are %s: a %s clan." % [str(clan.name), str(clan.name)]
 			if size == "city" and season_merchant(st, season_no(s), t) == t:
 				head += " A travelling merchant with very rare wares has a stall in the grand bazaar this season."
-			out.append("[color=#ffd166][b]%s[/b] No monsters walk these streets.%s[/color]" % [head,
+			var under := assault_state(st, t) == "on"
+			if under:
+				var band := GameCalendar.raid_theme(str(assault_rec(st, t).get("band", "")))
+				out.append("[color=#ff9c8f][b]🔥 %s is under attack![/b] %s are in the streets and the roofs are burning. The watch is fighting: help them drive the raiders out.[/color]" % [
+					town_name(st, t), str(band.get("name", "Raiders"))])
+			out.append("[color=#ffd166][b]%s[/b] %s%s[/color]" % [head, "The town watch keeps these streets and the roads round them." if not under else "Its shops and inn stay open for those brave enough.",
 				(" Here: %s. Walk inside a shop to trade; rest at the inn." % ", ".join(names)) if not names.is_empty() else ""])
 	# A night market walked into by day: shut until evening.
 	var shut := ""
@@ -3893,3 +3902,347 @@ static func notes(eng: EngineBase) -> Array:
 		else:
 			out.append("[color=#a59cb5]Danger level %d: safer ground, nearer to where you set out.[/color]" % dl)
 	return out
+
+# ================================================================ calmer wilds, the town watch, towns under attack
+
+## Pacing of the wilds (state.stream.pace; maps made before it was kept are pace 1). Pace 2, new adventures: the
+## first danger ring runs CALM_HOME squares further out, and lairs a low-level party can take on (goblin camps,
+## spider nests, barrows) stand nearer home (Lairs). On every map: wandering groups are spaced out, one to a
+## 3 × 3 block of chunks at most and never beside a lair, so two of them never pile into one fight;
+## half as many walk calm ground; none start within a town's watch (wild_chance).
+const PACE := 2
+const CALM_HOME := 90.0      # pace 2: squares the first danger ring reaches further (danger 1 out to 750 ft, not 300)
+const WILD_SPREAD := 1.6     # how much likelier a group is in a chunk that may hold one (most may not)
+const WILD_MAX := 0.85
+const CALM_DANGER := 2       # at or below this danger, half as many wandering groups
+const WATCH_R := 30          # squares round a town's streets that its watch keeps (150 ft; a city's 40 more)
+const WATCH := {"village": 2, "town": 3, "city": 4}   # guards who turn out to a fight in reach (two more in an assault)
+const ASSAULT_CHANCE := 0.18
+## Raiding bands (GameCalendar.RAIDS) that attack towns.
+const ASSAULT_BANDS := ["goblins", "orcs", "gnolls", "bandits", "lizards", "kobolds", "giants", "cult", "skies"]
+## The town chunks (from its north-west one) the attackers hold; every chunk of the town burns.
+const ASSAULT_CHUNKS := [Vector2i(1, 0), Vector2i(0, 1)]
+
+static func pace(st: Dictionary) -> int:
+	return int(st.get("pace", 1))
+
+## The towns whose watch might reach world point wp: the first town's, and those of wp's region and the ones round it.
+static func _towns_round(st: Dictionary, wp: Vector2) -> Array:
+	var out: Array = []
+	var t0 := first_town(st)
+	if t0 != NO_TOWN:
+		out.append(t0)
+	var r0 := _region_of(_chunk_of(wp))
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			var t := region_town(st, r0 + Vector2i(dx, dy))
+			if t != NO_TOWN and not t in out:
+				out.append(t)
+	return out
+
+## The ground town t's watch keeps (world cells): its streets and WATCH_R squares round them (more round a city).
+static func watch_rect(st: Dictionary, t: Vector2i) -> Rect2:
+	var C := MapStream.CHUNK
+	return Rect2(Vector2(t * C), Vector2(2 * C, 2 * C)).grow(float(WATCH_R + (10 if town_size(st, t) == "city" else 0)))
+
+## The town whose watch keeps world point wp (NO_TOWN when none does).
+static func watch_town(st: Dictionary, wp: Vector2) -> Vector2i:
+	if not bool(st.get("adv", false)):
+		return NO_TOWN
+	for t in _towns_round(st, wp):
+		if watch_rect(st, t).has_point(wp):
+			return t
+	return NO_TOWN
+
+## Whether any of chunk ck lies in a town's watch.
+static func watched_chunk(st: Dictionary, ck: Vector2i) -> bool:
+	var C := MapStream.CHUNK
+	var r := Rect2(Vector2(ck * C), Vector2(C, C))
+	for t in _towns_round(st, r.get_center()):
+		if watch_rect(st, t).intersects(r):
+			return true
+	return false
+
+## Chunk ck's seeded draw for wandering groups (0..1): of each 3 × 3 block round a chunk, only the one with the
+## highest draw may hold a group.
+static func _wild_draw(st: Dictionary, ck: Vector2i) -> float:
+	return float(absi(hash([_seed(st), ck.x, ck.y, "wild draw"])) % 100003) / 100003.0
+
+## The chance that wild chunk ck holds a wandering group, from the stream's own chance `base` (state.stream.foes, or
+## more in the realms below): 0 in a town's watch, beside a lair, or where a neighbour draws higher;
+## halved on calm ground (danger CALM_DANGER or less) on the surface.
+static func wild_chance(st: Dictionary, ck: Vector2i, base: float) -> float:
+	if base <= 0.0:
+		return 0.0
+	if not _below(st) and watched_chunk(st, ck):
+		return 0.0
+	var mine := _wild_draw(st, ck)
+	for dy in range(-1, 2):
+		for dx in range(-1, 2):
+			if dx == 0 and dy == 0:
+				continue
+			var n := ck + Vector2i(dx, dy)
+			var d := _wild_draw(st, n)
+			if d > mine or (d == mine and _vless(ck, n)):
+				return 0.0
+			if not Lairs.at_chunk(st, n).is_empty():
+				return 0.0
+	var c := minf(WILD_MAX, base * (2.0 if _below(st) else WILD_SPREAD))
+	if not _below(st) and danger_chunk(st, ck) <= CALM_DANGER:
+		c *= 0.5
+	return c
+
+## Who stands in town t's watch, by its people and its danger: [the one in charge, the rest].
+static func watch_mids(st: Dictionary, t: Vector2i) -> Array:
+	var lvl := danger_world(st, _town_centre(st, t))
+	match town_people(st, t) if peoples_on(st) else "":
+		"drow":
+			return ["drow_elite_warrior" if lvl >= 5 else "drow", "drow"]
+		"duergar":
+			return ["duergar", "duergar"]
+		"deep_gnome":
+			return ["deep_gnome", "deep_gnome"]
+	if lvl >= 9:
+		return ["knight", "veteran"]
+	if lvl >= 4:
+		return ["veteran", "guard"]
+	return ["guard", "guard"]
+
+## Server, in a fight: a town's watch turns out when a party member in the fight stands within its reach. A few
+## guards (WATCH by the town's size, two more while it is under attack) come running in from the streets and fight
+## beside the party (AI, team "party", c.town_guard = the town's key). Once a fight; they go back to their posts
+## when it ends (watch_after_fight), and any who fell are replaced: the town is never the worse for a fight.
+## Returns the new guards' ids.
+static func watch_turn_out(eng: CombatEngine) -> Array:
+	var s: Dictionary = eng.s
+	var ids: Array = []
+	if not on(s) or not s.get("in_combat", false) or not (s.get("bout", {}) as Dictionary).is_empty():
+		return ids
+	var st: Dictionary = s.stream
+	if not s.get("watch_fight", null) is Dictionary:
+		s.watch_fight = {}
+	for p in _party(eng):
+		if str(p.get("kind", "")) != "pc" or not in_fight(s, p):
+			continue
+		var wp := Vector2(p.pos + Vector2i(int(st.ox), int(st.oy))) + Vector2(0.5, 0.5)
+		var t := watch_town(st, wp)
+		if t == NO_TOWN:
+			continue
+		var key := "%d,%d" % [t.x, t.y]
+		if s.watch_fight.has(key):
+			continue
+		s.watch_fight[key] = true
+		var got := _muster_watch(eng, t, p)
+		if got.is_empty():
+			continue
+		ids.append_array(got)
+		eng.log_line("[color=#ffd166]🛡 The watch of %s turns out: %d %s run in to fight beside you.[/color]" % [town_name(st, t), got.size(), "guard" if got.size() == 1 else "guards"])
+	return ids
+
+static func _muster_watch(eng: CombatEngine, t: Vector2i, p: Dictionary) -> Array:
+	var st: Dictionary = eng.s.stream
+	var key := "%d,%d" % [t.x, t.y]
+	var n := int(WATCH.get(town_size(st, t), 3)) + (2 if assault_state(st, t) == "on" else 0)
+	var mids := watch_mids(st, t)
+	var o := Vector2i(int(st.ox), int(st.oy))
+	# They come from the streets: a little way from the party member, towards the middle of town.
+	var dir := (_town_centre(st, t) - Vector2(o)) - Vector2(p.pos)
+	dir = dir.normalized() if dir.length() > 0.5 else Vector2.RIGHT
+	var anchor: Vector2i = p.pos + Vector2i((dir * 5.0).round())
+	var tn := town_name(st, t)
+	var ids: Array = []
+	for i in n:
+		var gd: Dictionary = CombatantFactory.from_monster(eng.new_id("m"), str(mids[0] if i == 0 else mids[1]))
+		if gd.is_empty():
+			continue
+		var spot: Vector2i = eng._free_spot_near(anchor + Vector2i(i % 3 - 1, i / 3), int(gd.get("sz", 1)), false)
+		if spot.x < 0 or eng.cell(spot) == EngineBase.WATER:
+			continue
+		gd.pos = spot
+		gd.team = "party"
+		gd.ai = true
+		gd.town_guard = key
+		gd.name = ("Sergeant of the %s watch" % tn) if i == 0 else ("%s guard %d" % [tn, i])
+		eng.s.combatants[gd.id] = gd
+		ids.append(str(gd.id))
+	return ids
+
+## Server, out of a fight: the watch goes back to its posts (its guards leave the map; those who fell are replaced).
+static func watch_after_fight(eng: EngineBase) -> Array:
+	var lines: Array = []
+	var s: Dictionary = eng.s
+	if s.get("in_combat", false) or not on(s):
+		return lines
+	s.erase("watch_fight")
+	var fell := {}
+	var back := {}
+	for c in eng.all_combatants().duplicate():
+		var k := str(c.get("town_guard", ""))
+		if k == "":
+			continue
+		back[k] = true
+		if not eng.alive(c) or int(c.get("hp", 0)) <= 0 or c.get("dead", false):
+			fell[k] = int(fell.get(k, 0)) + 1
+		s.combatants.erase(c.id)
+		s.order.erase(c.id)
+	for k in back:
+		var p: PackedStringArray = str(k).split(",")
+		var tn := town_name(s.stream, Vector2i(int(p[0]), int(p[1])))
+		lines.append("[color=#a59cb5]🛡 The watch of %s goes back to its posts%s.[/color]" % [tn,
+			(": %d fell, and others take their places" % int(fell[k])) if fell.has(k) else ""])
+	return lines
+
+## Whether town t is found under attack the first time the party comes near it: some towns (ASSAULT_CHANCE) past
+## the first danger ring, on the surface, never the first town.
+static func assault_planned(st: Dictionary, t: Vector2i) -> bool:
+	if t == NO_TOWN or not bool(st.get("adv", false)) or t == first_town(st) or _below(st) or _fey(st):
+		return false
+	if ring_danger(st, _town_centre(st, t)) < 2:
+		return false
+	return float(absi(hash([_seed(st), t.x, t.y, "assault"])) % 10007) / 10007.0 < ASSAULT_CHANCE
+
+## Town t's assault record ({} when it was never attacked): {"s": "on" / "won", "band" (GameCalendar.RAIDS id),
+## "seen" (town chunks, "x,y" from its north-west one, that have come onto the map), "groups" (attacking bands
+## that have come), "quest" (the defence quest's id, once the watch captain has called for help)}.
+static func assault_rec(st: Dictionary, t: Vector2i) -> Dictionary:
+	if _below(st) or _fey(st):
+		return {}   # (only towns on the surface are attacked)
+	var a = st.get("assaults", null)
+	var r = a.get("%d,%d" % [t.x, t.y], null) if a is Dictionary else null
+	return r if r is Dictionary else {}
+
+static func assault_state(st: Dictionary, t: Vector2i) -> String:
+	return str(assault_rec(st, t).get("s", ""))
+
+## The band that attacks town t: one that fits the land round it and the town's danger.
+static func _assault_band(st: Dictionary, t: Vector2i) -> String:
+	var lvl := danger_world(st, _town_centre(st, t))
+	var party: Array = []
+	for i in maxi(1, int(st.get("psize", 4))):
+		party.append({"level": lvl})
+	var opts: Array = GameCalendar.raid_options(chunk_habitat(st, t + Vector2i(-1, 0)), party).filter(func(r): return str(r.id) in ASSAULT_BANDS)
+	if opts.is_empty():
+		return "bandits"
+	return str(opts[absi(hash([_seed(st), t.x, t.y, "band"])) % opts.size()].id)
+
+## Town chunk ck coming onto the map: if its town is (now found) under attack, what that chunk holds:
+## {"foes": [{"mid", "pos", "group", "assault"}] (chunk cells; in ASSAULT_CHUNKS only), "fires": [chunk cells]}.
+## Only the first time each chunk comes; nothing once the town is saved.
+static func assault_group(st: Dictionary, ck: Vector2i, ch: Dictionary) -> Dictionary:
+	var out := {"foes": [], "fires": []}
+	var t := town_of(st, ck)
+	if t == NO_TOWN:
+		return out
+	var tkey := "%d,%d" % [t.x, t.y]
+	var rec := assault_rec(st, t)
+	if rec.is_empty():
+		if tkey in st.get("visited", []) or not assault_planned(st, t):
+			return out
+		if not st.get("assaults", null) is Dictionary:
+			st.assaults = {}
+		rec = {"s": "on", "band": _assault_band(st, t), "seen": [], "groups": 0}
+		st.assaults[tkey] = rec
+		out.begun = true
+	if str(rec.get("s", "")) != "on":
+		return out
+	var rel := ck - t
+	var rk := "%d,%d" % [rel.x, rel.y]
+	if not rec.get("seen", null) is Array:
+		rec.seen = []
+	if rk in rec.seen:
+		return out
+	rec.seen.append(rk)
+	var C := MapStream.CHUNK
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([_seed(st), ck.x, ck.y, "assault"])
+	# Fires: against the walls of houses, in the open, a few squares apart; not inside a shop or the inn.
+	var cells: PackedByteArray = ch.cells
+	var spots: Array = []
+	for y in range(1, C - 1):
+		for x in range(1, C - 1):
+			if cells[y * C + x] != EngineBase.FLOOR:
+				continue
+			var q := Vector2i(x, y)
+			if ch.get("sites", []).any(func(si): return (si.rect as Rect2i).has_point(q)):
+				continue
+			for dv in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if cells[(y + dv.y) * C + x + dv.x] == EngineBase.WALL:
+					spots.append(q)
+					break
+	StructureBuilder.shuffle(spots, rng)
+	for q in spots:
+		if out.fires.size() >= 3:
+			break
+		if out.fires.all(func(f): return maxi(absi(f.x - q.x), absi(f.y - q.y)) >= 4):
+			out.fires.append(q)
+	if rel in ASSAULT_CHUNKS:
+		var theme := GameCalendar.raid_theme(str(rec.get("band", "bandits")))
+		var lvl := danger_world(st, _town_centre(st, t))
+		var party: Array = []
+		for i in maxi(1, int(st.get("psize", 4))):
+			party.append({"level": lvl})
+		var ex: Array = []
+		for m in Data.monsters_sorted():
+			if not str(m.id) in theme.get("mids", []):
+				ex.append(str(m.id))
+		var cfg := {"party": party, "difficulty": 1, "habitat": "town", "allow_custom": false, "max_monsters": 6, "composition": "auto",
+			"no_aquatic": true, "exclude": ex, "match_habitat": false}
+		var mids: Array = []
+		for pk in EncounterBuilder.build(cfg, rng).get("picks", []):
+			for n in int(pk.count):
+				mids.append(str(pk.mid))
+		if mids.is_empty():
+			mids = ["bandit", "bandit", "bandit"]
+		mids.sort_custom(func(a, b): return EncounterBuilder.monster_xp(Data.monster(a)) > EncounterBuilder.monster_xp(Data.monster(b)))
+		for f in Sites._stand(ch, mids, Vector2i(C / 2, C / 2), "as%d,%d" % [ck.x, ck.y], {}, false, 9):
+			f.assault = tkey
+			out.foes.append(f)
+		rec.groups = int(rec.get("groups", 0)) + 1
+	return out
+
+## Server, after every request: towns under attack. The watch captain calls for help as the party comes near (the
+## defence quest, Quests.defend_quest, given at once), and when the last attacker is gone the town is saved: the
+## fires go out, the town counts the party as friends, and nothing of the attack is left.
+static func assault_tick(eng: EngineBase) -> Array:
+	var lines: Array = []
+	var s: Dictionary = eng.s
+	if not on(s) or not s.stream.get("assaults", null) is Dictionary or _below(s.stream) or _fey(s.stream):
+		return lines
+	var st: Dictionary = s.stream
+	var pcs := _party(eng).filter(func(c): return str(c.get("kind", "")) == "pc")
+	for tkey in st.assaults:
+		var rec = st.assaults[tkey]
+		if not rec is Dictionary or str(rec.get("s", "")) != "on":
+			continue
+		var p: PackedStringArray = str(tkey).split(",")
+		var t := Vector2i(int(p[0]), int(p[1]))
+		# The captain's call, once, when a party member comes within the watch's reach.
+		if str(rec.get("quest", "")) == "" and pcs.any(func(c): return watch_rect(st, t).has_point(Vector2(c.pos + Vector2i(int(st.ox), int(st.oy))))):
+			var q := Quests.defend_quest(s, t)
+			if not q.is_empty():
+				rec.quest = str(q.id)
+				Quests.list(s).append(q)
+				lines.append("[color=#ff9c8f][b]📯 %s[/b] %s[/color]" % [str(q.giver_name), str(q.get("shout", ""))])
+				lines.append("[color=#ffd166]📜 New quest: [b]%s[/b]. %s[/color]" % [str(q.title), str(q.goal)])
+				eng.events.append({"t": "cal_alert", "text": "🔥 %s is under attack!" % town_name(st, t), "kind": "arrive"})
+		if int(rec.get("groups", 0)) < ASSAULT_CHUNKS.size():
+			continue
+		var left := false
+		for c in eng.all_combatants():
+			if str(c.get("assault", "")) == str(tkey) and eng.alive(c) and int(c.get("hp", 0)) > 0 and not c.get("dead", false):
+				left = true
+				break
+		for e in st.get("parked", []):
+			if e is Dictionary and str(e.get("c", {}).get("assault", "")) == str(tkey):
+				left = true
+		if left:
+			continue
+		rec.s = "won"
+		befriend(st, t)
+		s.props = s.get("props", []).filter(func(pr): return str(pr.get("assault", "")) != str(tkey))
+		# A defence never taken up is off the board: the town is safe now.
+		Quests.list(s).assign(Quests.list(s).filter(func(q): return not (str(q.get("status", "")) == "offered" and str(q.get("target", {}).get("assault", "")) == str(tkey))))
+		var band := GameCalendar.raid_theme(str(rec.get("band", "")))
+		lines.append("[color=#ffd166][b]🛡 %s is saved![/b] The last of the %s are beaten. The townsfolk come out to put out the fires, and the town will remember who stood with them.[/color]" % [
+			town_name(st, t), str(band.get("name", "raiders")).to_lower()])
+	return lines

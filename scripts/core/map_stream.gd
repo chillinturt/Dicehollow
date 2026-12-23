@@ -57,6 +57,8 @@ static func make(settings: Dictionary) -> Dictionary:
 			out.foes = 0.5
 		out.sites = []
 		out.shops = {}
+		# Calmer wilds (Adventure "calmer wilds"): new adventures are made at the newest pace.
+		out.pace = Adventure.PACE
 		# Armory chat 18 (World Painter): a world spec (dials, a finite world, a painted patch) makes the stream world
 		# generation WorldSpec.GEN, and picks where the party sets out in it.
 		if settings.get("world", null) is Dictionary and not settings.world.is_empty():
@@ -71,6 +73,17 @@ static func clean(st) -> Dictionary:
 	out.set = st.set.duplicate(true)
 	# The world builder it was made with (maps made before this was kept are generation 1).
 	out.gen = clampi(int(st.get("gen", 1)), 1, Adventure.GEN)
+	# (Maps made before the pace was kept are pace 1: their danger rings and lairs stay where they were.)
+	if bool(st.get("adv", false)):
+		out.pace = clampi(int(st.get("pace", 1)), 1, Adventure.PACE)
+	if st.get("assaults", null) is Dictionary:
+		var asl := {}
+		for k in st.assaults:
+			var r = st.assaults[k]
+			if r is Dictionary and str(r.get("s", "")) in ["on", "won"]:
+				asl[str(k)] = {"s": str(r.s), "band": str(r.get("band", "bandits")), "seen": (r.get("seen", []) as Array).map(func(x): return str(x)).slice(0, 4),
+					"groups": clampi(int(r.get("groups", 0)), 0, 4), "quest": str(r.get("quest", ""))}
+		out.assaults = asl
 	# Armory chat 18: a world spec (World Painter) and the generation it brings; a finite world's artifact seats.
 	var spec: Dictionary = WorldSpec.clean(st.get("spec", null)) if bool(st.get("adv", false)) and st.get("spec", null) is Dictionary else {}
 	if not spec.is_empty():
@@ -909,6 +922,19 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 		# town). With treasure on, each group guards a chest. A goblin camp's war band is always there.
 		var ck := "%d,%d" % [key.x, key.y]
 		var whole := Rect2i(base, Vector2i(CHUNK, CHUNK))
+		# A town under attack (Adventure "towns under attack"): its attackers and its fires, as each of its chunks comes.
+		if not ck in st.spawned and Rect2i(0, 0, w, h).encloses(whole) and str(ch.get("terrain", "")) == "town" and bool(st.get("adv", false)):
+			st.spawned.append(ck)
+			var ag := Adventure.assault_group(st, key, ch)
+			for f in ag.foes:
+				f.pos += base
+				out.foes.append(f)
+			var tk := Adventure.town_of(st, key)
+			for fq in ag.fires:
+				props.append({"k": "blaze", "x": base.x + fq.x, "y": base.y + fq.y, "assault": "%d,%d" % [tk.x, tk.y]})
+			if ag.get("begun", false):
+				var band := GameCalendar.raid_theme(str(Adventure.assault_rec(st, tk).get("band", "")))
+				eng.log_line("[color=#ff9c8f][b]🔥 Smoke rises over %s:[/b] the town is under attack (%s)![/color]" % [Adventure.town_name(st, tk), str(band.get("name", "raiders")).to_lower()])
 		if not ck in st.spawned and Rect2i(0, 0, w, h).encloses(whole) and str(ch.get("terrain", "")) != "town":
 			var grp := chunk_group(st, key, ch)
 			if grp.get("rolled", false):
@@ -971,15 +997,16 @@ static func chunk_group(st: Dictionary, key: Vector2i, ch: Dictionary) -> Dictio
 			return Sites.group(st, minor, key, ch)
 	var chance := float(st.get("foes", 0.0))
 	if adv and Adventure._below(st):
-		chance = maxf(chance, 0.5)   # the realms below teem
+		chance = Adventure.wild_chance(st, key, maxf(chance, 0.5))   # the realms below teem (spaced out all the same)
 	elif site == "underdark":
-		chance = maxf(chance, 0.6)
+		chance = Adventure.wild_chance(st, key, maxf(chance, 0.6))   # (caves teem, but spaced out too)
 		# World generation 8: the deepest chunk of an Underdark pocket keeps a guarded hoard.
 		var pk := Adventure.pocket_at(st, key) if adv and Adventure._start_site(st, key) == "" else {}
 		if not pk.is_empty() and key == Adventure.pocket_hoard_chunk(pk):
 			return _pocket_group(st, frng, ch, key, pk)
 	elif adv:
-		chance = minf(1.0, chance * Sites.chance_mult(st, key))   # roads: worked at night, quiet by day
+		# Spaced out, none near a town, fewer on calm ground (Adventure.wild_chance); roads worked at night, quiet by day.
+		chance = minf(1.0, Adventure.wild_chance(st, key, chance) * Sites.chance_mult(st, key))
 	if chance <= 0.0:
 		return {}
 	var out := {"rolled": true, "foes": []}

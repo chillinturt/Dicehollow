@@ -230,7 +230,10 @@ func _sighting() -> void:
 	var home := Adventure._home(st)
 	var l := {}
 	var bd := INF
+	# The nearest one the party hasn't made out yet (one may already stand in sight of home).
 	for g in Landmarks.near(st, Adventure._chunk_of(home), 2):
+		if Landmarks.spotted(st).has(str(g.key)):
+			continue
 		var d := Vector2(Landmarks.center(g)).distance_to(home)
 		if d < bd:
 			bd = d

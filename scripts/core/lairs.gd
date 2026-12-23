@@ -23,6 +23,10 @@ class_name Lairs
 const CHUNK := 20
 const CHANCE := 0.42   # rolled per region; about one region in three ends up with a lair (some spots don't fit)
 const MIN_DANGER := 3
+## Calmer wilds (Adventure pace 2, new adventures): more regions hold a lair, and the smaller ones stand nearer
+## home, so a party levels by taking goblin camps, spider nests and barrows rather than random woods.
+const PACE_CHANCE := 0.6
+const PACE_MIN := {"spider_nest": 1, "orc_camp": 1, "dungeon": 2, "gnoll_camp": 2, "catacomb": 3, "aerie": 3, "hollow": 3, "dragon": 4}
 const KEEP := 255   # plan cell / ground: leave the chunk's own terrain
 
 const FLOOR := EngineBase.FLOOR
@@ -56,6 +60,8 @@ const KINDS := {
 
 ## Garrisons (monster ids the encounter builder may pick from).
 const POOLS := {
+	# A war camp held by goblins (pace 2: the low-level war camps).
+	"goblins": ["goblin", "hobgoblin", "bugbear", "worg", "wolf"],
 	"undead": ["skeleton", "zombie", "ghoul", "ghast", "shadow", "specter", "wight", "wraith", "ogre_zombie", "vampire_spawn", "flameskull"],
 	"crypt": ["skeleton", "zombie", "ghoul", "ghast", "shadow", "specter", "wight", "wraith", "ogre_zombie", "swarm_of_rats", "flameskull"],
 	"cult": ["cultist", "cult_fanatic", "acolyte", "priest", "imp", "quasit", "dretch", "hell_hound", "gargoyle", "mage", "skeleton"],
@@ -100,7 +106,21 @@ static var _plans := {}
 # ================================================================ where lairs are
 
 static func _world_key(st: Dictionary) -> Array:
-	return [Adventure._seed(st), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st)]
+	return [Adventure._seed(st), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure.pace(st)]
+
+## The lowest danger a lair of `kind` stands at on this map (lower from pace 2).
+static func min_of(st: Dictionary, kind: String) -> int:
+	if Adventure.pace(st) >= 2 and PACE_MIN.has(kind):
+		return int(PACE_MIN[kind])
+	return int(KINDS[kind].min)
+
+## The chance a region rolls a lair on this map.
+static func chance_of(st: Dictionary) -> float:
+	return PACE_CHANCE if Adventure.pace(st) >= 2 else CHANCE
+
+## The lowest danger any lair stands at on this map.
+static func min_danger(st: Dictionary) -> int:
+	return 1 if Adventure.pace(st) >= 2 else MIN_DANGER
 
 ## The lair of region r ({} when it has none): {"key" ("rx,ry"), "kind", "theme", "ck" (north-west chunk), "n"
 ## (chunks a side), "rect" (world cells), "danger", "side" (the way in faces home), "name", "boss"}.
@@ -130,7 +150,7 @@ static func _place(st: Dictionary, r: Vector2i) -> Dictionary:
 		return {}
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([Adventure._seed(st), r.x, r.y, "lair"])
-	if rng.randf() >= CHANCE:
+	if rng.randf() >= chance_of(st):
 		return {}
 	# A town's region keeps its town (and the first town's too).
 	var town_here: bool = (Adventure.town_of(st, r * R + Vector2i(1, 1)) != Adventure.NO_TOWN) if Adventure.gen(st) < 3 \
@@ -150,7 +170,7 @@ static func _place(st: Dictionary, r: Vector2i) -> Dictionary:
 		for k in KINDS:
 			var d: Dictionary = KINDS[k]
 			var wt := float(d.w.get(terrain, 0.0))
-			if wt <= 0.0 or danger < int(d.min):
+			if wt <= 0.0 or danger < min_of(st, k):
 				continue
 			if k == "dragon":
 				wt *= 1.0 + danger / 6.0
@@ -166,7 +186,7 @@ static func _place(st: Dictionary, r: Vector2i) -> Dictionary:
 				break
 		if kind == "" and not cands.is_empty():
 			kind = str(cands[-1][0])
-	if kind == "" or danger < int(KINDS[kind].min):
+	if kind == "" or danger < min_of(st, kind):
 		return {}
 	var n := int(KINDS[kind].n)
 	# Somewhere in the region that suits it (a few tries).
@@ -186,6 +206,8 @@ static func _place(st: Dictionary, r: Vector2i) -> Dictionary:
 	var side := ("east" if to_home.x > 0 else "west") if absf(to_home.x) >= absf(to_home.y) else ("south" if to_home.y > 0 else "north")
 	var out := {"key": "%d,%d" % [r.x, r.y], "kind": kind, "theme": "", "ck": ck, "n": n, "rect": rect, "danger": danger, "side": side,
 		"terrain": terrain}
+	if Adventure.pace(st) >= 2:
+		out.goblins = true   # (a war camp near home is a goblin camp)
 	_name(out, rng)
 	if Adventure._fey(st):
 		_fey_theme(out, rng)
@@ -213,7 +235,7 @@ static func _painted(st: Dictionary, r: Vector2i, pl: Dictionary) -> Dictionary:
 			var tot := 0.0
 			for k in KINDS:
 				var wt := float(KINDS[k].w.get(terrain, 0.0))
-				if wt > 0.0 and d >= int(KINDS[k].min):
+				if wt > 0.0 and d >= min_of(st, k):
 					cands.append([k, wt])
 					tot += wt
 			if cands.is_empty():
@@ -237,7 +259,7 @@ static func _painted(st: Dictionary, r: Vector2i, pl: Dictionary) -> Dictionary:
 	var rect := Rect2i(ck * CHUNK, Vector2i(n, n) * CHUNK)
 	var region_danger := Adventure.ring_danger(st, Vector2(rect.get_center()))
 	var lvl := int(pl.get("lvl", 0))
-	var danger := maxi(lvl if lvl > 0 else region_danger, int(KINDS[kind].min))
+	var danger := maxi(lvl if lvl > 0 else region_danger, min_of(st, kind))
 	var to_home := Adventure._home(st) - Vector2(rect.get_center())
 	var side := ("east" if to_home.x > 0 else "west") if absf(to_home.x) >= absf(to_home.y) else ("south" if to_home.y > 0 else "north")
 	var out := {"key": "%d,%d" % [r.x, r.y], "kind": kind, "theme": "", "ck": ck, "n": n, "rect": rect, "danger": danger, "side": side,
@@ -272,7 +294,7 @@ static func _spot_ok(st: Dictionary, kind: String, ck: Vector2i, n: int, rect: R
 		var v := Adventure.sea_value(st, p)
 		if (kind == "wreck" and v >= Adventure.SEA_LEVEL - 0.02) or (kind != "wreck" and v < Adventure.BEACH_TOP + 0.03):
 			return false
-	return Adventure.ring_danger(st, Vector2(rect.get_center())) >= maxi(MIN_DANGER, int(KINDS[kind].min))
+	return Adventure.ring_danger(st, Vector2(rect.get_center())) >= maxi(min_danger(st), min_of(st, kind))
 
 ## A lair's theme (who holds it), name and boss's name.
 static func _name(l: Dictionary, rng: RandomNumberGenerator) -> void:
@@ -313,6 +335,11 @@ static func _name(l: Dictionary, rng: RandomNumberGenerator) -> void:
 			var dn: String = NameGen.pick(rng, DRAGON_NAMES)
 			l.name = "Lair of %s" % dn
 			l.boss = dn
+		"orc_camp" when dg <= 3 and bool(l.get("goblins", false)):
+			l.theme = "goblins"
+			var gchief: String = NameGen.pick(rng, Adventure.CHIEFS)
+			l.name = "%s's Goblin Camp" % gchief
+			l.boss = "%s the %s" % [gchief, NameGen.pick(rng, ["Sly", "Biter", "Big", "Knife-Ear", "Rat-King"])]
 		"orc_camp":
 			l.theme = "orcs"
 			var chief: String = NameGen.pick(rng, ORC_CHIEFS)
@@ -1496,9 +1523,10 @@ static func _war_camp(g, p: Dictionary, st: Dictionary, l: Dictionary, rng: Rand
 		g._put(bq, WALL)
 		g.prop("banner", bq.x, bq.y)
 	g.label(str(l.name), float(c.x) + 0.5, float(c.y) - rad - 0.5, "place", "")
-	var pool: Array = POOLS.gnolls if gnoll else POOLS.orcs
+	var pool: Array = POOLS.gnolls if gnoll else POOLS.get(str(l.theme), POOLS.orcs)
 	var key := str(l.key)
-	var mids := _enc(st, l, rng, pool, 3, "boss", 9 if gnoll else 12)
+	# (A camp near home, danger 2 or less, is a hard fight rather than a deadly one: a first set piece to take on.)
+	var mids := _enc(st, l, rng, pool, 2 if int(l.danger) <= 2 else 3, "boss", 9 if gnoll else 12)
 	var inside: Array = []
 	for y in N:
 		for x in N:

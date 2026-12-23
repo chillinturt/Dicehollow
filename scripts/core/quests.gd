@@ -25,7 +25,7 @@ extends RefCounted
 ## and the merchant needs parcels carried to the next town. Rewards: gold for the danger level and bonus XP on top
 ## of what the fights give, now and then an item instead of some of the gold.
 
-const KINDS := {"intro": "First job", "bounty": "Bounty", "beasts": "Beast trouble", "recover": "Recovery", "deliver": "Delivery", "delve": "Mine delve", "lair": "Clear a lair", "deity": "Divine calling", "court": "Court errand", "heist": "Thieves' job", "custom": "Quest"}
+const KINDS := {"intro": "First job", "bounty": "Bounty", "beasts": "Beast trouble", "recover": "Recovery", "deliver": "Delivery", "delve": "Mine delve", "lair": "Clear a lair", "deity": "Divine calling", "court": "Court errand", "heist": "Thieves' job", "defend": "Defence", "custom": "Quest"}
 const GOALS := {"manual": "The DM decides when it's done", "kill": "Defeat creatures", "fetch": "Bring back an item", "deliver": "Deliver an item to someone",
 	"speak": "Speak with someone"}
 const STATUSES := ["offered", "active", "ready", "done", "failed"]
@@ -69,6 +69,9 @@ const ROLES := {
 	"warden": {"titles": ["Road warden"], "icon": "helm", "color": "#5f6b73", "gives": ""},
 	# World generation 10: an eladrin court's herald (Feywild), who sets its errands and pays in its season's charm.
 	"herald": {"titles": ["Court Herald"], "icon": "crown", "color": "#8b4fa8", "gives": "court"},
+	# The captain of a town's watch, by the bounty board: calls for help when the town is under attack (Adventure
+	# "towns under attack"; the defence quest is given at once, defend_quest) and pays when it is saved.
+	"captain": {"titles": ["Captain of the Watch", "Watch Captain", "Sergeant-at-Arms"], "icon": "helm", "color": "#5f6b73", "gives": ""},
 	# Polish chat 4: the villager by the road in a first adventure's opening (Opening), with one job, ever.
 	"villager": {"titles": ["Villager"], "icon": "pitchfork", "color": "#6b8e23", "gives": "intro"},
 }
@@ -241,6 +244,22 @@ static func reward_text(q: Dictionary) -> String:
 			bits.append(("%d× " % int(e.qty) if int(e.get("qty", 1)) > 1 else "") + Inventory.display_name(e))
 	return ", ".join(bits) if not bits.is_empty() else "nothing promised"
 
+## The level a party should be for Adventure quest `q` ("Recommended level 3"), with `party_lvl` (> 0) the party's own
+## for comparison ("" for a quest with no danger of its own: the DM's, a delivery's is still shown).
+static func level_text(q: Dictionary, party_lvl := 0) -> String:
+	if not bool(q.get("auto", false)) or not q.has("danger"):
+		return ""
+	var lvl := int(q.danger)
+	var t := "Recommended level %d" % lvl
+	if party_lvl > 0:
+		if party_lvl < lvl - 1:
+			t += " (your party is level %d: deadly)" % party_lvl
+		elif party_lvl < lvl:
+			t += " (your party is level %d: hard)" % party_lvl
+		elif party_lvl > lvl + 2:
+			t += " (your party is level %d: easy)" % party_lvl
+	return t
+
 ## Where an Adventure quest's goal lies, as seen from creature `c`: "about 450 ft north-east" ("" when it has no
 ## place, or is under your feet).
 static func direction_text(s: Dictionary, q: Dictionary, c: Dictionary) -> String:
@@ -347,6 +366,13 @@ static func progress_text(eng: EngineBase, q: Dictionary) -> String:
 				return "Clear %s: defeat %s." % [str(t.get("lair_name", "the lair")), str(t.get("boss", "its master"))]
 			if str(t.get("site", "")) != "":
 				return "Clear %s: leave nothing alive in it." % str(t.get("site_name", "the den"))
+			if str(t.get("assault", "")) != "":
+				var raiders := 0
+				for c in eng.all_combatants():
+					if str(c.get("assault", "")) == str(t.assault) and eng.alive(c) and int(c.get("hp", 0)) > 0:
+						raiders += 1
+				return ("Drive the raiders out of %s: %d still in sight." % [str(q.get("town", "the town")), raiders]) if raiders > 0 \
+					else "Find the raiders left in %s." % str(q.get("town", "the town"))
 			var left := 0
 			for c in eng.all_combatants():
 				if str(c.get("quest", "")) == str(q.id) and eng.alive(c) and int(c.get("hp", 0)) > 0:
@@ -396,6 +422,13 @@ static func update(eng: EngineBase) -> Array:
 						q.status = "ready"
 						out.append("[color=#ffd166]📜 [b]%s[/b]: done! Go back to %s for the reward.[/color]" % [str(q.title), str(q.get("giver_name", "whoever asked"))])
 					continue
+				# A town under attack (Adventure.assault_tick): done when it is saved.
+				if str(t.get("assault", "")) != "":
+					var ap: PackedStringArray = str(t.assault).split(",")
+					if Adventure.on(s) and ap.size() == 2 and Adventure.assault_state(s.stream, Vector2i(int(ap[0]), int(ap[1]))) == "won":
+						q.status = "ready"
+						out.append("[color=#ffd166]📜 [b]%s[/b]: done! Go back to %s for the reward.[/color]" % [str(q.title), str(q.get("giver_name", "whoever asked"))])
+					continue
 				# A minor site to clear (a monster den): done when its keepers have come and are all gone.
 				if str(t.get("site", "")) != "":
 					if Adventure.on(s) and Sites.cleared(eng, str(t.site)):
@@ -440,7 +473,10 @@ static func due_spawns(s: Dictionary) -> Array:
 		if status_of(q) != "active" or not goal_kind(q) in ["kill", "fetch"]:
 			continue
 		var t: Dictionary = q.get("target", {})
-		if bool(t.get("spawned", false)) or t.get("mids", []).is_empty():
+		if bool(t.get("spawned", false)):
+			continue
+		# A relic taken to a minor site (a den, a farmstead): its chest goes down once the site's keepers have come.
+		if t.get("mids", []).is_empty() and not (goal_kind(q) == "fetch" and str(t.get("site", "")) != "" and bool(Sites.rec_of(s.stream, str(t.site)).get("spawned", false))):
 			continue
 		var p := target_cell(s, q)
 		if p.x < 3 or p.y < 3 or p.x > int(s.w) - 4 or p.y > int(s.h) - 4:
@@ -579,7 +615,7 @@ static func clean_target(t) -> Dictionary:
 		out.mids = mids.slice(0, 6)
 	if t.get("cids", null) is Array:
 		out.cids = t.cids.filter(func(x): return x is String or x is StringName).map(func(x): return str(x)).slice(0, 40)
-	for k in ["boss", "boss_mid", "item", "to", "to_name", "to_town", "habitat", "lair", "lair_name", "site", "site_name", "dgrp", "realm"]:
+	for k in ["boss", "boss_mid", "item", "to", "to_name", "to_town", "habitat", "lair", "lair_name", "site", "site_name", "dgrp", "realm", "assault", "camp"]:
 		if t.has(k):
 			out[k] = _txt(t[k], 120)
 	for k in ["spawned", "chest"]:
@@ -768,6 +804,13 @@ const TOWN_TALK := {
 		"story": ["My family's worked the fields outside {town} for four generations. We've had bad harvests and hard winters, but never this. Something's out there at night, and it's getting bolder.",
 			"I'm no fighter. I've got a pitchfork and a bad knee. But I've got children, and I'll not lose them to whatever's prowling the fields.",
 			"The animals know before we do. They go quiet, then they scream. By morning there's blood in the pen and tracks going off into the wild."]},
+	"captain": {
+		"greet": ["Steel sheathed in town, friend, and we'll have no trouble. Trouble outside? Shout, and my lads come running.",
+			"Keep the peace in {town} and the watch keeps you. That's the bargain.",
+			"Another band of sell-swords. Good. The roads need you more than my gate does."],
+		"story": ["The watch of {town} keeps the streets and the fields round them. Nothing with teeth gets within bowshot of the houses while I have breath. Fight near the town and we'll fight beside you; past the last fence you're on your own.",
+			"I've lost good people on that wall over the years. New ones always step up. That's what a watch is: the town keeps going whoever falls. If raiders ever come, I'll be the one shouting, and I'll pay anyone who stands with us.",
+			"The bounty board's for the trouble out in the wilds. In town, the trouble is mine. If you hear the horn, come running, and the town chest will know your names."]},
 	"merchant": {
 		"greet": ["Looking for work? I've coin for honest hands.",
 			"Ah, travellers! Going anywhere in particular? I might make it worth your while.",
@@ -1023,6 +1066,21 @@ static func town_npcs(st: Dictionary, ck: Vector2i, g, sites: Array) -> Array:
 					he.x = hs.x
 					he.y = hs.y
 					placed.append(he)
+		# The captain of the watch stands near the leader too.
+		if bool(st.get("adv", false)):
+			for po in placed.duplicate():
+				if str(po.get("role", "")) != "leader":
+					continue
+				var cbusy := {}
+				for other in placed:
+					cbusy[Vector2i(int(other.x), int(other.y))] = true
+				var cs := _stand_near(g, Vector2i(int(po.x), int(po.y)) + Vector2i(-2, 1), cbusy)
+				if cs.x >= 0:
+					var cp := town_npc(st, town, "captain")
+					cp.k = "npc"
+					cp.x = cs.x
+					cp.y = cs.y
+					placed.append(cp)
 		# World generation 7: the town's priest stands near its leader.
 		if Sites.on(st):
 			for po in placed.duplicate():
@@ -1084,6 +1142,9 @@ static func town_npcs(st: Dictionary, ck: Vector2i, g, sites: Array) -> Array:
 			var b: Vector2i = spot_near.call(Vector2i(r0 + 3, r0 + 3), outside)
 			add.call("board", b)
 			add.call("leader", spot_near.call(b + Vector2i(1, 1), outside))
+			# The captain of the watch, on the other side of the board.
+			if bool(st.get("adv", false)):
+				add.call("captain", spot_near.call(b + Vector2i(-2, -1), outside))
 			# World generation 7: the town's priest, across the square.
 			if Sites.on(st):
 				add.call("priest", spot_near.call(b + Vector2i(-3, 2), outside))
@@ -1218,11 +1279,17 @@ static func _wild_spot(st: Dictionary, town: Vector2i, rng: RandomNumberGenerato
 	return _wild_spot_at(st, _town_center(town), rng, dmin, dmax)
 
 ## A world cell `dmin`..`dmax` squares from world point c, outside any town and off the first map, on dry land.
+## Ground the party has already explored is passed over where it can be (quarry never turns up in woods the party
+## has already cleared: st.spawned), and so are a town's watch, lairs and minor sites.
 static func _wild_spot_at(st: Dictionary, c: Vector2, rng: RandomNumberGenerator, dmin: float, dmax: float) -> Vector2i:
 	var best := Vector2i.ZERO
-	for i in 40:
+	var fallback := Vector2i.ZERO
+	var fb_score := 99
+	# Further out each round when the ground near is all explored.
+	for i in 72:
 		var a := rng.randf() * TAU
-		var d := rng.randf_range(dmin, dmax)
+		var far: float = [1.0, 1.6, 2.4][i / 24]
+		var d := rng.randf_range(dmin * far, dmax * far)
 		var wp := Vector2i((c + Vector2(cos(a), sin(a)) * d).round())
 		best = wp
 		var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
@@ -1231,8 +1298,81 @@ static func _wild_spot_at(st: Dictionary, c: Vector2, rng: RandomNumberGenerator
 		# A lair is on dry land, not out at sea or in a lake.
 		if Adventure.chunk_terrain(st, ck) == "ocean" or Adventure.wet_at(st, wp):
 			continue
-		return wp
-	return best
+		# Explored ground worst, then a town's watch, then a lair or a site's own chunk.
+		var score := (4 if explored(st, ck) else 0) + (2 if Adventure.watch_town(st, Vector2(wp)) != Adventure.NO_TOWN else 0) \
+			+ (1 if not Lairs.at_chunk(st, ck).is_empty() or (Sites.on(st) and not Sites.at_chunk(st, ck).is_empty()) else 0)
+		if score == 0:
+			return wp
+		if score < fb_score:
+			fb_score = score
+			fallback = wp
+	return fallback if fb_score < 99 else best
+
+## Whether chunk ck is ground the party has already been over (its monsters, if any, have come and gone).
+static func explored(st: Dictionary, ck: Vector2i) -> bool:
+	return "%d,%d" % [ck.x, ck.y] in st.get("spawned", [])
+
+## A minor site (Sites) of one of `kinds` dmin..dmax squares from world point c that the party hasn't come to yet and
+## no open quest points at: a den, a farmstead or a wrecked caravan to send them to rather than a patch of woods.
+static func _open_site(s: Dictionary, c: Vector2, kinds: Array, dmin: float, dmax: float) -> Dictionary:
+	var st: Dictionary = s.stream
+	if not Sites.on(st):
+		return {}
+	var taken: Array = []
+	for q in list(s):
+		if status_of(q) in OPEN and str(q.get("target", {}).get("site", "")) != "":
+			taken.append(str(q.target.site))
+	for site in Sites.near(st, c, ceili(dmax / MapStream.CHUNK) + 1):
+		var d := Sites.center(site).distance_to(c)
+		if not str(site.kind) in kinds or d < dmin or d > dmax or str(site.key) in taken or bool(Sites.rec_of(st, str(site.key)).get("spawned", false)):
+			continue
+		return site
+	return {}
+
+## The look of the place a quest's quarry holds (a set piece, not a random patch of woods): a camp for people
+## (tents round a fire, bedrolls, crates), a den for beasts and monsters (a nest, bones, webs for spiders), the dead's
+## barrow-ground (bones, broken urns). [{"k", "x", "y"}] on the map cells round `at` that `open` accepts, and the
+## place's name for the map ("" for none).
+static func camp_props(q: Dictionary, at: Vector2i, open: Callable) -> Array:
+	var t: Dictionary = q.get("target", {})
+	var mids: Array = t.get("mids", [])
+	if mids.is_empty():
+		return []
+	var lead: Dictionary = Data.monster(str(mids[0][0]))
+	var typ := str(lead.get("type", "beast"))
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([str(q.get("id", "")), "camp"])
+	var plan: Array = []
+	match typ:
+		"humanoid", "giant":
+			plan = [["fire", Vector2i(0, 0)], ["tent", Vector2i(-3, -2)], ["tent", Vector2i(3, -2)], ["tent", Vector2i(0, 3)], ["bedroll", Vector2i(-2, 1)],
+				["bedroll", Vector2i(2, 1)], ["crate", Vector2i(4, 1)], ["barrel", Vector2i(-4, 1)]]
+		"undead":
+			plan = [["bones", Vector2i(0, 0)], ["urn", Vector2i(-2, -1)], ["bones", Vector2i(2, 1)], ["rubble", Vector2i(-3, 2)], ["urn", Vector2i(3, -2)], ["bones", Vector2i(-1, 3)]]
+		_:
+			var spider := "spider" in str(lead.get("id", "")) or "ettercap" in str(lead.get("id", ""))
+			plan = [["nest" if not spider else "web", Vector2i(0, 0)], ["bones", Vector2i(-2, -1)], ["bones", Vector2i(2, 2)], ["web" if spider else "bones", Vector2i(-3, 2)],
+				["web" if spider else "rubble", Vector2i(3, -2)], ["bones", Vector2i(1, -3)]]
+	var out: Array = []
+	for e in plan:
+		var p: Vector2i = at + e[1] + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1)) * int(e[1] != Vector2i.ZERO)
+		if open.call(p):
+			out.append({"k": str(e[0]), "x": p.x, "y": p.y, "quest": str(q.get("id", ""))})
+	return out
+
+## The name a quest's hideout goes by on the map ("Bandit camp", "Wolf den"): from its leader's kind.
+static func camp_name(q: Dictionary) -> String:
+	var mids: Array = q.get("target", {}).get("mids", [])
+	if mids.is_empty():
+		return ""
+	var lead: Dictionary = Data.monster(str(mids[0][0]))
+	var nm := str(lead.get("name", "Monster"))
+	match str(lead.get("type", "beast")):
+		"humanoid", "giant":
+			return "%s camp" % nm
+		"undead":
+			return "Haunted ground"
+	return "%s den" % nm
 
 ## The nearest other town to `town` (within 3 regions), or NO_TOWN.
 static func _other_town(st: Dictionary, town: Vector2i) -> Vector2i:
@@ -1423,6 +1563,22 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			q.goal = "Defeat %s%s." % [boss, " and the band" if not others.is_empty() else ""]
 			q.done_text = "\"So %s is dead. You've done %s a real service.\" %s counts out the coins from the town chest." % [boss, tname, npc_name(leader)]
 		"beasts":
+			# Something has made a den nearby, or moved into an empty farm: send them there when there is one.
+			var den := _open_site(s, center, ["den", "farmstead"], 30.0, 140.0)
+			if not den.is_empty():
+				var dc := Sites.center(den)
+				var gp0 := reward_gp(kind, int(den.danger), rng)
+				var place := "a hollow in the rock" if str(den.kind) == "den" else "an abandoned farmstead"
+				q.title = "Trouble at the %s farm" % str(o.get("name", "")).split(" ")[-1]
+				q.target = {"kind": "kill", "wpos": [int(dc.x), int(dc.y)], "site": str(den.key), "site_name": "the den" if str(den.kind) == "den" else "the farmstead"}
+				q.reward = {"gp": gp0, "xp": reward_xp(kind, int(den.danger), psize), "items": []}
+				q.intro = "\"Something's been taking my %s at night. I followed the tracks to %s in %s, about %d ft %s of town. Whatever lives there, it's made a home of it, and it's getting bolder.\n\nClear it out, please. I'll pay what I can: %d gp. It's everything I've put by.\"" % [
+					NameGen.pick(rng, ANIMALS), place, _terrain_word(st, Vector2i(dc)), int((dc - center).length() * 5.0 / 50.0) * 50, compass(dc - center), gp0]
+				q.goal = "Clear %s %s of town: leave nothing alive in it." % [str(q.target.site_name), compass(dc - center)]
+				q.done_text = "\"It's quiet out there now? Truly?\" %s sits down heavily on an upturned bucket. \"I'll sleep tonight. Here, take it, you've earned every coin.\"" % str(o.get("name", "")).split(" ")[0]
+				group = {"level": int(den.danger)}
+				q.danger = int(den.danger)
+				return _finish(q, rng)
 			wp = _wild_spot(st, town, rng, 28.0, 50.0)
 			group = _monsters(st, wp, rng, kind)
 			if group.mids.is_empty():
@@ -1437,6 +1593,29 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			q.goal = "Kill the beasts: %s." % _group_text(group.mids)
 			q.done_text = "\"They're dead? All of them?\" %s sits down heavily on an upturned bucket. \"I'll sleep tonight. Here, take it, you've earned every coin.\"" % str(o.get("name", "")).split(" ")[0]
 		"recover":
+			# The wagon was found wrecked by the road, or the thieves took the goods to their den: send them there.
+			var spot := _open_site(s, center, ["caravan", "den", "farmstead"], 40.0, 150.0)
+			if not spot.is_empty():
+				var sc := Sites.center(spot)
+				var relic0: Array = NameGen.pick(rng, RELICS)
+				var owner0 := NameGen.person(rng, str(st.get("set", {}).get("style", "human")))
+				var gp5 := reward_gp(kind, int(spot.danger), rng)
+				var iname := str(relic0[0])
+				if iname.begins_with("a "):
+					iname = iname.substr(2, 1).to_upper() + iname.substr(3)
+				elif iname.begins_with("the "):
+					iname = "T" + iname.substr(1)
+				var where: String = {"caravan": "a wrecked caravan by the road", "den": "a den in the rocks", "farmstead": "an abandoned farmstead"}[str(spot.kind)]
+				q.title = "Recover %s" % str(relic0[0])
+				q.target = {"kind": "fetch", "wpos": [int(sc.x), int(sc.y)], "item": iname, "site": str(spot.key),
+					"site_name": {"caravan": "the caravan", "den": "the den", "farmstead": "the farmstead"}[str(spot.kind)]}
+				q.reward = {"gp": gp5, "xp": reward_xp(kind, int(spot.danger), psize), "items": []}
+				q.intro = "\"You want work? Listen. %s stayed here a few nights back, on the way home with %s. Never made it. Whatever took them dragged everything off to %s, in %s, %s of here, about %d ft out.\n\n%s's people will pay %d gp to have it back, and I hold the purse. Bring it here to me.\"" % [
+					str(owner0.name), str(relic0[1]), where, _terrain_word(st, Vector2i(sc)), compass(sc - center), int((sc - center).length() * 5.0 / 50.0) * 50, str(owner0.first), gp5]
+				q.goal = "Find %s at %s and bring it back to %s." % [str(relic0[0]), where, npc_name(o)]
+				q.done_text = "%s turns it over in their hands. \"That's it, sure as sunrise. %s will weep when they see it.\" The purse changes hands." % [npc_name(o), str(owner0.first)]
+				q.danger = int(spot.danger)
+				return _finish(q, rng)
 			wp = _wild_spot(st, town, rng, 45.0, 110.0)
 			group = _monsters(st, wp, rng, kind)
 			if group.mids.is_empty():
@@ -1478,7 +1657,10 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			q.done_text = "%s breaks the seal and checks inside. \"All there. Good work.\" A purse of coins is pressed into your hand." % npc_name(to)
 			group = {"level": lvl}
 	q.danger = int(group.get("level", 1))
-	# Now and then an item in place of some of the gold.
+	return _finish(q, rng)
+
+## The end of a generated quest: now and then an item in place of some of the gold, said in what the giver promised.
+static func _finish(q: Dictionary, rng: RandomNumberGenerator) -> Dictionary:
 	var items := reward_items(int(q.danger), rng)
 	if not items.is_empty():
 		var was := int(q.reward.gp)
@@ -1490,6 +1672,32 @@ static func generate(s: Dictionary, o: Dictionary) -> Dictionary:
 			names.append(("%d× " % int(e.qty) if int(e.get("qty", 1)) > 1 else "") + Inventory.display_name(e))
 		q.intro = str(q.intro).replace("%d gp" % was, "%d gp and %s" % [int(q.reward.gp), " and ".join(names)])
 	return q
+
+## Town `t` under attack (Adventure "towns under attack"): the watch captain's call for help, as a quest already
+## under way ({} when the town has no captain to give it). Its "shout" is what the captain calls out.
+static func defend_quest(s: Dictionary, t: Vector2i) -> Dictionary:
+	var st: Dictionary = s.stream
+	var cap := town_npc(st, t, "captain")
+	var rec := Adventure.assault_rec(st, t)
+	var band := GameCalendar.raid_theme(str(rec.get("band", "")))
+	var tname := Adventure.town_name(st, t)
+	var lvl := Adventure.danger_world(st, Adventure._town_centre(st, t))
+	var psize := maxi(1, int(st.get("psize", 4)))
+	var qid := next_id(s)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([Adventure._seed(st), t.x, t.y, "defend"])
+	var gp := reward_gp("bounty", lvl, rng)
+	var who := str(band.get("name", "Raiders")).to_lower()
+	return {"id": qid, "kind": "defend", "status": "active", "giver": str(cap.nid), "giver_name": npc_name(cap), "town": tname, "auto": true, "danger": lvl,
+		"at": [str(cap.nid)], "title": "The defence of %s" % tname,
+		"target": {"kind": "kill", "wpos": [int(Adventure._town_centre(st, t).x), int(Adventure._town_centre(st, t).y)], "assault": "%d,%d" % [t.x, t.y]},
+		"reward": {"gp": gp, "xp": reward_xp("bounty", lvl, psize), "items": []},
+		"shout": "\"To arms! %s in the streets! You there, you can fight? Then fight with us! Drive them out of %s and the town chest is yours to name a price from: %d gp, on my word.\"" % [
+			who.substr(0, 1).to_upper() + who.substr(1), tname, gp],
+		"intro": "%s came on %s without warning, and the watch is fighting street by street while the houses burn. %s, the captain of the watch, has called on every sword in reach. %d gp from the town chest to those who drive them out." % [
+			str(band.get("name", "Raiders")), tname, npc_name(cap), gp],
+		"goal": "Drive the %s out of %s." % [who, tname],
+		"done_text": "%s grips your arm. \"We'd have lost the town without you. Here, from the chest, as promised, and the watch will stand any of you a drink till the end of your days.\"" % npc_name(cap)}
 
 ## A bounty-board notice to clear the nearest lair (Lairs) of town `town` not already on a notice: {} when none.
 static func _lair_quest(s: Dictionary, q: Dictionary, town: Vector2i, leader: Dictionary, rng: RandomNumberGenerator, psize: int) -> Dictionary:
@@ -1526,10 +1734,39 @@ static func accept(eng: EngineBase, q: Dictionary, c: Dictionary) -> void:
 	q.status = "active"
 	q.by = str(c.get("name", ""))
 	var t: Dictionary = q.get("target", {})
+	_replace_quarry(eng.s, q)
 	if goal_kind(q) == "deliver":
 		Inventory.add(c, QUEST_ITEM, 1, {"label": str(t.get("item", "Parcel")), "quest": str(q.id)})
 		c.gear_dirty = true
 	eng.log_line("[color=#ffd166]📜 %s takes on [b]%s[/b].[/color]" % [eng.nm(c), str(q.title)])
+
+## A quest's quarry waiting in ground the party has explored since it was offered moves
+## to new ground the same distance from its town: it never turns up in woods already cleared.
+static func _replace_quarry(s: Dictionary, q: Dictionary) -> void:
+	var t: Dictionary = q.get("target", {})
+	if not Adventure.on(s) or bool(t.get("spawned", false)) or t.get("mids", []).is_empty() or not t.get("wpos", null) is Array \
+			or str(t.get("site", "")) != "" or str(t.get("lair", "")) != "" or not str(q.get("kind", "")) in ["bounty", "beasts", "recover"]:
+		return
+	var st: Dictionary = s.stream
+	var wp := Vector2i(int(t.wpos[0]), int(t.wpos[1]))
+	var ck := Vector2i(floori(float(wp.x) / MapStream.CHUNK), floori(float(wp.y) / MapStream.CHUNK))
+	if not explored(st, ck):
+		return
+	var town := Adventure.NO_TOWN
+	for tw in Adventure.towns_near(st, Vector2(wp)):
+		if Adventure.town_name(st, tw) == str(q.get("town", "")):
+			town = tw
+			break
+	var c := _town_center(town) if town != Adventure.NO_TOWN else Vector2(wp)
+	var d := Vector2(wp).distance_to(c)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = hash([str(q.id), "move", int(s.get("clock", 0))])
+	for i in 6:
+		var np := _wild_spot_at(st, c, rng, maxf(20.0, d * 0.8), d * 1.25 + 20.0)
+		var nk := Vector2i(floori(float(np.x) / MapStream.CHUNK), floori(float(np.y) / MapStream.CHUNK))
+		if not explored(st, nk):
+			t.wpos = [np.x, np.y]
+			return
 
 ## Why quest `q` can't be handed in to NPC `o` by `c` now ("" = it can).
 static func handin_problem(eng: EngineBase, q: Dictionary, o: Dictionary, c: Dictionary) -> String:

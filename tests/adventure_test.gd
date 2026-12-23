@@ -128,10 +128,14 @@ func _world() -> void:
 	var st: Dictionary = m.stream
 	var home := Vector2(float(st.home[0]), float(st.home[1]))
 	check(Adventure.danger_world(st, home) == 1, "danger 1 where the party sets out")
-	check(Adventure.ring_danger(st, home + Vector2(61, 0)) == 2, "danger 2 past 300 ft")
-	check(Adventure.ring_danger(st, home + Vector2(0, -300)) == 6, "danger 6 at 1,500 ft")
+	# Pace 2 (calmer wilds): the first ring runs CALM_HOME squares further out, then +1 every 300 ft as before.
+	var calm := Adventure.CALM_HOME if Adventure.pace(st) >= 2 else 0.0
+	check(Adventure.pace(st) == Adventure.PACE, "a new adventure has the newest pace")
+	check(Adventure.ring_danger(st, home + Vector2(59 + calm, 0)) == 1, "danger 1 out to %d ft" % int((60 + calm) * 5))
+	check(Adventure.ring_danger(st, home + Vector2(61 + calm, 0)) == 2, "danger 2 past %d ft" % int((60 + calm) * 5))
+	check(Adventure.ring_danger(st, home + Vector2(0, -300 - calm)) == 6, "danger 6 at %d ft" % int((300 + calm) * 5))
 	check(Adventure.ring_danger(st, home + Vector2(9000, 0)) == Adventure.MAX_DANGER, "danger tops out at %d" % Adventure.MAX_DANGER)
-	check(absi(Adventure.danger_world(st, home + Vector2(0, -300)) - 6) <= Adventure.DANGER_SPAN, "the land moves danger at most %d from the ring" % Adventure.DANGER_SPAN)
+	check(absi(Adventure.danger_world(st, home + Vector2(0, -300 - calm)) - 6) <= Adventure.DANGER_SPAN, "the land moves danger at most %d from the ring" % Adventure.DANGER_SPAN)
 	var terrains := {}
 	for rx in range(-6, 7):
 		for ry in range(-6, 7):

@@ -280,6 +280,9 @@ func _card(q: Dictionary, offer: bool) -> VBoxContainer:
 		box.add_child(t)
 	if offer and str(q.get("goal", "")) != "":
 		box.add_child(UIKit.lbl("Goal: " + str(q.goal), 13, UIKit.MUTED))
+	var lvt := Quests.level_text(q, GameCalendar.party_level(Session.vengine) if Session.vengine != null else 0)
+	if lvt != "":
+		box.add_child(UIKit.lbl(lvt, 13, QuestPanel._level_colour(q)))
 	box.add_child(UIKit.lbl("Reward: " + Quests.reward_text(q), 13, UIKit.GOLD))
 	return box
 

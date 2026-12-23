@@ -597,6 +597,7 @@ func _save_load() -> void:
 	_stroke(sp, "raise", q + Vector2(400, 0), 160.0)
 	_stroke(sp, "danger_up", q, 200.0)
 	var st0 := _st(sp)
+	st0.pace = Adventure.PACE   # (an adventure started in it is a new one: pace 2)
 	var want := [Adventure.biome_at(st0, q + o), Adventure.height_value(st0, q + o + Vector2(400, 0)), Adventure.danger_world(st0, q + o)]
 	check(str(want[0]) == "graveyard", "painted a barrow-land by the start")
 	# JSON (the world file's form): ints in thousandths come back exactly.

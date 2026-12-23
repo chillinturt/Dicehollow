@@ -74,7 +74,8 @@ func refresh() -> void:
 	qs.sort_custom(func(a, b): return order.find(Quests.status_of(a)) < order.find(Quests.status_of(b)))
 	for q in qs:
 		var icon: String = {"ready": "✔ ", "active": "▶ ", "offered": "✉ ", "done": "★ ", "failed": "✖ "}.get(Quests.status_of(q), "")
-		_list.add_item(icon + str(q.get("title", "")))
+		var lv := ("  · Lv %d" % int(q.danger)) if bool(q.get("auto", false)) and q.has("danger") and Quests.status_of(q) in Quests.OPEN else ""
+		_list.add_item(icon + str(q.get("title", "")) + lv)
 		_list.set_item_tooltip(_list.item_count - 1, "%s · %s" % [Quests.STATUS_NAMES.get(Quests.status_of(q), ""), str(q.get("giver_name", ""))])
 		if Quests.status_of(q) in ["done", "failed"]:
 			_list.set_item_custom_fg_color(_list.item_count - 1, UIKit.MUTED)
@@ -128,6 +129,9 @@ func _fill_view(q: Dictionary, only_status: bool) -> void:
 		var t := UIKit.rich(str(q.intro).replace("[", "[lb]").replace("[lb]b]", "[b]").replace("[lb]/b]", "[/b]"), true)
 		t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		box.add_child(UIKit.panel(t, Color("#221b2c")))
+	var lvt := Quests.level_text(q, GameCalendar.party_level(Session.vengine) if Session.vengine != null else 0)
+	if lvt != "":
+		box.add_child(UIKit.lbl(lvt, 14, _level_colour(q)))
 	box.add_child(UIKit.lbl("Reward: " + Quests.reward_text(q), 14, UIKit.GOLD))
 	if not dm and Quests.status_of(q) in ["active", "ready"]:
 		var c: Dictionary = _get_c.call()
@@ -362,3 +366,13 @@ func _pick_newest() -> void:
 		_sel = str(qs[-1].id)
 	_key = 0
 	refresh()
+
+## The colour a quest's recommended level shows in: red when it is beyond the party, amber when a stretch.
+static func _level_colour(q: Dictionary) -> Color:
+	var pl: int = GameCalendar.party_level(Session.vengine) if Session.vengine != null else 0
+	var lvl := int(q.get("danger", 1))
+	if pl > 0 and pl < lvl - 1:
+		return Color("#ff9c8f")
+	if pl > 0 and pl < lvl:
+		return Color("#ffd166")
+	return UIKit.MUTED

@@ -331,7 +331,7 @@ func _woods(st: Dictionary) -> void:
 	for dy in range(-30, 31, 2):
 		for dx in range(-30, 31, 2):
 			var ck := h + Vector2i(dx, dy)
-			if Adventure.chunk_terrain(fst, ck) != "forest" or Adventure.chunk_biome(fst, ck) != "forest":
+			if Adventure.chunk_terrain(fst, ck) != "forest" or Adventure.chunk_biome(fst, ck) != "forest" or not Lairs.dry_near(fst, ck).is_empty() or Adventure.site_of(fst, ck) != "" or not Landmarks.at_chunk(fst, ck).is_empty():
 				continue
 			var f := Adventure.woods_at(fst, Vector2(ck * C) + Vector2(10, 10))
 			lo = minf(lo, f)

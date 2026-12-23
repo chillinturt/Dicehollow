@@ -69,7 +69,7 @@ func _ready() -> void:
 	Session.request({"type": "dm_place_monster", "mid": "goblin", "at": _free_cell()})
 	var gob: Dictionary = {}
 	for c in Session.engine.all_combatants():
-		if c.kind == "monster":
+		if c.kind == "monster" and str(c.get("team", "")) == "enemy":   # not the town watch, who turn out on the party's side
 			gob = c
 	var b = load("res://scenes/battle.tscn").instantiate()
 	add_child(b)

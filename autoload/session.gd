@@ -1328,6 +1328,8 @@ func _broadcast(events: Array) -> void:
 	_calendar_tick(events)
 	# Quests: goals met or lost, Adventure quest monsters put down (see "NPCs and quests").
 	_quest_tick(events)
+	# A fight in reach of a town (a raid, an ambush, a town under attack): its watch turns out (Adventure "the town watch").
+	_watch_tick(events)
 	# Initiative just rolled: a player with Guidance on is asked whether to add it; the first turn waits for that.
 	var before_init: int = engine.events.size()
 	if _init_offer_next():
@@ -1417,6 +1419,9 @@ func _stream_apply(res: Dictionary, events: Array, quiet := false) -> Vector2i:
 		# A minor site's keepers (Sites); the bandits of a toll wait to be paid before they fight (parley).
 		if str(f.get("site", "")) != "":
 			engine.C(cid).site = str(f.site)
+		# The attackers of a town under attack (Adventure "towns under attack").
+		if str(f.get("assault", "")) != "":
+			engine.C(cid).assault = str(f.assault)
 		# World generation 10: a unicorn fighting beside the party against its attackers (Feywild).
 		if f.get("ally", false):
 			engine.C(cid).team = "party"
@@ -1509,6 +1514,9 @@ func _adventure_tick(events: Array) -> void:
 	if _backstage or not is_server() or not Adventure.on(state) or state.get("adv_over", false):
 		return
 	var before: int = engine.events.size()
+	# The watch goes back to its posts after a fight (first, so its guards never start another one).
+	for line in Adventure.watch_after_fight(engine):
+		engine.log_line(line)
 	# Minor sites come upon, and a toll's bandits (see Sites): before the look for fights, so bandits who have
 	# stopped talking start one now.
 	for line in Sites.tick(engine):
@@ -1552,6 +1560,9 @@ func _adventure_tick(events: Array) -> void:
 		_unicorn_calm(c2)
 	# Armory chat 28: strongholds rise, pay their upkeep, and their garrison goes back to its posts after a fight.
 	for line in MapObjects.HOLD.tick(engine):
+		engine.log_line(line)
+	# Towns under attack: the captain's call for help, and the town saved.
+	for line in Adventure.assault_tick(engine):
 		engine.log_line(line)
 	# Nobody left standing (a trap, a fall): the adventure ends here too.
 	if not state.in_combat and _party_fallen():
@@ -4839,12 +4850,14 @@ func world_map_view() -> Dictionary:
 		var rv := PlanetView.reveal_view(st)
 		if not rv.is_empty():
 			out.reveal = rv
-			var have := {}
-			for t in out.towns:
-				have[str(t.name)] = true
+			# Two towns can share a name: the same town is the same name close by, not just the same name.
 			for t in rv.towns:
-				if not have.has(str(t.name)):
-					have[str(t.name)] = true
+				var dup := false
+				for o in out.towns:
+					if str(o.name) == str(t.name) and Vector2(float(o.x), float(o.y)).distance_to(Vector2(float(t.x), float(t.y))) < 120.0:
+						dup = true
+						break
+				if not dup:
 					out.towns.append(t)
 	# The danger of every chunk seen (the window's danger tint), shaped by the land from world generation 4.
 	if Adventure.on(state):
@@ -7616,7 +7629,34 @@ func _spawn_quest(q: Dictionary) -> void:
 				named = true
 	if Quests.goal_kind(q) == "fetch" and Quests.carrier(engine, str(q.id)).is_empty() and not Quests.item_on_map(state, str(q.id)):
 		_place_quest_chest(q)
+	# Where they hole up looks the part: a camp, a den, haunted ground, named on the map (not a random patch of woods).
+	var open := func(p: Vector2i) -> bool:
+		return engine.in_bounds(p) and engine.cell(p) == EngineBase.FLOOR and engine.creature_at(p).is_empty() and MapObjects.at(state, p).is_empty() \
+			and not state.get("props", []).any(func(pr): return int(pr.get("x", -1)) == p.x and int(pr.get("y", -1)) == p.y)
+	var camp: Array = Quests.camp_props(q, at, open)
+	if not camp.is_empty():
+		var props: Array = state.get("props", [])
+		props.append_array(camp)
+		state.props = props
+		var cname := Quests.camp_name(q)
+		if cname != "":
+			var labels: Array = state.get("labels", [])
+			labels.append({"text": cname, "x": float(at.x) + 0.5, "y": float(at.y) - 3.5, "kind": "place", "sid": "", "style": "human"})
+			state.labels = labels
 	engine.log_line("[color=#ffd166]📜 %s: you're getting close. The %s is marked on the map.[/color]" % [str(q.title), "lair" if Quests.goal_kind(q) == "fetch" else "quarry"])
+
+## After every request (server): a fight in reach of a town brings out its watch (Adventure.watch_turn_out), who join
+## the fight at once.
+func _watch_tick(events: Array) -> void:
+	if _backstage or not is_server() or not Adventure.on(state) or not state.in_combat:
+		return
+	var before: int = engine.events.size()
+	for id in Adventure.watch_turn_out(engine):
+		var g: Dictionary = engine.C(str(id))
+		if not g.is_empty() and not g.id in state.order:
+			_join_initiative(g)
+	if not is_same(events, engine.events):
+		events.append_array(engine.events.slice(before))
 
 ## Put the chest with fetch quest `q`'s item down near its goal, on the nearest open floor. Once the party has had
 ## it open, it holds only the item. False when there is no room.

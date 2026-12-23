@@ -55,7 +55,7 @@ static func on(st: Dictionary) -> bool:
 	return bool(st.get("adv", false)) and Adventure.gen(st) >= GEN and not Adventure._below(st) and not Adventure._fey(st)
 
 static func _world_key(st: Dictionary) -> Array:
-	return [Adventure._seed(st), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure._base(st)]
+	return [Adventure._seed(st), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure._base(st), Adventure.pace(st)]
 
 ## The landmark cell holding region r.
 static func cell_of_region(r: Vector2i) -> Vector2i:
@@ -89,7 +89,8 @@ static func _place(st: Dictionary, gc: Vector2i) -> Dictionary:
 	if rng.randf() >= CHANCE:
 		return {}
 	var R := Adventure.REGION
-	for attempt in 6:
+	# Calm wilds (pace 2): more lairs leave fewer free regions, so a cell looks harder for one (landmarks are set pieces too).
+	for attempt in (14 if Adventure.pace(st) >= 2 else 6):
 		var r := gc * GRID + Vector2i(rng.randi_range(0, GRID - 1), rng.randi_range(0, GRID - 1))
 		var ck := r * R + Vector2i(rng.randi_range(0, R - N), rng.randi_range(0, R - N))
 		if not _region_free(st, r) or not _spot_ok(st, ck):
@@ -173,7 +174,7 @@ static func _region_free(st: Dictionary, r: Vector2i) -> bool:
 		return false
 	var lrng := RandomNumberGenerator.new()
 	lrng.seed = hash([Adventure._seed(st), r.x, r.y, "lair"])
-	if lrng.randf() < Lairs.CHANCE:
+	if lrng.randf() < Lairs.chance_of(st):
 		return false
 	return Adventure.pocket_in_region(st, r).is_empty()
 

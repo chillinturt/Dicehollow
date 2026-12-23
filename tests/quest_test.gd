@@ -155,7 +155,28 @@ func _adventure_quests() -> void:
 	if offs.is_empty():
 		return
 	var q: Dictionary = offs[0]
-	check(str(q.kind) == "beasts" and Quests.goal_kind(q) == "kill" and not q.target.mids.is_empty(), "beast trouble: monsters to kill (%s)" % str(q.target.mids))
+	# Calm wilds: with a den or an empty farmstead nearby the farmer sends the party there (a set piece). Check that,
+	# then mark the site visited and ask again until the job is beasts out in the wilds (what the rest tests).
+	var site_jobs := 0
+	while str(q.get("target", {}).get("site", "")) != "" and site_jobs < 6:
+		site_jobs += 1
+		if site_jobs == 1:
+			check(str(q.kind) == "beasts" and Quests.goal_kind(q) == "kill" and int(q.get("danger", 0)) >= 1 and q.target.wpos is Array,
+				"beast trouble at a den or farmstead: a set piece to clear (%s)" % str(q.target.site_name))
+		if not st.stream.get("minor", null) is Dictionary:
+			st.stream.minor = {}
+		var rec: Dictionary = st.stream.minor.get(str(q.target.site), {})
+		rec.spawned = true
+		st.stream.minor[str(q.target.site)] = rec
+		Quests.list(st).clear()
+		st.erase("quest_npc")
+		Session._handle(2, {"type": "npc_talk", "cid": hero.id, "npc": str(farmer.nid)})
+		offs = Quests.offers(st, str(farmer.nid))
+		if offs.is_empty():
+			check(false, "the farmer still has a job once the den is cleared")
+			return
+		q = offs[0]
+	check(str(q.kind) == "beasts" and Quests.goal_kind(q) == "kill" and not q.target.get("mids", []).is_empty(), "beast trouble: monsters to kill (%s)" % str(q.target.mids))
 	check(q.target.mids.all(func(mm): return str(Data.monster(str(mm[0])).get("type", "")) == "beast"), "the beasts are beasts")
 	check(q.target.mids.all(func(mm): return not str(mm[0]) in Quests.TAME), "and not tame ones (%s)" % Quests._group_text(q.target.mids))
 	check(int(q.reward.gp) > 0 and int(q.reward.xp) > 0, "it pays gold and bonus XP (%s)" % Quests.reward_text(q))
@@ -271,6 +292,22 @@ func _adventure_quests() -> void:
 	hero.pos = _open_near(st, inn.pos + Vector2i(1, 0))
 	Session._handle(2, {"type": "npc_talk", "cid": hero.id, "npc": str(inn.nid)})
 	var rq: Array = Quests.offers(st, str(inn.nid))
+	# Calm wilds: a wreck or a den nearby is where the goods went (its chest comes with the site); mark it visited and
+	# ask again for the job out in the wilds, which the rest of this tests.
+	var tries := 0
+	while not rq.is_empty() and str(rq[0].get("target", {}).get("site", "")) != "" and tries < 6:
+		tries += 1
+		if tries == 1:
+			check(Quests.goal_kind(rq[0]) == "fetch" and int(rq[0].get("danger", 0)) >= 1, "the goods went to a set piece: %s" % str(rq[0].target.get("site_name", rq[0].target.site)))
+		if not st.stream.get("minor", null) is Dictionary:
+			st.stream.minor = {}
+		var srec: Dictionary = st.stream.minor.get(str(rq[0].target.site), {})
+		srec.spawned = true
+		st.stream.minor[str(rq[0].target.site)] = srec
+		Quests.list(st).clear()
+		st.erase("quest_npc")
+		Session._handle(2, {"type": "npc_talk", "cid": hero.id, "npc": str(inn.nid)})
+		rq = Quests.offers(st, str(inn.nid))
 	check(rq.size() == 1 and Quests.goal_kind(rq[0]) == "fetch" and str(rq[0].target.item) != "", "the innkeeper knows of something to recover")
 	if not rq.is_empty():
 		var r: Dictionary = rq[0]

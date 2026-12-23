@@ -86,7 +86,7 @@ static func on(st: Dictionary) -> bool:
 	return bool(st.get("adv", false)) and Adventure.gen(st) >= SITE_GEN and not Adventure._below(st)
 
 static func _world_key(st: Dictionary) -> Array:
-	return [Adventure._seed(st), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure._base(st)]
+	return [Adventure._seed(st), st.get("home", null), st.get("first", null), st.get("start", null), Adventure.gen(st), Adventure._base(st), Adventure.pace(st)]
 
 static func key_of(ck: Vector2i) -> String:
 	return "%d,%d" % [ck.x, ck.y]

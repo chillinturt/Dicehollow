@@ -255,4 +255,15 @@ func _adventure() -> void:
 	for v in nodes_seen.values():
 		n_nodes += int(v)
 	check(n_nodes >= chunks / 6 and n_nodes <= chunks * 3 / 4, "gathering nodes in about 4 wild chunks in 10 (%d of %d: %s)" % [n_nodes, chunks, str(nodes_seen)])
+	# The calmer wilds (calm_wilds_test) keep groups rare near home: look further out for a kit.
+	for cy in range(-24, 25, 2):
+		for cx in range(-24, 25, 2):
+			if not kits_seen.is_empty():
+				break
+			var k := Vector2i(cx, cy)
+			if absi(cx) <= 6 and absi(cy) <= 6 or Adventure.chunk_terrain(st, k) == "town" or Adventure.site_of(st, k) != "":
+				continue
+			var g := MapStream.chunk_group(st, k, MapStream.chunk(st, cx, cy))
+			for kt in g.get("kits", []):
+				kits_seen[str(kt.k)] = int(kits_seen.get(str(kt.k), 0)) + 1
 	check(not kits_seen.is_empty(), "some wandering groups keep a camp kit (%s)" % str(kits_seen))

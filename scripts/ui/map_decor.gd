@@ -650,6 +650,14 @@ static func draw_prop(ci: CanvasItem, p: Dictionary, off: Vector2, cs: float) ->
 			ci.draw_colored_polygon(PackedVector2Array([q.position, Vector2(q.end.x, q.position.y), Vector2(q.get_center().x, q.get_center().y)]), Color("#9c8b66"))
 			ci.draw_colored_polygon(PackedVector2Array([Vector2(q.position.x, q.end.y), q.end, Vector2(q.get_center().x, q.get_center().y)]), Color("#6e6046"))
 			ci.draw_line(Vector2(q.position.x, q.get_center().y), Vector2(q.end.x, q.get_center().y), Color("#4a3e2a"), lw * 1.5)
+		"blaze":
+			# A building on fire (a town under attack, Adventure): smoke drifting off, flames licking up.
+			ci.draw_circle(c + Vector2(s * 0.18, -s * 0.34), s * 0.36, Color(0.12, 0.11, 0.12, 0.5))
+			ci.draw_circle(c + Vector2(-s * 0.1, -s * 0.48), s * 0.24, Color(0.2, 0.18, 0.18, 0.35))
+			ci.draw_circle(c + Vector2(0, s * 0.12), s * 0.38, Color("#7a2410"))
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-s * 0.36, s * 0.3), c + Vector2(-s * 0.2, -s * 0.2), c + Vector2(-s * 0.04, s * 0.05), c + Vector2(s * 0.08, -s * 0.42), c + Vector2(s * 0.22, -s * 0.05), c + Vector2(s * 0.36, s * 0.3)]), Color("#e8501a"))
+			ci.draw_colored_polygon(PackedVector2Array([c + Vector2(-s * 0.2, s * 0.3), c + Vector2(-s * 0.06, -s * 0.06), c + Vector2(s * 0.06, -s * 0.22), c + Vector2(s * 0.2, s * 0.3)]), Color("#ffb040"))
+			ci.draw_circle(c + Vector2(0, s * 0.18), s * 0.09, Color("#fff0a0"))
 		"fire", "firepit":
 			var k := float(pw)
 			for i in 7:

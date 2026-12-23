@@ -57,7 +57,7 @@ func _placement() -> void:
 				var r := Vector2i(rx, ry)
 				var mid := Vector2(r * Adventure.REGION * 20) + Vector2(40, 40)
 				var l := Lairs.in_region(st, r)
-				if Adventure.ring_danger(st, mid) >= Lairs.MIN_DANGER + 1 and r != home_r and Adventure.region_town(st, r) == Adventure.NO_TOWN \
+				if Adventure.ring_danger(st, mid) >= Lairs.min_danger(st) + 1 and r != home_r and Adventure.region_town(st, r) == Adventure.NO_TOWN \
 						and r != Adventure._region_of(Adventure.first_town(st)):
 					regions += 1
 					if not l.is_empty():
@@ -77,7 +77,7 @@ func _placement() -> void:
 					for dx in int(l.n):
 						if Adventure.town_of(st, Vector2i(l.ck) + Vector2i(dx, dy)) != Adventure.NO_TOWN:
 							bad_town += 1
-				if int(l.danger) < maxi(Lairs.MIN_DANGER, int(Lairs.KINDS[str(l.kind)].min)):
+				if int(l.danger) < maxi(Lairs.min_danger(st), Lairs.min_of(st, str(l.kind))):
 					bad_danger += 1
 				var rr: Rect2i = l.rect
 				var dry := Adventure.dry_rects(st, Adventure._chunk_of(Vector2(rr.get_center())))
@@ -91,10 +91,11 @@ func _placement() -> void:
 							bad_dry += 1
 	var frac := float(with_lair) / maxf(1.0, regions)
 	print("     %d of %d eligible regions hold a lair (%.2f); kinds: %s" % [with_lair, regions, frac, str(kinds)])
-	check(frac > 0.2 and frac < 0.42, "about one region in three holds a lair (%.2f)" % frac)
+	# (Pace 2, new adventures: more regions hold one, Lairs.PACE_CHANCE.)
+	check(frac > 0.3 and frac < 0.62, "about one region in two holds a lair (%.2f)" % frac)
 	check(bad_home == 0, "never in the region the party set out from")
 	check(bad_town == 0, "never over a town (%d)" % bad_town)
-	check(bad_danger == 0, "never below danger 3, nor below a kind's own lowest danger (%d)" % bad_danger)
+	check(bad_danger == 0, "never below the lowest lair danger, nor below a kind's own (%d)" % bad_danger)
 	check(bad_dry == 0, "land lairs stand on dry ground: no sea, lake or river inside (%d)" % bad_dry)
 	check(bad_wreck == 0, "wrecks lie out at sea (%d)" % bad_wreck)
 	check(kinds.size() >= 8, "many kinds turn up across worlds (%d)" % kinds.size())
