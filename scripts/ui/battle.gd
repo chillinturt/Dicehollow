@@ -394,7 +394,9 @@ func _ready() -> void:
 		log_rt.append_text("\n" + line)
 	_refresh_ui()
 	_hint_tick([])   # the opening's card and ring (polish chat 4)
-	if Session.role == "player":
+	if Session.watching:
+		_flash("📺 Table view: drag this window onto the TV, then press F11 to fill the screen.")
+	elif Session.role == "player":
 		_flash("Waiting for the DM…" if Session.vstate.combatants.is_empty() else "Connected.")
 
 # ================================================================ HUD construction
@@ -896,6 +898,10 @@ func _fill_view_menu(pm: PopupMenu) -> void:
 	pm.add_item("Clear my drawings", 10)
 	if Session.is_dm() and not _solo_adventure():
 		pm.add_item("Clear every drawing", 11)
+	if _can_pop_out():
+		pm.add_separator()
+		pm.add_item("📺 Pop out the table view (for a TV)", 15)
+		pm.set_item_tooltip(pm.get_item_index(15), POP_OUT_TIP)
 	if _solo_adventure():
 		pm.add_separator("Advanced")
 		pm.add_check_item("Admin mode: DM tools, for fixing or testing", 12)
@@ -928,6 +934,7 @@ func _on_view_menu(id: int) -> void:
 		10: Session.request({"type": "draw_clear"})
 		11: Session.request({"type": "draw_clear", "all": true})
 		12: _set_admin(not admin_on)
+		15: _pop_out_table_view()
 		14: Hints.set_toast(not Hints.toast_on())
 		13:
 			_classic = 0 if _classic_bar() else 1
@@ -977,6 +984,22 @@ func _set_log(on: bool) -> void:
 			return
 
 ## Shows or hides a side panel ("dm" for the DM tools, "side" for the details/log column). Remembered per player.
+## The DM's 📺 table view (Session "table view"): a second window showing only what the party sees, for a TV.
+const POP_OUT_TIP := "Opens a second Dicehollow window that shows the map as the players see it: fog, no hidden traps, no DM notes. Drag it onto the TV (a second screen), then press F11 or double-click its title to fill the screen. This window stays your DM view."
+
+func _can_pop_out() -> bool:
+	return Session.is_dm() and Session.is_server() and not _solo_adventure() and Session.multiplayer.multiplayer_peer is ENetMultiplayerPeer
+
+func _pop_out_table_view() -> void:
+	var why := Session.pop_out_table_view()
+	if why != "":
+		_flash(why)
+
+## The table view's window: F11 (or Alt+Enter) fills the screen it is on, and back.
+func _toggle_fullscreen() -> void:
+	var w := get_window()
+	w.mode = Window.MODE_WINDOWED if w.mode == Window.MODE_FULLSCREEN else Window.MODE_FULLSCREEN
+
 func _set_panel(which: String, on: bool) -> void:
 	if which == "dm":
 		dm_shown = on
@@ -1044,6 +1067,8 @@ func _ui_get(key: String, default):
 	return cfg.get_value("ui", key, default)
 
 func _ui_set(key: String, value) -> void:
+	if Session.watching:
+		return   # the table view shares this computer's settings with the DM's window: it changes none of them
 	var cfg := ConfigFile.new()
 	cfg.load(SETTINGS)
 	cfg.set_value("ui", key, value)
@@ -1916,9 +1941,12 @@ func _refresh_dm() -> void:
 		pv.add_child(UIKit.btn("Add to map", func(): Session.request({"type": "dm_place_character", "ch": chars[sel[0]]})))
 	_wrap_texts(ptab)
 
-## Party tab: who is connected, with Kick and Kick and bar; who is barred; the second-character switch.
+## Party tab: who is connected, with Kick and Kick and bar; who is barred; the more-characters switch; the table view.
 func _build_players(ptab: VBoxContainer) -> void:
 	var pv := UIKit.section(ptab, "Connected players", "dm.party.players", true)
+	if _can_pop_out():
+		var pop := UIKit.btn("📺 Pop out the table view", _pop_out_table_view, POP_OUT_TIP)
+		pv.add_child(pop)
 	for pid in Session.players:
 		var p: Dictionary = Session.players[pid]
 		var row := UIKit.hbox(4)
@@ -1929,7 +1957,9 @@ func _build_players(ptab: VBoxContainer) -> void:
 		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 		UIKit.expand(l)
 		row.add_child(l)
-		if int(pid) != 1 and Session.is_server():
+		if p.get("watch", false) and Session.is_server():
+			row.add_child(UIKit.btn("Close", func(): Session.close_table_view(), "Close the table view window"))
+		elif int(pid) != 1 and Session.is_server():
 			var id := int(pid)
 			var nm := str(p.name)
 			row.add_child(UIKit.btn("Kick", func(): Session.request({"type": "dm_kick", "pid": id}),
@@ -1948,9 +1978,9 @@ func _build_players(ptab: VBoxContainer) -> void:
 		row.add_child(l)
 		row.add_child(UIKit.btn("Let back in", func(): Session.request({"type": "dm_unbar", "name": nm}), "Allow %s to join again" % nm))
 		pv.add_child(row)
-	var ex := UIKit.check("Players may bring a second character", bool(Session.state.get("allow_extra", false)),
+	var ex := UIKit.check("Players may bring more than one character", Session.allow_extra(),
 		func(on): Session.request({"type": "dm_allow_extra", "on": on}))
-	ex.tooltip_text = "Checked when a player joins: their Join screen has an optional second character, which comes along only while this is ticked.\n(You can always hand any creature to a player with the owner picker.)"
+	ex.tooltip_text = "Checked when a player joins: their Join screen can add more characters (up to %d each), say a friend's without a computer, played from the same machine. They come along only while this is ticked.\n(You can always hand any creature to a player with the owner picker.)" % Session.MAX_CHARS
 	pv.add_child(ex)
 	if Session.game_password != "":
 		pv.add_child(UIKit.lbl("🔒 Players need the password to join.", 12, UIKit.MUTED))
@@ -2476,7 +2506,7 @@ func _update_fog_in() -> void:
 	elif Session.is_dm() and not fog_preview:
 		map_view.light = Lighting.grid(eng)
 	else:
-		map_view.light = Lighting.view_grid(eng, Fog.sources(eng, 0 if Session.is_dm() else Session.my_peer()))
+		map_view.light = Lighting.view_grid(eng, Fog.sources(eng, 0 if Session.is_dm() or Session.watching else Session.my_peer()))
 	if Session.is_dm():
 		var party: Dictionary = Fog.view_for(eng, 0)
 		fog_view = party if fog_preview else {}
@@ -2485,7 +2515,7 @@ func _update_fog_in() -> void:
 		map_view.show_secrets = not fog_preview
 		map_view.terrain_hint = not fog_preview
 	else:
-		fog_view = Fog.view_for(eng, Session.my_peer())
+		fog_view = Fog.view_for(eng, 0 if Session.watching else Session.my_peer())   # the table view: the whole party's eyes
 		map_view.fog = fog_view
 		map_view.fog_dm = false
 		map_view.show_secrets = false
@@ -3103,15 +3133,23 @@ func _check_pending_fix() -> void:
 		for b in fix_row.get_children():
 			fix_row.remove_child(b)
 			b.queue_free()
-		if p.has("options"):
-			for o in p.options:
-				var val: int = int(o[1])
-				fix_row.add_child(UIKit.btn(str(o[0]), func(): _answer_fix(true, val)))
+		var fname := str(EngineBase.FIX_NAMES.get(str(p.key), "this"))
+		if str(p.key) in EngineBase.FIX_ALWAYS and not p.has("options"):
+			# An opportunity attack: "stop asking" means always make it, not never.
+			fix_row.add_child(UIKit.btn("⚔ Yes, attack", func(): _answer_fix(true)))
+			fix_row.add_child(UIKit.btn("No, let it go", func(): _answer_fix(false), "Keep your reaction for something else"))
+			fix_row.add_child(UIKit.btn("Always attack, stop asking", func(): _answer_fix(true, 0, false, true),
+				"Attack now, and from here on make every %s by itself without asking. Set it back to \"ask me\" in the 🎲 menu beside Auto Turn." % fname))
 		else:
-			fix_row.add_child(UIKit.btn("Yes, use it", func(): _answer_fix(true)))
-		fix_row.add_child(UIKit.btn("No", func(): _answer_fix(false)))
-		fix_row.add_child(UIKit.btn("No, stop asking", func(): _answer_fix(false, 0, true),
-			"Not now, and don't ask about %s again. It is switched off until you set it back to \"ask me\" in the 🎲 menu beside Auto Turn." % str(EngineBase.FIX_NAMES.get(str(p.key), "this"))))
+			if p.has("options"):
+				for o in p.options:
+					var val: int = int(o[1])
+					fix_row.add_child(UIKit.btn(str(o[0]), func(): _answer_fix(true, val)))
+			else:
+				fix_row.add_child(UIKit.btn("Yes, use it", func(): _answer_fix(true)))
+			fix_row.add_child(UIKit.btn("No", func(): _answer_fix(false)))
+			fix_row.add_child(UIKit.btn("No, stop asking", func(): _answer_fix(false, 0, true),
+				"Not now, and don't ask about %s again. It is switched off until you set it back to \"ask me\" in the 🎲 menu beside Auto Turn." % fname))
 	fix_id = str(p.id)
 	fix_title.text = str(p.title)
 	fix_detail.text = str(p.detail)
@@ -3417,7 +3455,7 @@ func _roll_surprise(res_lbl: Label) -> void:
 		names.append(str(Session.engine.C(str(id)).get("name", id)))
 	res_lbl.text = ("Surprised: %s." % ", ".join(names)) if not names.is_empty() else "Nobody is surprised: someone on each side noticed the sneakers."
 
-func _answer_fix(use: bool, value := 0, never := false) -> void:
+func _answer_fix(use: bool, value := 0, never := false, always := false) -> void:
 	if fix_id == "":
 		return
 	var req := {"type": "fix_choice", "id": fix_id, "use": use}
@@ -3425,6 +3463,8 @@ func _answer_fix(use: bool, value := 0, never := false) -> void:
 		req.value = value
 	if never:
 		req.never = true
+	if always:
+		req.always = true
 	Session.request(req)
 	fix_id = ""
 	if fix_panel != null:
@@ -5749,6 +5789,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_set_panel("side", not side_shown)
 			KEY_F3:
 				_map_only(side_shown or (dm_box != null and dm_shown))
+			KEY_F11:
+				_toggle_fullscreen()
 			KEY_E:
 				if not end_btn.disabled:
 					Session.request({"type": "end_turn"})

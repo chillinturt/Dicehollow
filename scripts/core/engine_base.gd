@@ -2662,7 +2662,7 @@ const FIX_NAMES := {
 	"staff_absorb": "Staff of the Magi (Spell Absorption)", "staff_turn": "Staff of Charming (succeed on a save)",
 	"staff_reflect": "Staff of Charming (turn the spell back)", "binding_wand": "Wand of Binding (Assisted Escape)",
 	"ioun_absorb": "Ioun Stone of Absorption", "scarab": "Scarab of Protection",
-	"sentinel": "Sentinel", "war_caster": "War Caster", "polearm_reach": "Polearm Master (reach)",
+	"sentinel": "Sentinel", "war_caster": "War Caster", "polearm_reach": "Polearm Master (reach)", "opportunity_attack": "Opportunity Attack",
 	"stunning_strike": "Stunning Strike", "uncanny_dodge": "Uncanny Dodge",
 	# Asked of the DM for the monsters they run (when the game doesn't play them: Session.auto_monsters off).
 	"lair_action": "a lair action", "legendary_resistance": "Legendary Resistance",
@@ -2670,6 +2670,10 @@ const FIX_NAMES := {
 
 ## The questions above that a DM running the monsters is asked for them (see fix_manual).
 const DM_FIX := ["lair_action", "legendary_resistance"]
+
+## Questions whose "stop asking" answer means "always do it" (automatic) rather than "never": a player who tires
+## of being asked about each opportunity attack still wants to make them.
+const FIX_ALWAYS := ["opportunity_attack", "polearm_reach"]
 
 ## Reaction spells that ask first, and the lowest slot each needs. A character's own slot and reaction are
 ## theirs to spend, so these go through the same questions as Lucky.
@@ -2800,8 +2804,9 @@ static func fix_owned(c: Dictionary) -> Array:
 	out.append("emboldening_bond")
 	out.append("protective_bond")
 	out.append("guidance")
-	# Anyone can take the Ready action.
+	# Anyone can take the Ready action, and make an opportunity attack.
 	out.append("readied")
+	out.append("opportunity_attack")
 	return out
 
 ## Does `c` have this ability ready to use right now?
@@ -2822,6 +2827,9 @@ func fix_ready(c: Dictionary, id: String) -> bool:
 			return can_react(c) and not WS._binding_wand(c).is_empty()
 		"lucky", "indomitable", "flash_of_genius", "favored_by_the_gods":
 			return res_left(c, id) > 0
+		"opportunity_attack":
+			# Only in a fight (out of one, nobody's leaving reach is worth a question).
+			return bool(s.get("in_combat", false)) and can_react(c)
 		"guided_strike":
 			return c.features.has("guided_strike") and res_left(c, "channel_divinity") > 0
 		"war_gods_blessing":
@@ -2924,13 +2932,15 @@ func fix_use(c: Dictionary, id: String, auto_rule: bool, detail: String) -> bool
 		return auto_rule
 	if _fix_muted(c, id):
 		return false
+	if _fix_autoed(c, id):
+		return auto_rule
 	if fix_n < fix_answers.size():
 		fix_n += 1
 		var a = fix_answers[fix_n - 1]
 		return a != 0 if (a is int or a is float) else bool(a)
 	if fix_wait.is_empty():
 		fix_wait = {"cid": c.id, "key": id, "answers": fix_answers.duplicate(),
-			"title": "%s: use %s?" % [c.name, FIX_NAMES[id]], "detail": detail}
+			"title": ("%s: make an opportunity attack?" % c.name) if id == "opportunity_attack" else "%s: use %s?" % [c.name, FIX_NAMES[id]], "detail": detail}
 	return false
 
 ## Like fix_use for a choice among several ways to use `id` (Counterspell: which slot). `options` is
@@ -2943,6 +2953,8 @@ func fix_pick(c: Dictionary, id: String, options: Array, auto_value: int, detail
 		return auto_value
 	if _fix_muted(c, id):
 		return 0
+	if _fix_autoed(c, id):
+		return auto_value
 	if fix_n < fix_answers.size():
 		fix_n += 1
 		var a = fix_answers[fix_n - 1]
@@ -2955,6 +2967,11 @@ func fix_pick(c: Dictionary, id: String, options: Array, auto_value: int, detail
 
 func _fix_muted(c: Dictionary, id: String) -> bool:
 	var mk := "%s|%s" % [str(c.id), id]
+	return fix_mutes.has(mk) and fix_n >= int(fix_mutes[mk])
+
+## Answered "always" (FIX_ALWAYS) earlier in this request: from there on the ability is automatic.
+func _fix_autoed(c: Dictionary, id: String) -> bool:
+	var mk := "%s|%s|auto" % [str(c.id), id]
 	return fix_mutes.has(mk) and fix_n >= int(fix_mutes[mk])
 
 ## The result of using a roll-fixing ability: an automatic user always stops there (as before); a player's

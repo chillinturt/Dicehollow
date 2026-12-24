@@ -91,8 +91,10 @@ func _ready() -> void:
 	check(cids(5).size() == 1 and Session.state.combatants.size() == n0 + 1, "and adds nothing")
 	check(Session._register(6, "Bob", premade(1, "zz_join_b"), PackedByteArray(), "0.0.1") == "version", "a wrong version at register is refused")
 	check(not Session.players.has(6), "and isn't a player")
-	# The second-character switch.
-	check(not bool(Session.state.get("allow_extra", false)), "second characters are off by default")
+	# The more-characters switch: on unless the DM switches it off.
+	check(Session.allow_extra(), "more characters are allowed by default")
+	Session._handle(1, {"type": "dm_allow_extra", "on": false})
+	check(not Session.allow_extra(), "the DM switches them off")
 	check(Session._register(6, "Bob", premade(1, "zz_join_b"), PackedByteArray(), v, premade(2, "zz_join_c")) == "", "Bob joins with two")
 	check(cids(6).size() == 1, "only one comes in while the DM hasn't allowed more")
 	Session._handle(1, {"type": "dm_allow_extra", "on": true})
@@ -104,6 +106,19 @@ func _ready() -> void:
 	check(cids(7).size() == 2, "both come in now")
 	check(Session._register(8, "Dan", premade(3, "zz_join_e"), PackedByteArray(), v, premade(3, "zz_join_e")) == "", "Dan joins with the same character twice")
 	check(cids(8).size() == 1, "the same character can't come in twice")
+	# One laptop, a whole table: three, then more than the limit (MAX_CHARS).
+	check(Session._register(30, "Fay", premade(0, "zz_join_m0"), PackedByteArray(), v,
+		[premade(1, "zz_join_m1"), premade(2, "zz_join_m2")], [PackedByteArray(), PackedByteArray()]) == "", "Fay joins with three")
+	check(cids(30).size() == 3, "all three come in")
+	check(cids(30).all(func(id): return int(Session.state.combatants[id].owner) == 30), "and Fay runs all three")
+	var many: Array = []
+	for k in Session.MAX_CHARS + 2:
+		many.append(premade(k % 4, "zz_join_x%d" % k))
+	check(Session._register(31, "Gil", premade(3, "zz_join_x_main"), PackedByteArray(), v, many) == "", "Gil joins with too many")
+	check(cids(31).size() == Session.MAX_CHARS, "at most %d come in" % Session.MAX_CHARS)
+	check(Session._register(32, "Hob", premade(0, "zz_join_y0"), PackedByteArray(), v, [{"name": "Broken"}, premade(1, "zz_join_y1"), "junk", 5]) == "", "Hob joins with a broken extra and junk")
+	check(cids(32).size() == 2, "the broken one and the junk stay behind, the good one comes")
+	check(Session.extras_list({"name": "x", "class": "y"}).size() == 1 and Session.extras_list([]).is_empty() and Session.extras_list("nope").is_empty(), "extras_list takes one sheet, a list or nothing")
 	check(Session._register(9, "bob", premade(3, "zz_join_f"), PackedByteArray(), v) == "", "a second Bob joins")
 	check(str(Session.players[9].name) == "bob (2)", "and gets a number")
 	var before: int = Session.state.combatants.size()

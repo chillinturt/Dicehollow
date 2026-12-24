@@ -111,6 +111,10 @@ func _ready() -> void:
 		WorldPainter.chosen = ""
 		_show_new_adventure()
 	_apply_compact(UIKit.is_compact(get_viewport_rect().size))
+	# The DM's 📺 table view (Session "table view"): this window goes straight into the DM's game, no questions.
+	if not Session.watching and Session.start_watch_from_args():
+		status_lbl.text = "📺 Opening the table view…"
+		return
 	Music.follow({})
 	Updater.cleanup_old()
 	if not Updater.checked and Updater.should_check():
@@ -725,10 +729,51 @@ func _show_join() -> void:
 	var sel = [first]
 	var main_opt: OptionButton = _form_row(right, "Character", character_option(chars, first, func(i): sel[0] = i))
 	sel[0] = int(main_opt.get_selected_metadata())
-	var second := find_character(chars, str(js.extra), str(js.extra_name)) if str(js.extra) != "" or str(js.extra_name) != "" else -1
-	var sel2 = [second]
-	var ex_opt = _form_row(right, "Second character", character_option(chars, second, func(i): sel2[0] = i, true))
-	ex_opt.tooltip_text = "Optional. Comes along only if the DM has ticked \"Players may bring a second character\"."
+	# More characters, played from this machine (a friend at the table without a computer): each comes along
+	# unless the DM has switched off "Players may bring more than one character".
+	var more: Array = []   # indices into chars
+	var ex_ids: PackedStringArray = str(js.extra).split("|", false)
+	var ex_names: PackedStringArray = str(js.extra_name).split("|", false)
+	for k in maxi(ex_ids.size(), ex_names.size()):
+		var idx := find_character(chars, ex_ids[k] if k < ex_ids.size() else "", ex_names[k] if k < ex_names.size() else "")
+		if idx >= 0 and idx != sel[0] and not idx in more and more.size() < Session.MAX_CHARS - 1:
+			more.append(idx)
+	var more_box := UIKit.vbox(6)
+	var fill_more := [Callable()]
+	fill_more[0] = func():
+		UIKit.clear(more_box)
+		for k in more.size():
+			var slot: int = k
+			var h := UIKit.hbox(10)
+			var l := UIKit.lbl("Also playing" if k == 0 else "", 15, UIKit.MUTED)
+			l.custom_minimum_size = Vector2(160, 0)
+			h.add_child(l)
+			var o := character_option(chars, int(more[slot]), func(i): more[slot] = i)
+			more[slot] = int(o.get_selected_metadata())
+			o.tooltip_text = "Another character you play from this computer, such as a friend's who has no computer. On their turn your screen runs them."
+			h.add_child(UIKit.expand(o))
+			h.add_child(UIKit.btn("✕", func():
+				more.remove_at(slot)
+				fill_more[0].call(), "Leave this character behind"))
+			more_box.add_child(h)
+		if more.size() < Session.MAX_CHARS - 1:
+			var h := UIKit.hbox(10)
+			var l := UIKit.lbl("Also playing" if more.is_empty() else "", 15, UIKit.MUTED)
+			l.custom_minimum_size = Vector2(160, 0)
+			h.add_child(l)
+			h.add_child(UIKit.btn("＋ Add another character", func():
+				var pick := -1
+				for c in chars.size():
+					if c != int(sel[0]) and not c in more:
+						pick = c
+						break
+				if pick >= 0:
+					more.append(pick)
+					fill_more[0].call(),
+				"Bring another character you'll play from this computer (up to %d in all), such as a friend's who has no computer. The DM can switch this off on the Party tab." % Session.MAX_CHARS))
+			more_box.add_child(h)
+	fill_more[0].call()
+	right.add_child(more_box)
 	join_msg = UIKit.lbl("", 14, UIKit.MUTED)
 	join_msg.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	var row := UIKit.hbox(10)
@@ -738,10 +783,15 @@ func _show_join() -> void:
 		port.value = int(at[1])
 		var ch: Dictionary = chars[sel[0]].duplicate(true)
 		ch.name = str(ch.name).replace("[Premade] ", "")
-		var ex: Dictionary = {}
-		if int(sel2[0]) >= 0 and int(sel2[0]) != int(sel[0]):
-			ex = chars[sel2[0]].duplicate(true)
-			ex.name = str(ex.name).replace("[Premade] ", "")
+		var ex: Array = []
+		var seen := {int(sel[0]): true}
+		for idx in more:
+			if seen.has(int(idx)):
+				continue   # the same character twice comes once
+			seen[int(idx)] = true
+			var e: Dictionary = chars[idx].duplicate(true)
+			e.name = str(e.name).replace("[Premade] ", "")
+			ex.append(e)
 		_start_join(str(at[0]), int(at[1]), pname.text, ch, pw.text, ex))
 	join_go.custom_minimum_size = Vector2(0, 44)
 	UIKit.expand(join_go)
@@ -754,7 +804,7 @@ func _show_join() -> void:
 	right.add_child(join_msg)
 
 ## Join, staying on this screen until the DM's game takes us in (joined) or says no (join_failed).
-func _start_join(ip: String, port: int, player: String, ch: Dictionary, pw: String, ex: Dictionary) -> void:
+func _start_join(ip: String, port: int, player: String, ch: Dictionary, pw: String, ex: Array) -> void:
 	if is_instance_valid(rejoin_btn):
 		rejoin_btn.visible = false
 	if Session.join(ip, port, player, ch, pw, ex) != OK:
@@ -820,11 +870,17 @@ func _rejoin() -> void:
 		return
 	var ch: Dictionary = chars[i].duplicate(true)
 	ch.name = str(ch.name).replace("[Premade] ", "")
-	var ex: Dictionary = {}
-	var k := find_character(chars, str(j.get("extra", "")), str(j.get("extra_name", ""))) if str(j.get("extra", "")) != "" else -1
-	if k >= 0 and k != i:
-		ex = chars[k].duplicate(true)
-		ex.name = str(ex.name).replace("[Premade] ", "")
+	var ex: Array = []
+	var ex_ids: PackedStringArray = str(j.get("extra", "")).split("|", false)
+	var ex_names: PackedStringArray = str(j.get("extra_name", "")).split("|", false)
+	var seen := {i: true}
+	for n in ex_ids.size():
+		var k := find_character(chars, ex_ids[n], ex_names[n] if n < ex_names.size() else "")
+		if k >= 0 and not seen.has(k):
+			seen[k] = true
+			var e: Dictionary = chars[k].duplicate(true)
+			e.name = str(e.name).replace("[Premade] ", "")
+			ex.append(e)
 	_start_join(str(j.ip), int(j.port), str(j.name), ch, str(j.get("password", "")), ex)
 
 func _show_solo() -> void:

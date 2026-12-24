@@ -2671,6 +2671,12 @@ func _opportunity_attacks(mover: Dictionary, from: Vector2i, to: Vector2i, from_
 		var sentinel: bool = o.get("feats", []).has("sentinel")
 		var hold: bool = o.get("features", {}).has("hold_the_line")
 		var atk = best_melee(o)
+		# A player's character is asked first (the reaction is theirs to spend: they may want to keep it for a
+		# Shield, or for a better target later in the round). Monsters and the AI attack as before.
+		if not fix_use(o, "opportunity_attack", true, _oa_question(o, mover, atk) if fix_manual(o, "opportunity_attack") else ""):
+			if o.get("kind", "") == "pc":
+				log_line("  %s lets %s go (no opportunity attack)." % [nm(o), nm(mover)])
+			continue
 		# Vigilant Defender (Cavalier 18th): a special reaction on each other creature's turn, for this alone.
 		if _vigilant_ready(o):
 			o.vd_serial = int(s.get("turn_serial", 0))
@@ -2702,6 +2708,22 @@ func _opportunity_attacks(mover: Dictionary, from: Vector2i, to: Vector2i, from_
 		if r.get("hit", false) and o.get("features", {}).has("relentless_avenger"):
 			_relentless_avenger(o, mover, to)
 	_echo_opportunity(mover, from, to)
+
+## The question put to a player whose character could make an opportunity attack: who is leaving, with what weapon,
+## the odds, and what spending the reaction costs.
+func _oa_question(o: Dictionary, mover: Dictionary, atk: Dictionary) -> String:
+	var hp_txt := ""
+	if mover.get("team", "") == o.get("team", ""):
+		hp_txt = " (%d/%d HP)" % [int(mover.get("hp", 0)), int(mover.get("max_hp", 0))]
+	else:
+		var frac: float = float(mover.get("hp", 0)) / maxf(1.0, float(mover.get("max_hp", 1)))
+		hp_txt = " (%s)" % ("unhurt" if frac >= 1.0 else "bloodied" if frac <= 0.5 else "hurt")
+	var odds: Dictionary = attack_odds(o, mover, atk, {"melee": true})
+	var lines: PackedStringArray = ["%s%s is leaving your reach." % [str(mover.name), hp_txt],
+		"Make an opportunity attack with %s? About %d%% to hit (%s vs AC %d)." % [str(atk.get("name", "your weapon")),
+			roundi(float(odds.get("p", 0.0)) * 100.0), Rules.fmt_mod(int(odds.get("to_hit", 0))), int(odds.get("ac", 10))]]
+	lines.append("It spends your reaction: none left for Shield, Counterspell and the like until your next turn.")
+	return "\n".join(lines)
 
 ## War Caster (PHB p.170): when a creature provokes an opportunity attack from the feat's owner, the owner can cast a
 ## spell at it instead: one with a casting time of 1 action that targets only that creature. A player is asked; the

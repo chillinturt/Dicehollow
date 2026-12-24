@@ -53,7 +53,14 @@ var _fix_mutes: Dictionary = {}    # "stop asking" answers of this request (see 
 var _fix_redo: Callable
 var _fix_replaying := false
 var _pending_character: Dictionary = {}
-var _pending_extra: Dictionary = {}    # a second character to bring, if the DM allows it
+var _pending_extras: Array = []       # more characters to bring (a friend's, played from this machine), if the DM allows it
+## The most characters one player (one machine) may bring into a game: their own and up to MAX_CHARS - 1 more.
+const MAX_CHARS := 6
+## This window is the table's screen (the DM's 📺 pop-out, see "table view"): it joined with no character and
+## shows what the whole party sees. Its player name, and the command-line switch that starts one.
+var watching := false
+const WATCH_NAME := "📺 Table view"
+const WATCH_ARG := "--dicehollow-watch"
 var last_end_reason := ""  # why the last game ended (shown on the main menu)
 ## How the last game ended for this player: "drop" (the connection went: the main menu offers Rejoin),
 ## "kicked" (the DM removed us, or turned us away) or "" (we left ourselves).
@@ -254,8 +261,9 @@ func start_offline(dm_name: String, map_w := 24, map_h := 16) -> void:
 
 ## Join a DM's game. Nothing changes on screen until it works: `joined` when the DM's game has taken the
 ## character in, or `join_failed` with the reason (no answer, wrong password, another version, barred...).
-## `extra` is a second character, brought along only if the DM allows it.
-func join(ip: String, port: int, player_name: String, character: Dictionary, password := "", extra := {}) -> Error:
+## `extra`: more characters (one sheet, or an Array of up to MAX_CHARS - 1), brought along only if the DM allows
+## it: a player at one laptop can bring their friend's character too and play both.
+func join(ip: String, port: int, player_name: String, character: Dictionary, password := "", extra: Variant = {}) -> Error:
 	if joining:
 		cancel_join()
 	ip = ip.strip_edges()
@@ -274,14 +282,40 @@ func join(ip: String, port: int, player_name: String, character: Dictionary, pas
 	_kick_reason = ""
 	last_end_kind = ""
 	_pending_character = _with_id(character)
-	_pending_extra = _with_id(extra) if not extra.is_empty() else {}
+	_pending_extras = []
+	var ex_ids: PackedStringArray = []
+	var ex_names: PackedStringArray = []
+	for e in extras_list(extra):
+		var ex := _with_id(e)
+		if str(ex.id) == str(_pending_character.id) or str(ex.id) in ex_ids or _pending_extras.size() >= MAX_CHARS - 1:
+			continue
+		_pending_extras.append(ex)
+		ex_ids.append(str(ex.id))
+		ex_names.append(str(e.get("name", "")).replace("|", "/"))
 	last_join = {"ip": ip, "port": port, "name": player_name, "password": password,
 		"char": str(_pending_character.get("id", "")), "char_name": str(character.get("name", "")),
-		"extra": str(_pending_extra.get("id", "")), "extra_name": str(extra.get("name", ""))}
+		"extra": "|".join(ex_ids), "extra_name": "|".join(ex_names)}
 	joining = true
 	_join_deadline.start(JOIN_TIMEOUT)
 	status.emit("Connecting to %s:%d…" % [ip, port])
 	return OK
+
+## The extra characters of a join as a list of sheets: `extra` may be one sheet (as older callers pass), an Array
+## of them, or anything else from a player's machine (nothing that isn't a sheet-like Dictionary survives).
+static func extras_list(extra: Variant) -> Array:
+	var out: Array = []
+	if extra is Dictionary:
+		if not extra.is_empty():
+			out.append(extra)
+	elif extra is Array:
+		for e in extra:
+			if e is Dictionary and not e.is_empty():
+				out.append(e)
+	return out
+
+## Whether players may bring more than their own character (Party tab: on unless the DM switches it off).
+func allow_extra() -> bool:
+	return bool(state.get("allow_extra", true))
 
 ## A character to send: a premade (no id) gets the id this machine always uses for it, so the DM's game
 ## knows it again after a dropped connection or next session.
@@ -330,6 +364,9 @@ func leave() -> void:
 func _reset() -> void:
 	if role == "dm":
 		close_port()
+		close_table_view(true)
+	_watch_ok = {}
+	_watch_token = ""
 	multiplayer.multiplayer_peer = OfflineMultiplayerPeer.new()
 	multiplayer.auth_callback = Callable()
 	role = ""
@@ -348,6 +385,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_CLOSE_REQUEST and role == "dm" and is_server():
 		_save_campaign()
 		close_port()
+		close_table_view(true)
 
 func _default_spawns() -> void:
 	var sp: Array = []
@@ -357,10 +395,15 @@ func _default_spawns() -> void:
 
 func _on_connected() -> void:
 	status.emit("Connected! Sending your character…")
+	if watching:
+		_rpc_watch.rpc_id(1, VERSION)
+		return
 	var ch := _pending_character
-	var ex := _pending_extra
+	var ex_portraits: Array = []
+	for ex in _pending_extras:
+		ex_portraits.append(CharacterStore.get_portrait_bytes(str(ex.get("portrait", ""))))
 	_rpc_register.rpc_id(1, my_name, ch, CharacterStore.get_portrait_bytes(str(ch.get("portrait", ""))), VERSION,
-		ex, CharacterStore.get_portrait_bytes(str(ex.get("portrait", ""))) if not ex.is_empty() else PackedByteArray())
+		_pending_extras, ex_portraits)
 
 func _on_peer_connected(id: int) -> void:
 	if is_server():
@@ -379,6 +422,13 @@ func _on_peer_disconnected(id: int) -> void:
 	if not is_server():
 		return
 	_spec_have.erase(id)
+	_watch_ok.erase(id)
+	if players.has(id) and players[id].get("watch", false):
+		players.erase(id)
+		_rpc_players.rpc(players)
+		players_changed.emit()
+		status.emit("📺 The table view closed.")
+		return
 	if not players.has(id):
 		return   # turned away at the door, or gone before bringing a character: nothing to tidy up
 	var name: String = players.get(id, {}).get("name", "A player")
@@ -398,7 +448,7 @@ func _on_peer_disconnected(id: int) -> void:
 # authentication step): its version, the game's password and the player's name and character ids. The host
 # answers yes (auth_refusal is "") or no with the reason, which the player's menu shows. Only then is the
 # connection a real one: the newcomer gets the state, and registers its character (_register), once per
-# connection, with a second character only if the DM ticked "Players may bring a second character".
+# connection, with more characters (up to MAX_CHARS) unless the DM switched off "Players may bring more than one character".
 
 const MAX_PLAYERS := 12
 const AUTH_SECONDS := 10.0
@@ -410,7 +460,8 @@ func _on_peer_authenticating(id: int) -> void:
 	if is_server() or id != 1:
 		return
 	multiplayer.send_auth(1, var_to_bytes({"v": VERSION, "pw": str(last_join.get("password", "")), "name": my_name,
-		"ids": [str(_pending_character.get("id", "")), str(_pending_extra.get("id", ""))]}))
+		"ids": [str(_pending_character.get("id", ""))] + _pending_extras.map(func(e): return str(e.get("id", ""))),
+		"watch": watching, "token": str(last_join.get("token", ""))}))
 
 func _on_peer_auth_failed(id: int) -> void:
 	if not is_server() and id == 1 and joining:
@@ -433,6 +484,11 @@ func _auth_client(id: int, data: PackedByteArray) -> void:
 func _auth_server(peer: int, data: PackedByteArray) -> void:
 	var d = bytes_to_var(data) if data.size() <= 4096 else null
 	var why := auth_refusal(d)
+	# The DM's own table view (see "table view"): its token instead of the password.
+	if d is Dictionary and bool(d.get("watch", false)):
+		why = "" if _watch_token != "" and str(d.get("token", "")) == _watch_token and str(d.get("v", "")) == VERSION else "The table view couldn't join this game."
+		if why == "":
+			_watch_ok[peer] = true
 	if why == "":
 		multiplayer.send_auth(peer, var_to_bytes({"ok": true}))
 		multiplayer.complete_auth(peer)
@@ -517,19 +573,20 @@ static func sheet_ok(ch) -> bool:
 	return true
 
 @rpc("any_peer", "reliable")
-func _rpc_register(player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "", extra: Dictionary = {}, extra_portrait := PackedByteArray()) -> void:
+func _rpc_register(player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "", extra: Variant = {}, extra_portrait: Variant = PackedByteArray()) -> void:
 	if is_server():
 		_register(multiplayer.get_remote_sender_id(), player_name, ch, portrait, version, extra, extra_portrait)
 
-## Server: a player (past the door) brings their character in, and perhaps a second one. Returns "" when they
-## are in, otherwise what went wrong: "version", "already", "sheet" or "barred".
-func _register(peer: int, player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "", extra: Dictionary = {}, extra_portrait := PackedByteArray()) -> String:
+## Server: a player (past the door) brings their character in, and perhaps more (a friend's, played from the same
+## machine): `extra` is one sheet or an Array of them, `extra_portrait` its portrait or an Array lined up with them.
+## Returns "" when they are in, otherwise what went wrong: "version", "already", "sheet" or "barred".
+func _register(peer: int, player_name: String, ch: Dictionary, portrait: PackedByteArray, version := "", extra: Variant = {}, extra_portrait: Variant = PackedByteArray()) -> String:
 	if version != VERSION:
 		_refuse(peer, "Version mismatch: the DM runs Dicehollow %s but you run %s. Download the same release as the DM." % [VERSION, version if version != "" else "an older build"])
 		status.emit("%s tried to join with Dicehollow %s (you run %s) and was turned away." % [clean_player_name(player_name), version if version != "" else "an older build", VERSION])
 		return "version"
 	if players.has(peer):
-		# One registration per connection: a second character comes with the first, when the DM allows it.
+		# One registration per connection: more characters come with the first, when the DM allows it.
 		_tell(peer, "You're already in the game. To bring a different character, leave and join again.")
 		return "already"
 	var nm := _unique_player_name(clean_player_name(player_name), peer)
@@ -537,7 +594,16 @@ func _register(peer: int, player_name: String, ch: Dictionary, portrait: PackedB
 		_refuse(peer, "The DM's game couldn't read your character sheet. Open it in Characters, save it, and try again.")
 		status.emit("%s's character sheet couldn't be read, so they were turned away." % nm)
 		return "sheet"
-	if is_barred(nm, [str(ch.get("id", "")), str(extra.get("id", ""))]):
+	var extras: Array = extras_list(extra)
+	var ex_portraits: Array = []
+	if extra_portrait is Array:
+		ex_portraits = extra_portrait
+	elif extra_portrait is PackedByteArray:
+		ex_portraits = [extra_portrait]
+	var ids: Array = [str(ch.get("id", ""))]
+	for e in extras.slice(0, MAX_CHARS - 1):
+		ids.append(str(e.get("id", "")))
+	if is_barred(nm, ids):
 		_refuse(peer, "The DM has barred you from this game until it closes.")
 		return "barred"
 	ch = _clean_sheet(ch, portrait)
@@ -547,16 +613,24 @@ func _register(peer: int, player_name: String, ch: Dictionary, portrait: PackedB
 		_refuse(peer, "The DM's game couldn't use your character sheet. Open it in Characters, save it, and try again.")
 		status.emit("%s's character sheet broke something, so they were turned away (nothing in the game changed)." % nm)
 		return "sheet"
-	if not extra.is_empty():
-		var ex_name := str(extra.get("name", "your second character")).replace("[", "(")
-		if not bool(state.get("allow_extra", false)):
+	var brought := {str(ch.get("id", "")): true}
+	for i in extras.size():
+		var e: Dictionary = extras[i]
+		var ex_name := str(e.get("name", "your other character")).replace("[", "(")
+		if not allow_extra():
 			_tell(peer, "The DM lets each player bring one character, so %s stayed behind." % ex_name)
-		elif not sheet_ok(extra) or str(extra.get("id", "")) == str(ch.get("id", "")):
+			continue
+		if players[peer].cids.size() >= MAX_CHARS:
+			_tell(peer, "A player can bring at most %d characters, so %s stayed behind." % [MAX_CHARS, ex_name])
+			continue
+		if not sheet_ok(e) or brought.has(str(e.get("id", ""))):
 			_tell(peer, "The DM's game couldn't read %s's sheet, so they stayed behind." % ex_name)
-		else:
-			var ex := _clean_sheet(extra, extra_portrait)
-			if not _guarded(func(): players[peer].cids.append(_join_character(ex, peer, nm))):
-				_tell(peer, "The DM's game couldn't use %s's sheet, so they stayed behind." % ex_name)
+			continue
+		var pb = ex_portraits[i] if i < ex_portraits.size() else PackedByteArray()
+		var ex := _clean_sheet(e, pb if pb is PackedByteArray else PackedByteArray())
+		brought[str(e.get("id", ""))] = true
+		if not _guarded(func(): players[peer].cids.append(_join_character(ex, peer, nm))):
+			_tell(peer, "The DM's game couldn't use %s's sheet, so they stayed behind." % ex_name)
 	_rpc_players.rpc(players)
 	players_changed.emit()
 	_broadcast([])
@@ -604,6 +678,104 @@ func _rpc_welcome() -> void:
 		save_join_settings(last_join)
 	status.emit("")
 	joined.emit()
+
+# ================================================================ table view (the DM's 📺 pop-out)
+# The DM's own screen keeps their secrets; a second Dicehollow window shows the table only what the party sees, to
+# drag onto a TV (a second monitor over HDMI). It is another copy of the game, started by the host with WATCH_ARG,
+# that joins this game on this machine with no character of its own (the party list shows it as WATCH_NAME) and
+# draws the whole party's view. It comes to the door with a one-time token instead of the game's password, and it
+# closes itself when the game ends or the DM's window closes.
+
+var _watch_token := ""
+var _watch_pid := 0
+var _watch_ok := {}     # host: peers that came to the door with the token
+
+## Host: open the table view window. Returns "" when it started, otherwise why it couldn't.
+func pop_out_table_view() -> String:
+	if not is_server() or role != "dm" or not multiplayer.multiplayer_peer is ENetMultiplayerPeer:
+		return "The table view needs a hosted game (Host a Game on the main menu), not a solo one."
+	if table_view_open():
+		return "The table view is already open: look for its window (it may be behind this one, or on the other screen)."
+	if _watch_token == "":
+		_watch_token = "%08x%08x" % [randi(), randi()]
+	var args := PackedStringArray()
+	if OS.has_feature("editor"):
+		args.append_array(["--path", ProjectSettings.globalize_path("res://")])
+	args.append_array(["--", WATCH_ARG, "127.0.0.1:%d" % int(net_info.get("port", DEFAULT_PORT)), _watch_token])
+	_watch_pid = OS.create_process(OS.get_executable_path(), args)
+	if _watch_pid <= 0:
+		_watch_pid = 0
+		return "Couldn't start a second Dicehollow window."
+	status.emit("📺 Opening the table view: drag its window onto the TV, then double-click its title bar or press F11 to fill the screen.")
+	return ""
+
+## Host: whether the table view window is running (it may still be connecting).
+func table_view_open() -> bool:
+	if _watch_pid > 0 and OS.is_process_running(_watch_pid):
+		return true
+	return players.values().any(func(p): return p.get("watch", false))
+
+## Host: close the table view window. It is told the game is over for it and closes itself; `now` (this window is
+## closing, or the game is ending) also ends its process at once, as nothing here will be left to tell it.
+func close_table_view(now := false) -> void:
+	var gone := false
+	for pid in players.keys():
+		if not players[pid].get("watch", false):
+			continue
+		if multiplayer.multiplayer_peer is ENetMultiplayerPeer \
+				and multiplayer.multiplayer_peer.get_connection_status() == MultiplayerPeer.CONNECTION_CONNECTED:
+			multiplayer.multiplayer_peer.disconnect_peer(int(pid))
+		players.erase(pid)
+		gone = true
+	if gone and not now and is_server():
+		_rpc_players.rpc(players)
+		players_changed.emit()
+	var pid := _watch_pid
+	_watch_pid = 0
+	if pid <= 0 or not OS.is_process_running(pid):
+		return
+	if now:
+		OS.kill(pid)
+		return
+	# A window that hasn't closed itself a few seconds on (stuck, or still connecting) is closed for it.
+	get_tree().create_timer(5.0).timeout.connect(func():
+		if OS.is_process_running(pid):
+			OS.kill(pid))
+
+## The table view's own copy, at start-up: the command line asked for it (WATCH_ARG address token). True when it did.
+func start_watch_from_args() -> bool:
+	var a: Array = Array(OS.get_cmdline_user_args())
+	var i := a.find(WATCH_ARG)
+	if i < 0 or i + 2 >= a.size():
+		return false
+	var at: PackedStringArray = str(a[i + 1]).rsplit(":", true, 1)
+	watching = true
+	remember_join = false
+	AudioServer.set_bus_mute(0, true)   # the DM's window plays the sound: two would echo
+	get_window().title = "Dicehollow: table view"
+	join(at[0], int(at[1]) if at.size() > 1 else DEFAULT_PORT, WATCH_NAME, {}, "")
+	last_join.token = str(a[i + 2])
+	# Nothing to show once the game is over (or it never let us in): the window closes by itself.
+	var bye := func(_why): get_tree().create_timer(3.0).timeout.connect(func(): get_tree().quit())
+	session_ended.connect(bye)
+	join_failed.connect(bye)
+	return true
+
+## Server: the table view (past the door with the token) comes in, with no character.
+@rpc("any_peer", "reliable")
+func _rpc_watch(version := "") -> void:
+	if not is_server():
+		return
+	var peer := multiplayer.get_remote_sender_id()
+	if version != VERSION or not _watch_ok.has(peer) or players.has(peer):
+		_refuse(peer, "The table view couldn't join this game.")
+		return
+	players[peer] = {"name": WATCH_NAME, "cids": [], "watch": true}
+	_rpc_players.rpc(players)
+	players_changed.emit()
+	_rpc_welcome.rpc_id(peer)
+	_push_handouts("", peer)
+	status.emit("📺 The table view is open. Drag its window onto the TV.")
 
 ## The DM's Kick (and Kick and bar) on the Party tab. A barred player can't come back, under that name or with
 ## that character, until the game closes.
@@ -1035,7 +1207,7 @@ const REQ_NUMBERS := ["qty", "minutes", "seconds", "amount", "days", "value", "d
 	"adv_a", "adv_b", "i", "hp", "temp_hp", "max_hp"]
 const REQ_ARRAYS := ["cids", "targets", "away", "cells", "pts", "ids"]
 const REQ_DICTS := ["params", "sheet", "coins", "spells", "slots", "res"]
-const REQ_BOOLS := ["on", "use", "never", "free", "hidden", "group", "final", "resources", "move", "bar", "reveal", "half", "long"]
+const REQ_BOOLS := ["on", "use", "never", "always", "free", "hidden", "group", "final", "resources", "move", "bar", "reveal", "half", "long"]
 ## Requests the DM's own screen sends; players never may (the DM is the host, so these never arrive by network).
 const DM_ONLY_UNPREFIXED := ["undo", "undo_answer"]
 
@@ -2255,12 +2427,13 @@ func _fix_ask_player() -> void:
 	seed(_fix_gseed)
 	_fix_answers = w.answers
 	engine.events = []
-	state.pending_fix = {"id": engine.new_id("fix"), "cid": w.cid, "key": w.key, "title": w.title, "detail": w.detail}
+	state.pending_fix = {"id": "%s_%d" % [engine.new_id("fix"), (w.answers as Array).size()], "cid": w.cid, "key": w.key, "title": w.title, "detail": w.detail}
 	if w.has("options"):
 		state.pending_fix.options = w.options
 
 ## The answer to the open question: {"use": bool}, or {"value": n} when it offered choices (0 = no). With
-## {"never": true} the answer is no and the ability is switched off for that character from here on.
+## {"never": true} the answer is no and the ability is switched off for that character from here on; with
+## {"always": true} it is yes, and the game uses it by itself from here on (automatic, as for monsters).
 func _answer_fix(peer: int, req: Dictionary) -> void:
 	var p: Dictionary = state.get("pending_fix", {})
 	if p.is_empty() or str(req.get("id", "")) != str(p.id):
@@ -2273,29 +2446,38 @@ func _answer_fix(peer: int, req: Dictionary) -> void:
 	if not _fix_redo.is_valid():
 		return
 	var never: bool = bool(req.get("never", false))
-	var ans: Variant = bool(req.get("use", false)) and not never
+	var always: bool = bool(req.get("always", false)) and not never
+	var ans: Variant = (bool(req.get("use", false)) or always) and not never
 	if p.has("options"):
 		var v: int = 0 if never else int(req.get("value", 0))
+		if always and v == 0:
+			v = int(p.options[0][1])
 		ans = v if (p.options as Array).any(func(o): return int(o[1]) == v) else 0
 	state.erase("pending_fix")
 	_fix_answers = _fix_answers.duplicate()
 	_fix_answers.append(ans)
 	if never:
 		_fix_mutes["%s|%s" % [str(p.cid), str(p.key)]] = _fix_answers.size()
+	elif always:
+		_fix_mutes["%s|%s|auto" % [str(p.cid), str(p.key)]] = _fix_answers.size()
 	_fix_replaying = true
 	_fix_redo.call()
 
 ## The request is through: an ability a player switched off from its question stays off (c.toggles.auto_fix,
-## and the sheet).
+## and the sheet); one they told to go ahead without asking stays automatic.
 func _fix_keep_mutes() -> void:
 	var changed := false
 	for mk in _fix_mutes:
 		var parts: PackedStringArray = str(mk).split("|")
 		var c: Dictionary = engine.C(parts[0])
-		if c.is_empty() or parts.size() < 2 or EngineBase.fix_mode(c, parts[1]) == "never":
+		var want := "auto" if parts.size() > 2 and parts[2] == "auto" else "never"
+		if c.is_empty() or parts.size() < 2 or EngineBase.fix_mode(c, parts[1]) == want:
 			continue
-		_set_fix_mode(c, parts[1], "never")
-		engine.log_line("[color=#a59cb5]%s won't be asked about %s again (🎲 menu to turn it back on).[/color]" % [c.name, EngineBase.FIX_NAMES.get(parts[1], parts[1])])
+		_set_fix_mode(c, parts[1], want)
+		if want == "auto":
+			engine.log_line("[color=#a59cb5]%s will use %s by itself from now on, without asking (🎲 menu to be asked again).[/color]" % [c.name, EngineBase.FIX_NAMES.get(parts[1], parts[1])])
+		else:
+			engine.log_line("[color=#a59cb5]%s won't be asked about %s again (🎲 menu to turn it back on).[/color]" % [c.name, EngineBase.FIX_NAMES.get(parts[1], parts[1])])
 		changed = true
 	if changed:
 		_broadcast_sheets()
@@ -3309,10 +3491,10 @@ func _handle_op(peer: int, req: Dictionary) -> void:
 			players_changed.emit()
 			return
 		"dm_allow_extra":
-			# "Players may bring a second character": checked when a player joins.
+			# "Players may bring more than one character": checked when a player joins (on unless switched off).
 			if dm:
 				state.allow_extra = bool(req.get("on", false))
-				engine.log_line("[color=#a59cb5]Players %s bring a second character when they join.[/color]" % ("may now" if state.allow_extra else "may no longer"))
+				engine.log_line("[color=#a59cb5]Players %s bring more than one character when they join.[/color]" % ("may now" if state.allow_extra else "may no longer"))
 		"dm_handout", "dm_journal", "dm_note":
 			if dm:
 				_table_op(req)
