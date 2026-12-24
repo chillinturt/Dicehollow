@@ -3604,6 +3604,9 @@ func _init_place(c: Dictionary, id: String, is_cur: bool, next_id: String) -> Co
 	var cid: String = c.id
 	p.gui_input.connect(func(ev):
 		if ev is InputEventMouseButton and ev.pressed and ev.button_index == MOUSE_BUTTON_LEFT:
+			# Taken now: the refresh below may rebuild this place, and a click its control lets go of reaches the map
+			# (it moved the character to the square under the strip).
+			p.accept_event()
 			if ev.double_click and _can_view_sheet(Session.vengine.C(cid)):
 				_open_sheet(cid)
 				return
@@ -5612,7 +5615,56 @@ func _aim_point(a: Dictionary, cell: Vector2i) -> Vector2i:
 		return cell   # not from the pointer (a token click): the square's top-left corner
 	return Vector2i(roundi(pointer_world.x / CELL), roundi(pointer_world.y / CELL))
 
+## The mouse wheel belongs to whatever it started on until it rests for WHEEL_LATCH_MS: the map (zoom) or the HUD
+## (a list scrolls). So a list scrolled to its end doesn't go on to zoom the map, and a zoom that drifts over a panel
+## doesn't start scrolling it.
+const WHEEL_LATCH_MS := 350
+var _wheel_on_hud := false
+var _wheel_ms := -100000
+
+func _is_wheel(event: InputEvent) -> bool:
+	return event is InputEventMouseButton and (event as InputEventMouseButton).button_index in \
+		[MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN, MOUSE_BUTTON_WHEEL_LEFT, MOUSE_BUTTON_WHEEL_RIGHT]
+
+## The pointer is on a part of the HUD that keeps the map's input: a stopping control or a scrolling list.
+func _pointer_on_hud() -> bool:
+	var c := get_viewport().gui_get_hovered_control()
+	while c != null:
+		if c is ScrollContainer or c.mouse_filter == Control.MOUSE_FILTER_STOP:
+			return true
+		c = c.get_parent() as Control
+	return false
+
+## `p` (viewport coordinates) is on the top bar: the initiative strip and its buttons, never the map under them.
+func _on_top_bar(p: Vector2) -> bool:
+	return top_bar != null and top_bar.is_visible_in_tree() and top_bar.get_global_rect().has_point(p)
+
+func _input(event: InputEvent) -> void:
+	if not _is_wheel(event) or not (event as InputEventMouseButton).pressed:
+		return
+	var now := Time.get_ticks_msec()
+	var on_hud := _pointer_on_hud()
+	if now - _wheel_ms > WHEEL_LATCH_MS:
+		_wheel_on_hud = on_hud
+	_wheel_ms = now
+	if _wheel_on_hud and not on_hud:
+		get_viewport().set_input_as_handled()   # a list's scroll that drifted onto the map: not a zoom
+	elif not _wheel_on_hud and on_hud:
+		# A zoom that drifted onto a panel: keep zooming, and leave the panel's lists where they are.
+		get_viewport().set_input_as_handled()
+		var mb := event as InputEventMouseButton
+		if not _align_open() and mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			_zoom(1.1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.1)
+
 func _unhandled_input(event: InputEvent) -> void:
+	# The wheel on a list (scrolled to its end) or on the HUD: the list's, never the map's zoom.
+	if _is_wheel(event) and (_wheel_on_hud or _pointer_on_hud()):
+		return
+	# A click or tap on the top bar that its control let go of (it was rebuilt under the pointer): not the map's.
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed and _on_top_bar((event as InputEventMouseButton).position):
+		return
+	if event is InputEventScreenTouch and (event as InputEventScreenTouch).pressed and _on_top_bar((event as InputEventScreenTouch).position):
+		return
 	# Lining up the background: the map's clicks, Ctrl+wheel and arrow keys move the picture, not tokens.
 	if _align_open() and not (event is InputEventKey and _typing()) and bg_align.map_input(event):
 		get_viewport().set_input_as_handled()

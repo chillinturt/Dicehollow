@@ -1,6 +1,6 @@
 extends Node
 ## Headless checks for scenes (the DM's scene book in Session) and for the light / fog of war that new maps
-## start with: generator defaults (heavy fog), adding scenes, which ones players may see, moving the party
+## start with: generator defaults (medium fog), adding scenes, which ones players may see, moving the party
 ## between scenes and back (the scene left behind is kept as it was), fog-respecting scene pictures for
 ## players, and saving / resuming a game's scenes.
 ## Run: Godot --headless --path . res://tests/scenes_test.tscn   (exit code 1 on failure)
@@ -54,12 +54,12 @@ func _ready() -> void:
 
 	print("== fog presets and generator defaults")
 	check(Fog.preset("heavy") == {"mode": "hard", "shared": true, "range": 60}, "heavy fog: hard, shared, 60 ft sight")
-	check(Fog.preset("nonsense") == Fog.preset("heavy"), "an unknown preset falls back to heavy")
+	check(Fog.preset("nonsense") == Fog.preset("medium"), "an unknown preset falls back to the default, medium")
 	check(Fog.preset_of({"mode": "soft", "shared": true, "range": 0}) == "light", "soft fog reads as the light preset")
 	check(Fog.preset_of({"mode": "hard", "shared": false, "range": 30}) == "custom", "odd settings read as custom")
-	check(MapGenerator.DEFAULTS.fog == "heavy" and MapGenerator.DEFAULTS.light == "bright", "generator defaults: heavy fog, bright light")
+	check(MapGenerator.DEFAULTS.fog == "medium" and MapGenerator.DEFAULTS.light == "bright", "generator defaults: medium fog (unlimited sight, RAW), bright light")
 	var forest := gen_map("forest", 11)
-	check(forest.fog == Fog.preset("heavy"), "a generated map carries heavy fog by default")
+	check(forest.fog == Fog.preset("medium"), "a generated map carries medium fog by default")
 	check(forest.light == "bright", "and bright light")
 	var cave := gen_map("cave", 12, {"light": "dark", "fog": "light"})
 	check(cave.light == "dark" and cave.fog.mode == "soft", "the generator's light and fog settings reach the map")
@@ -74,12 +74,12 @@ func _ready() -> void:
 	check(Lighting.ambient_name(Session.state) == "dark" and Fog.settings(Session.state).mode == "soft", "applied map: darkness and soft fog")
 	req({"type": "dm_load_map", "map": forest})
 	var fs := Fog.settings(Session.state)
-	check(fs.mode == "hard" and fs.range == 60, "applied map: heavy fog")
+	check(fs.mode == "hard" and fs.range == 0, "applied map: medium fog, unlimited sight")
 	var total: int = Session.state.w * Session.state.h
 	var seen_now := 0
 	for k in Session.state.fog_seen:
 		seen_now = maxi(seen_now, ones(Session.state.fog_seen[k]))
-	check(seen_now > 0 and seen_now < total / 2, "heavy fog: the party has seen only a little of the new map (%d of %d)" % [seen_now, total])
+	check(seen_now > 0 and seen_now < total / 2, "medium fog: the party has seen only a little of the new map (%d of %d)" % [seen_now, total])
 
 	print("== building a scene book")
 	Session.start_offline("DM", 20, 12)
@@ -106,16 +106,16 @@ func _ready() -> void:
 	check(pub.size() == 1 and pub[0].id == village_id, "players are told only about the scene they're in")
 	check(not Session._player_may_see(road_id), "players can't look at a hidden scene")
 	check(Session.scene_view(road_id, true).get("monsters", null) is Array, "the DM can look at a hidden scene")
-	# A saved map without fog settings gets heavy fog.
+	# A saved map without fog settings gets medium fog.
 	var bare := gen_map("dungeon", 31)
 	bare.erase("fog")
 	bare.name = "Old crypt"
 	req({"type": "dm_scene_add", "map": bare})
 	var crypt_id: String = Session.scene_order[2]
-	check(Session.scenes[crypt_id].map.fog == Fog.preset("heavy"), "a map saved without fog gets heavy fog as a scene")
+	check(Session.scenes[crypt_id].map.fog == Fog.preset("medium"), "a map saved without fog gets medium fog as a scene")
 	req({"type": "dm_scene_blank"})
 	var blank_id: String = Session.scene_order[3]
-	check(Session.scenes[blank_id].map.fog == Fog.preset("heavy") and int(Session.scenes[blank_id].map.w) == Session.state.w, "a blank scene: heavy fog, the current size")
+	check(Session.scenes[blank_id].map.fog == Fog.preset("medium") and int(Session.scenes[blank_id].map.w) == Session.state.w, "a blank scene: medium fog, the current size")
 
 	print("== configuring scenes")
 	req({"type": "dm_scene_set", "id": road_id, "name": "King's Road", "light": "dim", "fog": "medium"})

@@ -109,7 +109,7 @@ const DEFAULTS := {
 	"adventure_rest": "safe",  # Adventure rests: "safe" (any rest with no enemy in sight) or "inn" (long rests only at an inn)
 	"adventure_start": "random",  # where an adventure begins (Adventure.STARTS); a settings dictionary without it gets "classic"
 	"light": "bright",      # the map's ambient light (a Lighting.AMBIENTS id)
-	"fog": "heavy",         # fog of war the map starts with (a Fog.PRESETS id)
+	"fog": "medium",        # fog of war the map starts with (a Fog.PRESETS id)
 }
 
 var s: Dictionary

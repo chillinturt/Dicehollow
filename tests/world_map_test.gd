@@ -37,7 +37,7 @@ func _ready() -> void:
 	var atlas: Dictionary = st.stream.get("atlas", {})
 	check(not atlas.is_empty(), "the atlas has chunks (%d)" % atlas.size())
 	check(_code_at(atlas, seen_world) == seen_code, "it remembers the dropped square as it was (code %d, was %d)" % [_code_at(atlas, seen_world), seen_code])
-	# Under heavy fog only what the party saw is kept: the far corners of the first map were never seen.
+	# Under fog of war only what the party saw is kept: the far corners of the first map were never seen.
 	var unseen := 0
 	var total := 0
 	for k in atlas:

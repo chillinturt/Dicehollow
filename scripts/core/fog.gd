@@ -16,15 +16,15 @@ const DM_REVEAL := "*"
 
 static var _cache := {}   # vision key -> PackedByteArray
 
-## One-pick fog settings for new maps and scenes (the map generator, the scene book). Heavy is the default
-## so a fresh map never shows the party more than its characters can see.
+## One-pick fog settings for new maps and scenes (the map generator, the scene book). Medium is the default:
+## unexplored ground stays hidden, but sight is limited only by walls and light, as RAW (PHB p.183).
 const PRESETS := {
 	"heavy": {"mode": "hard", "shared": true, "range": 60},
 	"medium": {"mode": "hard", "shared": true, "range": 0},
 	"light": {"mode": "soft", "shared": true, "range": 0},
 	"off": {"mode": "off", "shared": true, "range": 0},
 }
-const DEFAULT_PRESET := "heavy"
+const DEFAULT_PRESET := "medium"
 ## [id, label] pairs for dropdowns, heaviest first.
 const PRESET_CHOICES := [
 	["heavy", "Heavy: unexplored ground hidden, sight 60 ft"],
@@ -34,7 +34,7 @@ const PRESET_CHOICES := [
 ]
 const PRESET_TIP := "Heavy: ground the party hasn't seen stays black, and without darkvision characters see 60 ft.\nMedium: ground the party hasn't seen stays black; sight is limited only by walls.\nLight: the whole map is visible, but only the creatures the party can see.\nOff: players see the whole map and every creature."
 
-## The fog settings for a preset id (Heavy for an unknown one).
+## The fog settings for a preset id (the default, Medium, for an unknown one).
 static func preset(id: String) -> Dictionary:
 	return PRESETS.get(id, PRESETS[DEFAULT_PRESET]).duplicate()
 
