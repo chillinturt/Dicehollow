@@ -449,7 +449,9 @@ func _grave() -> void:
 	eng.add_effect(ally, {"name": "Paralyzed", "cond": "paralyzed", "src": ogre.id, "rounds": 10, "tick_cid": ogre.id})
 	var s0: int = res(cle, "sentinel_at_deaths_door")
 	cle.turn.reaction = true
+	Dice.fix(20, 15)   # a natural 1 would miss
 	var r = eng.roll_attack(ogre, ally, {"to_hit": 100, "melee": true, "reach": 5, "damage": [{"dice": "2d8", "type": "bludgeoning"}]}, {"melee": true})
+	Dice.unrig()
 	check(r.hit and not r.crit and res(cle, "sentinel_at_deaths_door") == s0 - 1, "Sentinel at Death's Door turns a crit into a normal hit")
 	# Keeper of Souls: a dying enemy (orc: 2 hit dice) heals an ally 2.
 	ally.hp = 5
@@ -492,10 +494,14 @@ func _order() -> void:
 	give_turn(cle)
 	var mace: Dictionary = cle.attacks[0].duplicate(true)
 	mace.to_hit = 100
+	Dice.fix(20, 15)
 	eng._attack_with(cle, ogre, mace, {})
+	Dice.unrig()
 	check(eng.has_tag(ogre, "orders_wrath"), "Order's Wrath curses the creature struck by Divine Strike")
 	var sw: Dictionary = ally.attacks[0].duplicate(true)
 	sw.to_hit = 100
 	clear_log()
+	Dice.fix(20, 15)
 	eng._attack_with(ally, ogre, sw, {})
+	Dice.unrig()
 	check(log_text().contains("Order's Wrath") and not eng.has_tag(ogre, "orders_wrath"), "an ally's hit spends the curse for 2d8 psychic")

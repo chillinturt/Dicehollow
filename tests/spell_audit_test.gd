@@ -229,7 +229,9 @@ func _tier2_smites_and_ticks() -> void:
 	cs[1].resist = []
 	cast(cs[0], "banishing_smite", {"targets": [cs[0].id]})
 	cs[1].hp = 80
+	Dice.fix(20, 10)   # a critical hit could kill it outright
 	land_hit(cs[0], cs[1], melee_of(cs[0]))
+	Dice.unrig()
 	check(cs[1].hp > 50 or eng.has_cond(cs[1], "banished"), "Banishing Smite banishes a target at 50 HP or fewer")
 	# --- Immolation: burns at the end of each of the target's turns until it saves.
 	cs = board([["mage", "party", Vector2i(2, 5)], ["ogre", "enemy", Vector2i(8, 5)]])
@@ -403,12 +405,14 @@ func _tier2_control() -> void:
 	cs = board([["mage", "party", Vector2i(2, 5)], ["knight", "enemy", Vector2i(3, 5)]])
 	cs[1].ac = -100
 	rig_saves(cs[1], true)
+	Dice.fix(20, 10)   # no natural 1 or 20 on the attack or the saves
 	cast(cs[0], "contagion", {"targets": [cs[1].id], "slot": 5})
 	check(eng.has_cond(cs[1], "poisoned"), "Contagion poisons on a hit")
 	for i in 3:
 		give_turn(cs[1])
 		eng.end_turn()
 	check(has_effect(cs[1], "Blinding Sickness") and not has_effect(cs[1], "Contagion"), "Contagion turns into a disease after three failures")
+	Dice.unrig()
 	# --- Calm Emotions: affected enemies won't harm the caster's side.
 	cs = board([["priest", "party", Vector2i(2, 5)], ["knight", "enemy", Vector2i(8, 5)], ["knight", "party", Vector2i(9, 5)]])
 	rig_saves(cs[1], true)
@@ -530,7 +534,9 @@ func _tier2_riders_and_heals() -> void:
 	cs = board([["mage", "party", Vector2i(2, 5)], ["ogre", "enemy", Vector2i(8, 5)]])
 	tough(cs[1])
 	cs[1].ac = -100
+	Dice.fix(20, 10)
 	cast(cs[0], "chaos_bolt", {"targets": [cs[1].id]})
+	Dice.unrig()
 	check(cs[1].hp < 500, "Chaos Bolt hits")
 	# --- Ice Knife: the shard bursts on creatures around the target, even on a miss.
 	cs = board([["mage", "party", Vector2i(2, 5)], ["ogre", "enemy", Vector2i(8, 5)], ["knight", "enemy", Vector2i(8, 6)]])
@@ -614,8 +620,10 @@ func _tier3_repeats() -> void:
 	cs = board([["priest", "party", Vector2i(2, 5)], ["ogre", "enemy", Vector2i(3, 5)]])
 	tough(cs[1])
 	cs[1].ac = -100
+	Dice.fix(20, 10)
 	cast(cs[0], "flame_blade", {"targets": [cs[0].id]})
 	eng.execute(cs[0].id, repeat_id(cs[0], "flame_blade"), {"targets": [cs[1].id]})
+	Dice.unrig()
 	check(cs[1].hp < 500, "Flame Blade slashes with the action on the casting turn")
 	# --- Shadow Blade: a weapon attack using STR or DEX.
 	cs = board([["mage", "party", Vector2i(2, 5)], ["ogre", "enemy", Vector2i(3, 5)]])
@@ -710,7 +718,9 @@ func _tier4() -> void:
 	cs = board([["priest", "party", Vector2i(2, 5)], ["knight", "enemy", Vector2i(6, 5)]])
 	tough(cs[1])
 	cs[1].ac = -100
+	Dice.fix(20, 10)
 	cast(cs[0], "thorn_whip", {"targets": [cs[1].id]})
+	Dice.unrig()
 	check(cs[1].pos == Vector2i(4, 5), "Thorn Whip pulls the target 10 ft (at %s)" % str(cs[1].pos))
 	cs = board([["mage", "party", Vector2i(2, 5)], ["knight", "enemy", Vector2i(4, 5)]])
 	tough(cs[1])
@@ -777,9 +787,11 @@ func _tier4() -> void:
 	# --- Blink: sometimes vanishes at the end of the caster's turn.
 	cs = board([["mage", "party", Vector2i(2, 5)]])
 	cast(cs[0], "blink", {"targets": [cs[0].id]})
+	Dice.fix(20, 15)
 	for i in 20:
 		give_turn(cs[0])
 		eng.end_turn()
+	Dice.unrig()
 	var gone = eng.s.log.any(func(l): return str(l).contains("Ethereal Plane"))
 	check(gone, "Blink sends the caster to the Ethereal Plane on 11+")
 	# --- Reality Break, Prismatic Spray, Meteor Swarm, Gravity Fissure cast cleanly.

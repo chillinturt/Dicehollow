@@ -5,13 +5,15 @@ extends Node
 
 const PORT := 7798
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _server() -> void:
 	Session.host("DM", "LevelTest", PORT, 20, 12)
@@ -39,6 +41,7 @@ func _server() -> void:
 			saw_back = true
 			break
 	print("[server] level up seen: ", saw_up, "  restore seen: ", saw_back, "  pending now: ", Session.pending_levels(pc))
+	net_bad += int(not (saw_up and saw_back and Session.pending_levels(pc) == 1))
 	print("[server] NET LEVEL ", "OK" if saw_up and saw_back and Session.pending_levels(pc) == 1 else "FAIL")
 	await get_tree().create_timer(1.0).timeout
 
@@ -76,6 +79,7 @@ func _client() -> void:
 			break
 	var after := CharacterStore.get_character(sid)
 	var ok: bool = sheets_seen >= 2 and backup_ok and Rules.total_level(Session.sheets[mine]) == 5 and after.get("history", []).size() == 2
+	net_bad += int(not (ok))
 	print("[client] NET LEVEL ", "OK" if ok else "FAIL", "  (history %d)" % after.get("history", []).size())
 	CharacterStore.delete_character(sid)
 	await get_tree().create_timer(0.5).timeout

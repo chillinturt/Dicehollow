@@ -8,13 +8,15 @@ extends Node
 const PORT := 7798
 const GAME := "zz net_scenes_test (delete me)"
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _gen(terrain: String, nm: String) -> Dictionary:
 	var st := MapGenerator.defaults_for(terrain)
@@ -54,6 +56,7 @@ func _server() -> void:
 	var saved_ok: bool = ros.size() == 1 and str(ros[0].scene) == mine and str(ros[0].player) == "Player" \
 		and camp_live.size() == 1 and camp_live.all(func(c): return c.kind == "monster") and book.order.size() == 3
 	print("[server] saved game: the player's character is in the roster at the mine, the camp keeps only its goblin=%s" % saved_ok)
+	net_bad += int(not saved_ok)
 	# Backstage: the DM works on the hidden lair while the player is in the mine. None of it may reach them.
 	Session.request({"type": "dm_scene_edit", "id": lair})
 	Session.request({"type": "dm_cells", "cells": [Vector2i(4, 4), Vector2i(5, 4)], "value": EngineBase.FLOOR})
@@ -146,4 +149,5 @@ func _client() -> void:
 	if sid != "":
 		CharacterStore.delete_character(sid)
 	print("NET SCENES DONE failed=%d" % fails)
+	net_bad += fails
 	Session.leave()

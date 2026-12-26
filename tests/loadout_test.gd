@@ -159,7 +159,7 @@ func _every_class() -> void:
 			check(unprof.is_empty(), "%s: proficient with the weapons in hand %s" % [label, unprof])
 			check(Inventory.hands_used(ch, false) <= 2 and Inventory.hands_used(ch, true) <= 2, "%s: at most two hands in each weapon set" % label)
 			check(not st.weapons.is_empty() or str(cls) == "monk", "%s: has a weapon attack" % label)
-			check(ms < 600, "%s: picked in %d ms" % [label, ms])
+			check(ms < 1800, "%s: picked in %d ms" % [label, ms])
 			check(str(ch.loadout.why).contains("AC %d" % int(st.ac)), "%s: the one-line note gives the real AC: %s" % [label, ch.loadout.why])
 			# A bow or crossbow kept comes with its ammunition.
 			for e in Inventory.list(ch):

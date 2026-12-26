@@ -8,6 +8,7 @@ extends Node
 ## reaches the Underdark; tunnels under town walls need a group Stealth check.
 ## Run: Godot --headless --path . res://tests/digging_test.tscn [-- <seed>]
 
+const WalkSpot = preload("res://tests/helpers/walk_spot.gd")
 const DIG := preload("res://scripts/core/digging.gd")
 const BRK := preload("res://scripts/core/breakable.gd")
 
@@ -427,8 +428,9 @@ func _open_near(p: Vector2i) -> Vector2i:
 func _walk(east: bool, n: int) -> void:
 	var hero := _hero()
 	for i in n:
+		WalkSpot.calm(hero)
 		var st: Dictionary = Session.state
-		Session.request({"type": "move", "cid": hero.id, "to": _open_near(Vector2i(int(st.w) - 3 if east else 2, hero.pos.y)), "free": true})
+		Session.request({"type": "move", "cid": hero.id, "to": WalkSpot.near(hero, Vector2i(int(st.w) - 3 if east else 2, hero.pos.y)), "free": true})
 
 ## Round trip: walk east until world cells `wcs` are dropped from the map, then back until they are all on it again.
 func _round_trip(wcs: Array) -> bool:

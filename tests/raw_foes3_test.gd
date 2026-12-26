@@ -755,6 +755,9 @@ func _game_plays_them() -> void:
 		for p in party.values():
 			p.ai = true
 		var m := mon(mid, Vector2i(16, 7))
+		# Five 15th-level heroes can kill a 71 HP mind flayer or priestess before its first turn: enough HP to get there.
+		m.max_hp = maxi(int(m.max_hp), 400)
+		m.hp = m.max_hp
 		eng.start_combat()
 		PF.clear_log(eng)
 		var turns := 0

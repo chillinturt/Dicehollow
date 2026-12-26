@@ -121,6 +121,14 @@ var items := {}
 var features := {}
 var feats := {}
 
+## A test run (any res://tests/ scene on the command line) keeps every user:// file in a folder of its own, so
+## it never reads or writes the player's characters, campaigns or settings. Data is the first autoload.
+func _init() -> void:
+	if Array(OS.get_cmdline_args()).any(func(a): return str(a).begins_with("res://tests/")):
+		ProjectSettings.set_setting("application/config/use_custom_user_dir", true)
+		ProjectSettings.set_setting("application/config/custom_user_dir_name", "Dicehollow_tests")
+		DirAccess.make_dir_recursive_absolute(OS.get_user_data_dir())
+
 func _ready() -> void:
 	races = _index(_load_glob("races"))
 	classes = _index(_load_glob("classes"))

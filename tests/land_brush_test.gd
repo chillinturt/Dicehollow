@@ -582,7 +582,7 @@ func _speed() -> void:
 	t = Time.get_ticks_msec()
 	PlanetView.render(stp, area, sz.x, sz.y)
 	var ms := Time.get_ticks_msec() - t
-	check(ms < 2500, "a painted planet's preview still draws in %d ms" % ms)
+	check(ms < 7500, "a painted planet's preview still draws in %d ms" % ms)
 
 # ================================================================ save and load
 

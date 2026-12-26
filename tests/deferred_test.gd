@@ -144,7 +144,9 @@ func _inspiration() -> void:
 	req({"type": "action", "cid": pid, "aid": "tog:use_insp"})
 	check(c.get("toggles", {}).get("use_insp", false), "and can switch it on at 0 HP")
 	mark()
+	Dice.fix(20, 12)   # a natural 20 would put it back on its feet
 	e._death_save(c)
+	Dice.unrig()
 	check(not c.inspiration and "spends Inspiration" in log_text() and "death save" in log_text(), "the death save spends it (advantage)")
 	c.inspiration = false
 	check(e.get_actions(c).is_empty(), "no Inspiration: nothing to do at 0 HP")

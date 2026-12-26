@@ -105,17 +105,22 @@ func _ready() -> void:
 	check(eng.attack_advantage(foe, guard, true, {"spell_attack": true}) < 0 and eng.attack_advantage(foe, guard, true, {}) >= 0, "Spellguard Shield: spell attacks have disadvantage, weapon attacks don't")
 	var base_dc := 30
 	var passed := 0
+	Dice.fix(20, 2)
 	for i in 30:
+		Dice.rig(20, [2, 18])   # advantage keeps the 18
 		if eng.saving_throw(guard, "wis", 12, foe, {"spell": true}):
 			passed += 1
+	Dice.unrig()
 	var passed_plain := 0
 	var naked := CombatantFactory.from_character("p3", dressed("", ""), 1)
 	naked.pos = Vector2i(9, 9)
 	state.combatants[naked.id] = naked
 	for i in 30:
+		Dice.rig(20, [2, 18])   # one die: the 2
 		if eng.saving_throw(naked, "wis", 12, foe, {"spell": true}):
 			passed_plain += 1
-	check(passed >= passed_plain - 3, "Spellguard Shield: advantage on saves against spells (%d vs %d of 30)" % [passed, passed_plain])
+		Dice.unrig()
+	check(passed == 30 and passed_plain == 0, "Spellguard Shield: advantage on saves against spells (%d vs %d of 30)" % [passed, passed_plain])
 
 	var shielded := CombatantFactory.from_character("p4", dressed("", "", "animated_shield"), 1)
 	shielded.pos = Vector2i(10, 4)

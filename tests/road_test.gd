@@ -304,7 +304,10 @@ func _ground(st: Dictionary) -> void:
 				if seen.has(nb) or not grid.cells.has(nb):
 					continue
 				var cell := int(grid.cells[nb])
-				if cell == EngineBase.WALL or cell == EngineBase.PIT or cell == EngineBase.WATER or not int(grid.ground[nb]) in ROADISH:
+				if cell == EngineBase.WALL or cell == EngineBase.PIT or cell == EngineBase.WATER:
+					continue
+				# (In a town on the way any open ground will do: its lanes needn't all join up.)
+				if not int(grid.ground[nb]) in ROADISH and Adventure.town_of(st, Adventure._chunk_of(Vector2(nb))) == Adventure.NO_TOWN:
 					continue
 				seen[nb] = true
 				qq.append(nb)
@@ -536,8 +539,8 @@ func _seams(st: Dictionary) -> void:
 	var e: Dictionary = roads[0]
 	var chunks: Array = _ring(e.nodes)
 	var first := _paint(st, chunks)
-	# Across every seam between two chunks on the road: a road square at a chunk's edge has a road square beside it
-	# in the next chunk (the road runs on).
+	# At every seam between two chunks on the road, a road square on one side runs on across it (or only brushes the
+	# seam on its way past): no road is cut off at a chunk's edge.
 	var ends := 0
 	var joined := 0
 	for q in first.ground:
@@ -550,18 +553,14 @@ func _seams(st: Dictionary) -> void:
 			if not at_edge or not first.ground.has(q + d):
 				continue
 			ends += 1
-			var nb: Vector2i = q + d
-			var any := false
-			for dd in [Vector2i.ZERO, Vector2i(d.y, d.x), -Vector2i(d.y, d.x)]:
-				if int(first.ground.get(nb + dd, -1)) in ROADISH:
-					any = true
-			if any:
+			if _runs_on(first.ground, q, d):
 				joined += 1
 			elif ends - joined <= 4:
+				var nb: Vector2i = q + d
 				var nck := Adventure._chunk_of(Vector2(nb))
-				print("     seam miss at %s -> %s: chunk %s terrain %s lair %s town %s site %s ground %s cell %s" % [q, nb, nck, Adventure.chunk_terrain(st, nck),
+				print("     road cut at %s -> %s: chunk %s terrain %s lair %s town %s site %s ground %s cell %s" % [q, nb, nck, Adventure.chunk_terrain(st, nck),
 					not Lairs.at_chunk(st, nck).is_empty(), Adventure.town_of(st, nck) != Adventure.NO_TOWN, Adventure.site_of(st, nck), first.ground.get(nb, -1), first.cells.get(nb, -1)])
-	check(ends > 0 and joined >= ends * 0.95, "roads run on across chunk seams (%d of %d edge squares meet road next door)" % [joined, ends])
+	check(ends > 0 and joined == ends, "roads run on across chunk seams (%d of %d edge squares)" % [joined, ends])
 	# Regrowth (and a network client): the same ground from cold caches.
 	_clear_caches()
 	var again := _paint(st, chunks)
@@ -584,6 +583,43 @@ func _seams(st: Dictionary) -> void:
 		if o.key == e.key:
 			e2 = o
 	check(not e2.is_empty() and e2.nodes == e.nodes, "a road takes the same way whichever ground was worked out first")
+
+## Whether the road at q, a square at its chunk's edge with the next chunk toward d, isn't cut off there: followed
+## for a few squares, it reaches the next chunk, or it goes past (it leaves the window in two places or more: a road
+## at a slant touches a seam with its corner squares and turns away again).
+func _runs_on(ground: Dictionary, q: Vector2i, d: Vector2i) -> bool:
+	const R := 5
+	var seen := {q: true}
+	var todo: Array = [q]
+	var rim: Array = []
+	while not todo.is_empty():
+		var p: Vector2i = todo.pop_back()
+		if (p - q).x * d.x + (p - q).y * d.y >= 1:
+			return true
+		if maxi(absi(p.x - q.x), absi(p.y - q.y)) == R:
+			rim.append(p)
+			continue
+		for dy in range(-1, 2):
+			for dx in range(-1, 2):
+				var n := p + Vector2i(dx, dy)
+				if seen.has(n):
+					continue
+				seen[n] = true
+				if not ground.has(n):
+					rim.append(n)   # past the painted ground
+				elif int(ground[n]) in ROADISH:
+					todo.append(n)
+	var ways := 0
+	while not rim.is_empty():
+		ways += 1
+		var grp: Array = [rim.pop_back()]
+		while not grp.is_empty():
+			var p: Vector2i = grp.pop_back()
+			for o in rim.duplicate():
+				if maxi(absi(o.x - p.x), absi(o.y - p.y)) <= 1:
+					rim.erase(o)
+					grp.append(o)
+	return ways >= 2
 
 # ================================================================ old saves
 

@@ -8,13 +8,15 @@ extends Node
 
 const PORT := 7791
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _wait(cond: Callable, tenths := 100) -> bool:
 	for i in tenths:
@@ -27,10 +29,13 @@ func _server() -> void:
 	var fails := [0]
 	var say := func(ok: bool, what: String) -> void:
 		print("[server] %s %s" % ["ok  " if ok else "FAIL", what])
+		net_bad += int(not ok)
 		if not ok:
 			fails[0] += 1
 	var chat: Array = []
 	Session.chat_received.connect(func(t): chat.append(str(t)))
+	var keys := {}   # every question asked (one may be answered between two looks at the state)
+	Session.state_changed.connect(func(_evs): keys[str(Session.state.get("pending_fix", {}).get("key", ""))] = true)
 	Session.host("DM", "CheckTest", PORT, 24, 12)
 	Session.auto_monsters = false
 	var mid: String = Session.add_monster("goblin", Vector2i(16, 6))
@@ -41,6 +46,7 @@ func _server() -> void:
 			pid = c.id
 	if pid == "":
 		print("[server] NET CHECK FAIL (no player joined)")
+		net_bad += 1
 		return
 	var eng: CombatEngine = Session.engine
 	await get_tree().create_timer(0.5).timeout
@@ -64,7 +70,7 @@ func _server() -> void:
 	eng.add_effect(eng.C(pid), {"name": "Guidance", "tag": "guidance", "src": pid, "rounds": 10, "tick_cid": pid})
 	Session.request({"type": "dm_call_check", "cids": [pid], "pick": "skill:athletics"})
 	var cl2: Dictionary = Session.state.check_calls[-1]
-	var asked: bool = await _wait(func(): return str(Session.state.get("pending_fix", {}).get("key", "")) == "guidance", 120)
+	var asked: bool = await _wait(func(): return keys.has("guidance"), 120)
 	say.call(asked, "the player's roll stopped to ask about Guidance")
 	var answered: bool = await _wait(func(): return Session._find_call(str(cl2.id)).get("rolled", {}).has(pid), 120)
 	say.call(answered and not eng.has_tag(eng.C(pid), "guidance"), "the player said yes: Guidance added, the check is rolled")
@@ -80,6 +86,7 @@ func _client() -> void:
 	var fails := [0]
 	var say := func(ok: bool, what: String) -> void:
 		print("[client] %s %s" % ["ok  " if ok else "FAIL", what])
+		net_bad += int(not ok)
 		if not ok:
 			fails[0] += 1
 	var seen: Array = []   # every log line this screen was sent
@@ -91,6 +98,13 @@ func _client() -> void:
 	Session.join("127.0.0.1", PORT, "Pat", CharacterStore.premades()[0])
 	await _wait(func(): return _mine() != "")
 	var pid: String = _mine()
+	# This hero has the Lucky feat: every roll stops to ask about it. Say no each time (Guidance is answered below).
+	var asked := {}
+	Session.state_changed.connect(func(_evs):
+		var pf: Dictionary = Session.state.get("pending_fix", {})
+		if str(pf.get("key", "")) == "lucky" and str(pf.get("cid", "")) == pid and not asked.has(str(pf)):
+			asked[str(pf)] = true
+			Session.request.call_deferred({"type": "fix_choice", "id": pf.id, "use": false}))
 	# 1. The call arrives with no DC in it.
 	var got: bool = await _wait(func(): return not Session.state.get("check_calls", []).is_empty(), 100)
 	var cl: Dictionary = Session.state.check_calls[-1] if got else {}

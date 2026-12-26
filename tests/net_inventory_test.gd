@@ -6,13 +6,15 @@ extends Node
 const PORT := 7797
 const CHAR_ID := "net_inventory_test_char"
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _server() -> void:
 	Session.host("DM", "InventoryTest", PORT, 20, 12)
@@ -68,6 +70,7 @@ func _server() -> void:
 			ok3 = true
 			break
 	print("[server] lantern stored in the chest: ", ok3)
+	net_bad += int(not (ok and ok2 and ok3))
 	print("[server] NET INVENTORY ", "OK" if ok and ok2 and ok3 else "FAIL")
 	await get_tree().create_timer(1.5).timeout
 
@@ -137,6 +140,7 @@ func _client() -> void:
 			ok3 = true
 			break
 	print("[client] lantern stored, saved copy without it: ", ok3)
+	net_bad += int(not (ok and ok2 and ok3))
 	print("[client] NET INVENTORY ", "OK" if ok and ok2 and ok3 else "FAIL")
 	CharacterStore.delete_character(CHAR_ID)
 	await get_tree().create_timer(0.5).timeout

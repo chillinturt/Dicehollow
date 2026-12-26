@@ -49,6 +49,9 @@ func _start(start := "wilds") -> void:
 	eng = Session.engine
 	var cal: Dictionary = GameCalendar.ensure(Session.state)
 	cal.events = false
+	# A hundred days on site and more go by here: a lone hero without provisions would starve (PHB p.185), the run
+	# would be over, and no raid comes after that. Food and water have their own test.
+	cal.food = false
 	Session.state.party_follow = false
 	_clear_foes()
 

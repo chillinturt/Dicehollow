@@ -3910,7 +3910,8 @@ static func notes(eng: EngineBase) -> Array:
 ## spider nests, barrows) stand nearer home (Lairs). On every map: wandering groups are spaced out, one to a
 ## 3 × 3 block of chunks at most and never beside a lair, so two of them never pile into one fight;
 ## half as many walk calm ground; none start within a town's watch (wild_chance).
-const PACE := 2
+## Pace 3: small sites (camps, shrines) beside a road no longer stand on it (Sites._keep_road).
+const PACE := 3
 const CALM_HOME := 90.0      # pace 2: squares the first danger ring reaches further (danger 1 out to 750 ft, not 300)
 const WILD_SPREAD := 1.6     # how much likelier a group is in a chunk that may hold one (most may not)
 const WILD_MAX := 0.85

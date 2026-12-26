@@ -7,6 +7,7 @@ extends Node
 ## Polls: natural rock breaks, slowly (AC 17, 54 HP, threshold 10); buildings collapse only from Earthquake.
 ## Run: Godot --headless --path . res://tests/breakable_test.tscn [-- <seed>]
 
+const WalkSpot = preload("res://tests/helpers/walk_spot.gd")
 const BRK := preload("res://scripts/core/breakable.gd")
 
 var errors := 0
@@ -431,8 +432,9 @@ func _open_near(p: Vector2i) -> Vector2i:
 func _walk(east: bool, n: int) -> void:
 	var hero := _hero()
 	for i in n:
+		WalkSpot.calm(hero)
 		var st: Dictionary = Session.state
-		Session.request({"type": "move", "cid": hero.id, "to": _open_near(Vector2i(int(st.w) - 3 if east else 2, hero.pos.y)), "free": true})
+		Session.request({"type": "move", "cid": hero.id, "to": WalkSpot.near(hero, Vector2i(int(st.w) - 3 if east else 2, hero.pos.y)), "free": true})
 
 ## Breakable wall squares facing open ground, nearest p first, with no object on them.
 func _walls_near(p: Vector2i, n: int) -> Array:

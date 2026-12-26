@@ -7,13 +7,15 @@ extends Node
 
 const PORT := 7793
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _wizard() -> Dictionary:
 	var ch := Rules.new_character()
@@ -37,6 +39,7 @@ func _server() -> void:
 	var fails := 0
 	var say := func(ok: bool, what: String) -> bool:
 		print("[server] %s %s" % ["ok  " if ok else "FAIL", what])
+		net_bad += int(not ok)
 		return ok
 	Session.host("DM", "CompanionTest", PORT, 40, 14)
 	Session.auto_monsters = false
@@ -49,6 +52,7 @@ func _server() -> void:
 			peer = int(c.owner)
 	if pid == "":
 		print("[server] NET COMPANION FAIL (no player joined)")
+		net_bad += 1
 		return
 	var eng: CombatEngine = Session.engine
 	var me: Dictionary = eng.C(pid)
@@ -114,6 +118,7 @@ func _server() -> void:
 	await get_tree().create_timer(1.0).timeout   # let the player see it fading
 	Session.request({"type": "dm_end_combat"})
 	if not say.call(not Session.state.combatants.has(ps.id) and not eng.C(pid).has("mount"), "when the fight ends it is gone and she stands on her own feet"): fails += 1
+	net_bad += int(not (fails == 0))
 	print("[server] NET COMPANION ", "OK" if fails == 0 else "FAIL (%d)" % fails)
 	await get_tree().create_timer(1.5).timeout
 
@@ -197,5 +202,6 @@ func _client() -> void:
 	print("[client] form picker offered 15 forms and 3 spirits: ", saw_forms)
 	print("[client] in the saddle: 100 ft and the steed's Dash on my hotbar: ", saw_dash, "; my owl took its own turn: ", owl_turn)
 	print("[client] saw the steed fade: ", saw_fade, "; set down at the end: ", down)
+	net_bad += int(not (step == 5 and saw_forms and saw_dash and rode_turn and owl_turn and saw_fade and down))
 	print("[client] NET COMPANION CLIENT ", "OK" if step == 5 and saw_forms and saw_dash and rode_turn and owl_turn and saw_fade and down else "FAIL (step %d)" % step)
 	await get_tree().create_timer(0.5).timeout

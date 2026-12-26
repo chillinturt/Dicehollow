@@ -435,6 +435,7 @@ func _beans() -> void:
 	# Adventure-style: rolled at once.
 	eng.dm_choose = false
 	var clock0 := int(eng.s.get("clock", 0))
+	Dice.rig(100, [30])   # the statue: a random result could start a fight and upset the plantings below
 	check(eng.execute(hero.id, _wm(uid, "bean_plant"), {"cell": Vector2i(5, 9)}), "a bean is planted and watered")
 	check(_log_has(eng, "The bean sprouts"), "a minute later it sprouts (rolled)")
 	check(int(eng.s.clock) >= clock0 + WM.MINUTE, "a minute passes")
@@ -459,12 +460,14 @@ func _beans() -> void:
 	toads[0].pos = Vector2i(5, 8)   # one hops over to Brannoc
 	var ta := _act(e3, hz, "inv:wm:-:toad")
 	if not ta.is_empty():
+		seed(2)   # which monster the toad turns into comes from the global dice
 		check(e3.execute(hz.id, "inv:wm:-:toad", {"targets": [toads[0].id]}) and e3.all_combatants().any(func(o): return o.get("pink_puff", false)), "a touched toad turns into a monster")
 	else:
 		check(false, "touching a toad is offered next to one (%s by %s)" % [hz.pos, toads[0].pos])
 	# DM-run game: the DM chooses.
 	eng.dm_choose = true
 	hero.turn = eng.new_turn(hero)
+	Inventory.find(hero, uid).charges = 12   # a bag of 3 or 4 beans would run out below
 	check(eng.execute(hero.id, _wm(uid, "bean_plant"), {"cell": Vector2i(4, 9)}), "planted in a DM's game")
 	var wait: Array = eng.s.get("bean_wait", [])
 	check(wait.size() == 1, "the DM is asked what grows")
@@ -472,6 +475,7 @@ func _beans() -> void:
 	check(WM.dm_bean(eng, str(wait[0].id), 3), "the DM picks the statue")
 	check(MapObjects.list(eng.s).any(func(o): return str(o.get("name", "")).begins_with("Statue of")), "a jeering statue of the planter rises")
 	eng.execute(hero.id, _wm(uid, "bean_plant"), {"cell": Vector2i(3, 9)})
+	Dice.rig(100, [30])
 	check(WM.dm_bean(eng, str(eng.s.bean_wait[0].id), -1) and eng.s.bean_wait.is_empty(), "or rolls for it")
 	# In a fight, it comes up 10 rounds later.
 	eng.dm_choose = false

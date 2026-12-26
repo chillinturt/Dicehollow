@@ -11,13 +11,15 @@ const GAME := "zz net_bg_test (delete me)"
 const CACHE := "user://zz_net_bg_test_cache"
 const RECT := [-0.5, -0.5, 30.0, 20.0]
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _wait(cond: Callable, secs := 10.0) -> bool:
 	for i in int(secs * 10):
@@ -103,6 +105,7 @@ func _client() -> void:
 	print("[client] re-made copy after Done arrived (%s)=%s" % [str(tex.get_size()) if tex else "none", ok5])
 	fails += int(not ok5)
 	print("NET BG DONE failed=%d" % fails)
+	net_bad += fails
 	Session.leave()
 	_clear_cache()
 

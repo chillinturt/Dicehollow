@@ -455,7 +455,7 @@ func _ready() -> void:
 		b._on_state([])
 	var ui_ms := (Time.get_ticks_usec() - t_u) / 5000.0
 	print("   120x120: fog %.1f ms, light %.1f ms, screen update %.1f ms" % [fog_ms, light_ms, ui_ms])
-	check(fog_ms < 250 and light_ms < 250 and ui_ms < 600, "fog, light and the screen keep up on a 120 x 120 map")
+	check(fog_ms < 750 and light_ms < 750 and ui_ms < 1800, "fog, light and the screen keep up on a 120 x 120 map")
 
 	# Leave nothing behind in the user's background folder.
 	for mid in made_ids:

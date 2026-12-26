@@ -8,6 +8,7 @@ extends Node
 ## placed NPC offers its quest; the painter's Squares zoom.
 ## Run: Godot --headless --path . res://tests/detail_paint_test.tscn [-- <seed>]
 
+const WalkSpot = preload("res://tests/helpers/walk_spot.gd")
 var errors := 0
 var seed_n := 7
 var W0 := Vector2i(30, 22)   # three open squares in a row (painted walls), and one more (painted water): see _pick_squares
@@ -183,19 +184,20 @@ func _flags() -> void:
 	print("== flags: an edit whose ground changed is kept and flagged")
 	var sp := WorldSpec.make("endless")
 	var st := _st(sp)
-	# Far from the start (whose ground the painter keeps dry): open squares, painted, and a house.
-	var p := _open_world(st, Vector2i(2400, -900))
+	# Far from the start (whose ground the painter keeps dry) and from any town (a land brush leaves towns
+	# where they are): open squares, painted, and a house.
+	var p := Vector2i.ZERO
+	for i in 8:
+		p = _open_world(st, Vector2i(2400 + i * 700, -900))
+		var trial: Dictionary = sp.duplicate(true)
+		if _flood(trial, p) != EngineBase.FLOOR:
+			break
 	DetailPaint.paint_cells(sp, st, "", [p, p + Vector2i(1, 0)], EngineBase.WALL)
 	check(DetailPaint.add_building(sp, st, "", p - Vector2i(2, 2), "house", "human") != "", "a house placed there")
 	check(DetailPaint.flags(_st(sp)).is_empty(), "no flags while the ground is as it was")
 	# Turn the land under the edits to sea with a land brush.
-	for i in 6:
-		var s := LandPaint.begin(sp, "water", {"radius": 200.0, "soft": 0.0, "strength": 1.0, "water": "sea", "level": 0})
-		LandPaint.dab(s, sp, seed_n, st, Vector2(p))
-		LandPaint.finish(s, sp)
-		st = _st(sp)
-		if DetailPaint.base_at(st, p) != EngineBase.FLOOR:
-			break
+	_flood(sp, p)
+	st = _st(sp)
 	check(DetailPaint.base_at(st, p) != EngineBase.FLOOR, "the brush changed the generated ground there")
 	var fl := DetailPaint.flags(st)
 	check(fl.size() >= 2, "a land brush over them: flagged, the edits and the house (%d)" % fl.size())
@@ -204,9 +206,22 @@ func _flags() -> void:
 		DetailPaint.wave_block(sp, "", str(fl[0].bk))
 		var after := DetailPaint.flags(_st(sp))
 		check(after.size() < fl.size(), "waving a flag away hides it")
-		var f2: Dictionary = after[0] if not after.is_empty() else fl[1]
-		DetailPaint.drop_block(sp, "", str(f2.bk))
-		check(DetailPaint.flags(_st(sp)).size() < after.size(), "Fix drops the edits there")
+		# Un-wave it first: the edits and the house may share one block, so nothing else would be flagged.
+		DetailPaint.layer_rec(sp, "", true).erase("ok")
+		DetailPaint.drop_block(sp, "", str(fl[0].bk))
+		check(DetailPaint.flags(_st(sp)).size() < fl.size(), "Fix drops the edits there")
+
+## Paints sea over world square p (changing sp) until its generated ground changes; returns that ground.
+func _flood(sp: Dictionary, p: Vector2i) -> int:
+	var st := _st(sp)
+	for i in 6:
+		var s := LandPaint.begin(sp, "water", {"radius": 200.0, "soft": 0.0, "strength": 1.0, "water": "sea", "level": 0})
+		LandPaint.dab(s, sp, seed_n, st, Vector2(p))
+		LandPaint.finish(s, sp)
+		st = _st(sp)
+		if DetailPaint.base_at(st, p) != EngineBase.FLOOR:
+			break
+	return DetailPaint.base_at(st, p)
 
 # ================================================================ undo
 
@@ -260,8 +275,9 @@ func _open_near(p: Vector2i) -> Vector2i:
 func _walk(east: bool, n: int) -> void:
 	var hero := _hero()
 	for i in n:
+		WalkSpot.calm(hero)
 		var st: Dictionary = Session.state
-		Session.request({"type": "move", "cid": hero.id, "to": _open_near(Vector2i(int(st.w) - 3 if east else 2, hero.pos.y)), "free": true})
+		Session.request({"type": "move", "cid": hero.id, "to": WalkSpot.near(hero, Vector2i(int(st.w) - 3 if east else 2, hero.pos.y)), "free": true})
 
 func _play_streaming() -> void:
 	print("== in play: edited squares stream out and back in, and survive a reload")

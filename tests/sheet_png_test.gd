@@ -2,7 +2,7 @@ extends Node
 ## "Save as picture" on the character sheet (SheetPng): every premade drawn to a PNG of the right width, tall
 ## enough to hold the whole sheet, stitched cleanly from strips (no blank band at a seam), with a live game's
 ## hit points and the window's button wiring. Also writes each picture into the folder given (default user://sheet_png).
-## Needs a real window: Godot --path . res://tests/sheet_png_test.tscn -- [folder]
+## Needs a real window (skips itself headless): Godot --path . res://tests/sheet_png_test.tscn -- [folder]
 
 const SheetPng := preload("res://scripts/ui/sheet_png.gd")
 
@@ -25,6 +25,10 @@ func _flat_band(img: Image, y0: int, y1: int) -> bool:
 	return true
 
 func _ready() -> void:
+	if DisplayServer.get_name() == "headless":
+		print("sheet_png_test: SKIPPED (needs a window: run it without --headless)")
+		get_tree().quit()
+		return
 	var args := OS.get_cmdline_user_args()
 	var out: String = args[0] if args.size() > 0 else OS.get_user_data_dir() + "/sheet_png"
 	DirAccess.make_dir_recursive_absolute(out)

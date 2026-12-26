@@ -207,6 +207,7 @@ func _ready() -> void:
 
 	print("== a request that breaks halfway is rolled back")
 	Session.debug_faults = true
+	print("(the next 3 script errors are deliberate: they are the faults this section checks)")
 	var undo_n: int = Session._undo.size()
 	var log_n: int = Session.state.log.size()
 	Session.state.log = []
@@ -227,6 +228,7 @@ func _ready() -> void:
 	check(Session._guarded(func(): Session.state.zz_ok = 1), "_guarded lets a clean change through")
 	check(Session.state.get("zz_ok", 0) == 1, "and keeps it")
 	Session.state.erase("zz_ok")
+	print("(end of the deliberate errors)")
 	# The game still works after all that.
 	Session.add_monster("goblin", Vector2i(15, 8))
 	Session._handle(1, {"type": "dm_start_combat"})
@@ -243,6 +245,7 @@ func _ready() -> void:
 	check(MENU.saved_game_text(CharacterStore.campaign_summary(GAME)).contains("password"), "the host screen mentions it")
 	CharacterStore.delete_campaign(GAME)
 	check(CharacterStore.campaign_summary(GAME).is_empty(), "test game deleted")
+	Session.campaign_name = ""   # or leaving would write it again
 
 	print("== menu and network helpers")
 	check(MENU.split_address("10.0.0.5:7000", 7777) == ["10.0.0.5", 7000], "address:port is split")

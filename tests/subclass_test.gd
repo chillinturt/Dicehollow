@@ -451,7 +451,9 @@ func _rogue() -> void:
 	r = b[0]
 	orc = b[1]
 	orc.ac = 100
+	Dice.fix(20, 10)   # a natural 20 would hit without spending it
 	var res: Dictionary = eng.roll_attack(r, orc, eng.best_melee(r))
+	Dice.unrig()
 	check(res.hit and eng.res_left(r, "stroke_of_luck") == 0, "Stroke of Luck: a miss becomes a hit")
 	b = board([[pc("rogue", "soulknife", 3), Vector2i(5, 5)]], [["orc", "enemy", Vector2i(12, 5)]])
 	r = b[0]

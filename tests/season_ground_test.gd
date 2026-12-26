@@ -257,10 +257,16 @@ func _breaking() -> void:
 	check(not shooter.is_empty(), "someone can shoot or throw at it (%s)" % str(shooter.get("name", "")))
 	if not shooter.is_empty():
 		shooter.pos = Vector2i(24, y0 - 1)
+		# Every try starts with the whole kit: a hero whose only ranged weapon is one thrown dagger has nothing left
+		# to throw after a miss.
+		var kit: Array = shooter.inventory.duplicate(true)
+		var atks: Array = shooter.attacks.duplicate(true)
 		for i in 40:
 			if not ice2 in MapObjects.list(s):
 				break
 			shooter.turn = {}
+			shooter.inventory = kit.duplicate(true)
+			shooter.attacks = atks.duplicate(true)
 			eng.execute(shooter.id, "obj_shoot", {"cell": ice2.pos})
 		check(not ice2 in MapObjects.list(s), "a ranged attack breaks it too")
 	# ---- a cantrip

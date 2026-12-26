@@ -23,6 +23,7 @@ func _ready() -> void:
 		if str(a).is_valid_int():
 			seed0 = int(a)
 	_placement()
+	_by_the_road()
 	_layouts()
 	_loot()
 	_encounters()
@@ -130,6 +131,44 @@ func _placement() -> void:
 	check(same, "the same sites stand in the same places for the same seed")
 	check(old == 0 and not Sites.on(st_old), "a world of generation 6 has none (old saves keep their world)")
 	check(Sites.road_guard(st_old, Vector2i(3, 3)).is_empty() and Sites.foe_fit(st_old, Vector2i(3, 3), true).is_empty(), "...nor road wardens, nor shaped encounters")
+
+# ================================================================ sites beside a road keep off it
+
+func _by_the_road() -> void:
+	print("== sites beside a road keep off it")
+	var by := {}
+	var blocked := 0
+	var on_road := 0
+	var gone := 0
+	var old_blocked := 0
+	for i in 4:
+		var st := _stream(seed0 + i)
+		var old := st.duplicate(true)
+		old.pace = 2
+		for cy in range(-22, 23):
+			for cx in range(-22, 23):
+				var ck := Vector2i(cx, cy)
+				var site := Sites.at_chunk(st, ck)
+				if site.is_empty() or not Sites._road_through(st, ck) or not str(site.kind) in ["shrine", "campsite", "hermit", "stones", "caravan"]:
+					continue
+				by[str(site.kind)] = int(by.get(str(site.kind), 0)) + 1
+				var ch := _chunk(st, site)
+				var was := _chunk(old, site)
+				for j in ch.ground.size():
+					if int(ch.ground[j]) == MapGenerator.G_ROAD and not int(ch.cells[j]) in [EngineBase.FLOOR, EngineBase.DIFFICULT]:
+						blocked += 1
+					if int(was.ground[j]) == MapGenerator.G_ROAD and not int(was.cells[j]) in [EngineBase.FLOOR, EngineBase.DIFFICULT]:
+						old_blocked += 1
+				if str(site.kind) in ["shrine", "stones"]:
+					var o := _obj(ch, "shrine" if str(site.kind) == "shrine" else "standing_stone")
+					if o.is_empty():
+						gone += 1
+					elif int(ch.ground[int(o.y) * MapStream.CHUNK + int(o.x)]) == MapGenerator.G_ROAD:
+						on_road += 1
+	check(by.has("shrine") and by.has("campsite"), "sites with a road through their chunk: %s" % str(by))
+	check(blocked == 0, "no tent or stone stands on a road (%d squares blocked)" % blocked)
+	check(gone == 0 and on_road == 0, "the shrine itself stands on the verge")
+	check(old_blocked > 0, "an adventure begun before this (pace 2) keeps its ground as it was (%d squares)" % old_blocked)
 
 # ================================================================ what each kind is built like
 

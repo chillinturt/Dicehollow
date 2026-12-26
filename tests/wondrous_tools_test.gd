@@ -707,6 +707,7 @@ func _pipes() -> void:
 		gobs.append(_foe(eng, "m%d" % (i + 10), "goblin", 9 + i, 8))
 	gobs[0].save_bonus["wis"] = 40
 	var scared := 0
+	Dice.fix(20, 5)   # the others fail; gobs[0] saves with its +40
 	for tries in 3:
 		for g in gobs:
 			g.effects = []
@@ -723,6 +724,7 @@ func _pipes() -> void:
 		if g.effects.any(func(e): return str(e.get("tag", "")) == "haunt_immune"):
 			saved += 1
 	check(saved > 0, "a goblin that saves is immune for a day")
+	Dice.unrig()
 	var far := _foe(eng, "m20", "goblin", 38, 8)
 	Inventory.find(hero, hu).charges = 3
 	hero.turn.action = 1

@@ -498,6 +498,11 @@ static func paint(g, st: Dictionary, site: Dictionary, ck: Vector2i) -> Dictiona
 		rng.randi()
 	var home := Adventure._home(st) - center(site)
 	var toward := (Vector2i(1 if home.x > 0 else -1, 0)) if absf(home.x) >= absf(home.y) else Vector2i(0, 1 if home.y > 0 else -1)
+	# (Pace 3, new adventures: a site beside a road keeps off it; see _keep_road.)
+	var road := {}
+	if Adventure.pace(st) >= 3:
+		for q in _road_cells(g):
+			road[q] = g.gat(q)
 	match str(site.kind):
 		"watchtower": _watchtower(g, site, rng, toward, out)
 		"shrine": _shrine(g, site, rng, out)
@@ -512,6 +517,8 @@ static func paint(g, st: Dictionary, site: Dictionary, ck: Vector2i) -> Dictiona
 		"toll": _toll(g, st, site, rng, out)
 		"unicorn": Feywild.paint_unicorn(g, st, site, rng, out)
 		"hag_market": Feywild.paint_hag(g, st, site, rng, out)
+	if not road.is_empty():
+		_keep_road(g, road, out)
 	# Armory chat 26 (Digging): some quiet sites hide a buried cache (freshly turned earth, for sharp eyes and a shovel).
 	if str(site.kind) in ["shrine", "stones", "watchtower", "hermit", "campsite", "beach_wreck", "farmstead"]:
 		var bc: Dictionary = MapObjects.DIG.site_cache(g, [int(site.seed)], C, Adventure.danger_world(st, Vector2(ck * CHUNK + C)))
@@ -523,6 +530,48 @@ static func paint(g, st: Dictionary, site: Dictionary, ck: Vector2i) -> Dictiona
 		if out.spots.get(k, null) is Vector2i:
 			out.keep[out.spots[k]] = true
 	return out
+
+## A site is laid out round the middle of its chunk, where the road may run (a camp's tent, a shrine's stones): the
+## road (`road`: cell -> its ground) goes on through. What stood on it goes, and a thing to use moves to the verge.
+static func _keep_road(g, road: Dictionary, out: Dictionary) -> void:
+	for o in out.objects:
+		var p := Vector2i(int(o.x), int(o.y))
+		if not road.has(p):
+			continue
+		var to := Vector2i(-1, -1)
+		var bd := INF
+		for y in range(p.y - 5, p.y + 6):
+			for x in range(p.x - 5, p.x + 6):
+				var q := Vector2i(x, y)
+				var d := Vector2(q - p).length_squared()
+				if d < bd and g._in(q) and not road.has(q) and g._at(q) == FLOOR and not g.keep_clear.has(q) \
+						and not (out.objects + out.npcs).any(func(e): return int(e.x) == q.x and int(e.y) == q.y):
+					bd = d
+					to = q
+		if to.x >= 0:
+			o.x = to.x
+			o.y = to.y
+			_strip(g, Rect2i(to, Vector2i.ONE))
+			_put(g, to, WALL)
+			g.keep_clear[to] = true
+	var kept: Array = []
+	for pr in g.props:
+		var r := Rect2i(int(pr.x), int(pr.y), int(pr.get("w", 1)), int(pr.get("h", 1)))
+		var cells: Array = []
+		for y in range(r.position.y, r.end.y):
+			for x in range(r.position.x, r.end.x):
+				cells.append(Vector2i(x, y))
+		if cells.any(func(q): return road.has(q) and g._at(q) in [WALL, EngineBase.PIT]):
+			for q in cells:
+				if g._at(q) == WALL:
+					_put(g, q, FLOOR)
+		else:
+			kept.append(pr)
+	g.props = kept
+	for q in road:
+		if g._at(q) in [WALL, EngineBase.PIT]:
+			_put(g, q, FLOOR)
+		g.gset(q, int(road[q]))
 
 static func _watchtower(g, site: Dictionary, rng: RandomNumberGenerator, toward: Vector2i, out: Dictionary) -> void:
 	_glade(g, C, 5.5)

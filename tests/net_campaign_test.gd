@@ -8,13 +8,15 @@ extends Node
 const PORT := 7799
 const GAME := "zz net_campaign_test (delete me)"
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _wait_player() -> void:
 	for i in 150:
@@ -34,6 +36,7 @@ func _server() -> void:
 			pc = c
 	if pc.is_empty():
 		print("[server] NET CAMPAIGN FAIL: no player joined")
+		net_bad += 1
 		return
 	var char_id := str(pc.char_id)
 	var first_peer := int(pc.owner)
@@ -62,6 +65,7 @@ func _server() -> void:
 		and int(back.slots_used[0]) == 2 and Session.engine.has_cond(back, "poisoned") and int(Inventory.coins(back).gp) == gp
 	var sheet_ok: bool = not back.is_empty() and int(Session.sheets.get(back.id, {}).get("xp", 0)) == 300
 	print("[server] the player rejoined: character as it was left=%s, XP awarded while away kept=%s" % [back_ok, sheet_ok])
+	net_bad += int(not (away_ok and back_ok and sheet_ok))
 	print("[server] NET CAMPAIGN ", "OK" if away_ok and back_ok and sheet_ok else "FAIL")
 	await get_tree().create_timer(2.5).timeout
 	Session.campaign_name = ""   # don't save the test game again on the way out
@@ -108,6 +112,7 @@ func _client() -> void:
 	var on_disk: Dictionary = CharacterStore.get_character(sid)
 	var delivered: bool = int(on_disk.get("xp", 0)) == 300
 	print("[client] session two: the first game ended=%s, character back as it was left=%s, XP in the game=%d, on this machine=%d" % [ended, as_left, xp_here, int(on_disk.get("xp", 0))])
+	net_bad += int(not (kept and ended and as_left and xp_here == 300 and delivered))
 	print("[client] NET CAMPAIGN ", "OK" if kept and ended and as_left and xp_here == 300 and delivered else "FAIL")
 	if sid != "":
 		CharacterStore.delete_character(sid)

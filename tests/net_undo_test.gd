@@ -7,13 +7,15 @@ extends Node
 
 const PORT := 7792
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _wait(cond: Callable, tenths := 100) -> bool:
 	for i in tenths:
@@ -26,6 +28,7 @@ func _server() -> void:
 	var fails := [0]
 	var say := func(ok: bool, what: String) -> void:
 		print("[server] %s %s" % ["ok  " if ok else "FAIL", what])
+		net_bad += int(not ok)
 		if not ok:
 			fails[0] += 1
 	Session.host("DM", "UndoTest", PORT, 24, 12)
@@ -38,6 +41,7 @@ func _server() -> void:
 			pid = c.id
 	if pid == "":
 		print("[server] NET UNDO FAIL (no player joined)")
+		net_bad += 1
 		return
 	var eng: CombatEngine = Session.engine
 	await get_tree().create_timer(0.5).timeout
@@ -76,6 +80,7 @@ func _client() -> void:
 	var fails := [0]
 	var say := func(ok: bool, what: String) -> void:
 		print("[client] %s %s" % ["ok  " if ok else "FAIL", what])
+		net_bad += int(not ok)
 		if not ok:
 			fails[0] += 1
 	await get_tree().create_timer(0.8).timeout

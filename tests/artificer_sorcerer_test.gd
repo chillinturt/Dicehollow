@@ -329,8 +329,10 @@ func _armorer() -> void:
 	fail_saves(orc)
 	beef(orc)
 	orc.ac = -10   # the follow-up strike lands unless it rolls a 1
+	Dice.fix(20, 10)   # the follow-up strike doesn't roll a 1
 	give_turn(orc)
 	eng.end_turn()
+	Dice.unrig()
 	check(eng.dist(gd, orc) <= 5, "Perfected Armor (Guardian): the orc is pulled beside the armorer (%d ft)" % eng.dist(gd, orc))
 	check(int(gd.resources.perfected_armor.cur) == int(gd.resources.perfected_armor.max) - 1, "Perfected Armor (Guardian): a use (%d / %d)" % [int(gd.resources.perfected_armor.cur), int(gd.resources.perfected_armor.max)])
 	check(int(orc.hp) < 300 or log_text().contains("Thunder Gauntlets"), "Perfected Armor (Guardian): the armorer strikes as part of it")

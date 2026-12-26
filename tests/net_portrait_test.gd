@@ -5,13 +5,15 @@ extends Node
 
 const PORT := 7799
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _server() -> void:
 	Session.host("DM", "PortraitTest", PORT, 20, 12)
@@ -31,6 +33,7 @@ func _server() -> void:
 		and str(sheet.get("portrait_template", "")) == "lute" and CharacterStore.portrait_texture(c.portrait) != null \
 		and str(Session.engine.C(dm_pc).portrait) == dm_portrait
 	print("[server] token portrait: ", c.get("portrait", ""), "  colour: ", c.get("color", ""), "  dm pc untouched: ", str(Session.engine.C(dm_pc).portrait) == dm_portrait)
+	net_bad += int(not (ok))
 	print("[server] NET PORTRAIT ", "OK" if ok else "FAIL")
 	await get_tree().create_timer(1.5).timeout
 
@@ -69,6 +72,7 @@ func _client() -> void:
 		and str(saved.get("portrait_template", "")) == "lute" and str(saved.get("color", "")) == "#2e8b57" \
 		and not FileAccess.file_exists("user://evil.png") and str(Session.state.combatants[theirs].portrait) != "tpl_skull_ff0000"
 	print("[client] saved portrait: ", saved.get("portrait", ""), " template: ", saved.get("portrait_template", ""))
+	net_bad += int(not (ok))
 	print("[client] NET PORTRAIT ", "OK" if ok else "FAIL")
 	CharacterStore.delete_character(ch.id)
 	DirAccess.remove_absolute(CharacterStore.PORTRAIT_DIR + "/" + key + ".png")

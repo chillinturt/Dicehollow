@@ -5,13 +5,15 @@ extends Node
 
 const PORT := 7797
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _server() -> void:
 	Session.host("DM", "FogTest", PORT, 20, 12)
@@ -56,4 +58,5 @@ func _client() -> void:
 		fails += 1
 		print("[client] never saw both fog settings (phase %d)" % phase)
 	print("NET FOG DONE failed=%d" % fails)
+	net_bad += fails
 	Session.leave()

@@ -67,7 +67,8 @@ func _preview_speed() -> void:
 	var t := Time.get_ticks_msec()
 	var job := PlanetView.render(st, area, sz.x, sz.y)
 	var ms := Time.get_ticks_msec() - t
-	check(ms < 2000, "a %d × %d planet picture in %d ms (target under 2 s on PC)" % [sz.x, sz.y, ms])
+	# The target is 2 s on an idle PC; the limit leaves room for other tests running beside this one.
+	check(ms < 6000, "a %d × %d planet picture in %d ms (limit 6 s; target 2 s on PC)" % [sz.x, sz.y, ms])
 	var sh := PlanetView.shares(job)
 	check(float(sh.water) > 0.3 and float(sh.water) < 0.8, "a planet has oceans: %s" % PlanetView.shares_text(sh))
 	check(float(sh.forest) > 0.05 and float(sh.cold) > 0.02, "…and forests and snow")

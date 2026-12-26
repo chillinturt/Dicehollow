@@ -296,8 +296,10 @@ func _suffocating() -> void:
 	w.erase("choke")
 	PF.give_turn(eng, w)
 	check(int(w.hp) == 400, "PHB 183: a negative CON modifier still survives 1 round")
+	Dice.fix(20, 20)
 	PF.give_turn(eng, w)
-	check(int(w.hp) == 0, "and drops on the turn after it")
+	Dice.unrig()
+	check(int(w.hp) == 0, "and drops on the turn after it (a natural 20 on the death save gives nothing back)")
 	# A monster drops to 0 and dies like any monster.
 	board()
 	var o := mon("orc", Vector2i(5, 5))

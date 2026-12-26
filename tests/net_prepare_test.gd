@@ -6,13 +6,15 @@ extends Node
 
 const PORT := 7794
 
+var net_bad := 0   # checks that failed: the process exits 1
+
 func _ready() -> void:
 	var role := OS.get_cmdline_user_args()[0] if OS.get_cmdline_user_args().size() > 0 else "server"
 	if role == "server":
 		await _server()
 	else:
 		await _client()
-	get_tree().quit()
+	get_tree().quit(1 if net_bad > 0 else 0)
 
 func _wizard() -> Dictionary:
 	var ch := Rules.new_character()
@@ -36,6 +38,7 @@ func _server() -> void:
 	var fails := 0
 	var say := func(ok: bool, what: String) -> bool:
 		print("[server] %s %s" % ["ok  " if ok else "FAIL", what])
+		net_bad += int(not ok)
 		return ok
 	Session.host("DM", "PrepareTest", PORT, 24, 12)
 	await _wait(func(): return Session.players.size() > 1)
@@ -45,6 +48,7 @@ func _server() -> void:
 			pid = c.id
 	if pid == "":
 		print("[server] NET PREPARE FAIL (no player joined)")
+		net_bad += 1
 		return
 	var eng: CombatEngine = Session.engine
 	await get_tree().create_timer(0.3).timeout
@@ -75,6 +79,7 @@ func _server() -> void:
 	Session.request({"type": "dm_start_combat"})
 	eng.s.turn = eng.s.order.find(mid)
 	eng.begin_turn(eng.C(mid))
+	eng.C(mid).turn.reaction = false   # its reaction is spent: a mage would counter the Counterspell
 	var hp2: int = eng.C(pid).hp
 	Session._handle(1, {"type": "action", "cid": mid, "aid": "sp:fireball", "params": {"cell": eng.C(pid).pos}})
 	var q: Dictionary = Session.state.get("pending_fix", {})
@@ -83,6 +88,7 @@ func _server() -> void:
 	var pc: Dictionary = eng.C(pid)
 	if not say.call(answered and int(pc.slots_used[3]) == 1 and int(pc.slots_used[2]) == 0 and pc.hp == hp2, "the player's 4th-level slot stopped the Fireball"): fails += 1
 	if not say.call(Session.state.log.any(func(l): return str(l).contains("countered")), "the log says so"): fails += 1
+	net_bad += int(not (fails == 0))
 	print("[server] NET PREPARE ", "OK" if fails == 0 else "FAIL (%d)" % fails)
 	await get_tree().create_timer(1.5).timeout
 
@@ -132,5 +138,6 @@ func _client() -> void:
 			break
 	print("[client] refused a second change: ", told.any(func(t): return t.contains("already prepared")))
 	print("[client] Counterspell offered slots 3 and 4: ", saw_options, "; spell kept secret: ", no_name)
+	net_bad += int(not (prepared == 2 and saw_options and no_name and told.any(func(t): return t.contains("already prepared"))))
 	print("[client] NET PREPARE CLIENT ", "OK" if prepared == 2 and saw_options and no_name and told.any(func(t): return t.contains("already prepared")) else "FAIL")
 	await get_tree().create_timer(0.5).timeout

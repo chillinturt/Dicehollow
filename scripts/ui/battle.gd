@@ -2473,7 +2473,6 @@ func _sync_tokens(events: Array) -> void:
 			tk.position = _token_pos(c)
 		tk.squeeze = Session.vengine != null and Session.vengine.squeezed(c)
 		tk.setup(c)
-		tk.z_index = 1 if c.has("mount") else 0   # a rider is drawn over its mount
 		if _is_hidden(c.id):
 			tk.modulate.a = 0.35
 			tk.visible = not fog_preview
@@ -2485,6 +2484,34 @@ func _sync_tokens(events: Array) -> void:
 		if not seen.has(id):
 			tokens[id].queue_free()
 			tokens.erase(id)
+	_stack_tokens()
+
+## Who a token is, when several share a square: the higher number is drawn on top.
+const STACK_BODY := 0    # dead, or away in Maze's demiplane: under everyone
+const STACK_DOWN := 1    # unconscious
+const STACK_UP := 2
+const STACK_ABOVE := 3   # a rider over its mount, a Rope Trick ghost over whoever stands below
+
+func _stack_rank(c: Dictionary) -> int:
+	var eng: CombatEngine = Session.vengine
+	if c.get("dead", false) or c.get("death", {}).get("dead", false) or (eng != null and eng.in_maze(c)):
+		return STACK_BODY
+	if eng != null and (c.has("mount") or eng.in_rope(c)):
+		return STACK_ABOVE
+	if eng != null and (eng.has_cond(c, "unconscious") or (int(c.get("hp", 1)) <= 0 and not eng.beyond_death(c))):
+		return STACK_DOWN
+	return STACK_UP
+
+## Tokens are drawn in child order: bodies first, then the unconscious, the standing, and riders last.
+## (Child order rather than z_index, so hit effects and numbers still draw over every token.)
+func _stack_tokens() -> void:
+	var by_rank: Array = [[], [], [], []]
+	for tk in tokens_root.get_children():
+		if not tk.is_queued_for_deletion():
+			by_rank[_stack_rank(tk.data)].append(tk)
+	for group in by_rank:
+		for tk in group:
+			tokens_root.move_child(tk, -1)
 
 ## Fog of war for this screen. Players see what their side (or, with vision not shared, their own
 ## characters) can see; the DM sees everything, with the party's blind spots shaded, unless previewing.
@@ -2795,17 +2822,20 @@ func _center_at(p) -> Vector2:
 		return tk.center()
 	return Vector2(Vector2i(Vector2(p))) * CELL + Vector2(CELL, CELL) * 0.5
 
-## The token in cell `p`: whoever stands there, or failing that someone in a Rope Trick above it.
+## The token in cell `p`, for effects aimed at that square: whoever is standing there before a rider, a ghost
+## up a rope, someone unconscious, and last of all a body.
 func _token_at(p):
 	var cell = Vector2i(Vector2(p))
-	var roped = null
+	var best = null
+	var best_want := -1
+	const WANT := [0, 1, 3, 2]   # by stack rank: standing first, then above, down, body
 	for c in Session.vstate.combatants.values():
 		if Vector2i(Vector2(c.pos)) == cell and tokens.has(c.id):
-			if not Session.vengine.in_rope(c):
-				return tokens[c.id]
-			if roped == null:
-				roped = tokens[c.id]
-	return roped
+			var want: int = WANT[_stack_rank(c)]
+			if want > best_want:
+				best_want = want
+				best = tokens[c.id]
+	return best
 
 ## Where a creature's token sits. Creatures up in a Rope Trick space are drawn half-size,
 ## stacked two abreast from the rope's cell upwards.
@@ -2847,7 +2877,28 @@ func _creature_at_pointer(cell: Vector2i) -> Dictionary:
 			if Rect2(tk.position, Vector2.ONE * tk.cells() * CELL * tk.scale.x).has_point(mp) and _seen(c):
 				return c
 	var o: Dictionary = eng.creature_at(cell)
+	# Someone on their feet before someone unconscious, should they share the square.
+	if not o.is_empty() and _stack_rank(o) == STACK_DOWN:
+		for q in Session.vstate.combatants.values():
+			if _stack_rank(q) == STACK_UP and eng.alive(q) and cell in eng.occupied_cells(q) and _seen(q):
+				return q
 	return o if _seen(o) else {}
+
+## Who action `a` would pick in `cell`. Raising the dead (Revivify and the like) picks the body there, even with
+## someone standing on it; everything else picks the living (_creature_at_pointer never finds a body).
+func _target_at(cell: Vector2i, a: Dictionary) -> Dictionary:
+	if str(a.get("target", "")) == "ally_dead":
+		var eng: CombatEngine = Session.vengine
+		var body := {}
+		for q in Session.vstate.combatants.values():
+			if q.get("death", {}).get("dead", false) and cell in eng.occupied_cells(q) and _seen(q):
+				# Two bodies in one square: the one this action can actually raise.
+				if _valid_target(eng.C(control_cid), a, q):
+					return q
+				body = q
+		if not body.is_empty():
+			return body
+	return _creature_at_pointer(cell)
 
 ## Draws an fx event. style is the event's sound name ("sword", "bow", "fire"...), which picks the look.
 ## Returns how long to wait before the next event (a projectile's flight time).
@@ -5150,7 +5201,7 @@ func _preview_at_in(cell: Vector2i) -> void:
 			else:
 				_show_tip("[color=#ff9c8f]Out of reach[/color]: %s reaches %d ft" % [_bb(a.name), int(a.range)], UIKit.BAD)
 		else:
-			var o = _creature_at_pointer(cell)
+			var o = _target_at(cell, a)
 			if not o.is_empty():
 				if _valid_target(c, a, o):
 					_show_tip(_target_tip(c, a, o))
@@ -6461,7 +6512,7 @@ func _target_click(cell: Vector2i) -> void:
 		Sfx.play("click", 0.0)
 		_send_action(a, {"cell": cell, "targets": []})
 		return
-	var o = _creature_at_pointer(cell)
+	var o = _target_at(cell, a)
 	if o.is_empty() or not _valid_target(c, a, o):
 		Sfx.play("error", 0.0)
 		_flash("Not a valid target.")

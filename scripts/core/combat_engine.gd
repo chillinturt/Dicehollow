@@ -864,7 +864,8 @@ func _death_save(c: Dictionary) -> void:
 		dbonus -= int(Dice.roll(str(dexp)).total)
 	var drr: Dictionary = Dice.roll_d20(1 if dadv else 0, c.tags.has("halfling_lucky"))
 	var r: int = int(drr.roll)
-	if r == 20:
+	# While it can't breathe a natural 20 gives no hit point (PHB p.183); it only counts as a success.
+	if r == 20 and not has_tag(c, "suffocating"):
 		c.hp = 1
 		c.death = {"s": 0, "f": 0, "stable": false, "dead": false}
 		dice_event(c.id, "Death save", d20_faces(drr), 0, 20, "SUCCESS")
@@ -883,7 +884,7 @@ func _death_save(c: Dictionary) -> void:
 	log_line("%s makes a death saving throw: %d%s (successes %d, failures %d)" % [nm(c), r, "" if dbonus == 0 else " %+d = %d" % [dbonus, r + dbonus], c.death.s, c.death.f])
 	if c.death.f >= 3:
 		_kill(c, "failed death saves")
-	elif c.death.s >= 3:
+	elif c.death.s >= 3 and not has_tag(c, "suffocating"):
 		make_stable(c)
 		log_line("%s is now stable." % nm(c))
 	# Defy Death (Undying 6th): a successful death save restores 1d8 + CON hit points (once per long rest).
