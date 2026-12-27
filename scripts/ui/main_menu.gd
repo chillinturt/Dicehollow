@@ -387,6 +387,18 @@ func _show_options() -> void:
 	var tex := UIKit.check("Textured ground on the map (turn off on a slow phone)", TerrainArt.enabled(), func(on): TerrainArt.set_enabled(on))
 	tex.name = "TexturedGround"
 	right.add_child(tex)
+	var save_ui := func(key: String, v):
+		var c3 := ConfigFile.new()
+		c3.load("user://settings.cfg")
+		c3.set_value("ui", key, v)
+		c3.save("user://settings.cfg")
+	var three := UIKit.check("Show the map in 3D" + (" (☰ View changes it during a game)" if OS.has_feature("mobile") else " (V changes it during a game)"), bool(cfg.get_value("ui", "view_3d", false)), func(on): save_ui.call("view_3d", on))
+	three.name = "View3D"
+	right.add_child(three)
+	var q3 := UIKit.option([[-1, "Automatic"], [0, "Low (fastest)"], [1, "Medium"], [2, "High (shadows)"]], int(cfg.get_value("ui", "view_quality", -1)), func(v): save_ui.call("view_quality", int(v)))
+	q3.name = "Quality3D"
+	q3.tooltip_text = "Automatic starts at High on a computer and Low on a phone, and draws more simply by itself when frames are slow."
+	_form_row(right, "3D quality", q3)
 	right.add_child(UIKit.check("Beginner tips (the turn guide and one-line hints)", bool(cfg.get_value("ui", "tips", true)), func(on):
 		var c := ConfigFile.new()
 		c.load("user://settings.cfg")
@@ -424,6 +436,8 @@ func _show_credits() -> void:
 	para.call("Built with the Godot Engine (MIT licence, godotengine.org).", 14)
 	para.call("Art, music and sound", 18, UIKit.GOLD)
 	para.call("Every map texture, token, prop, sound effect, music loop and ambient sound is drawn or synthesised by the game's own code at run time. There are no image or audio files.", 14)
+	para.call("3D models", 18, UIKit.GOLD)
+	para.call("Most of the 3D view is built by the game's code too. 39 of its models (furniture, barrels, crates and other small things) are made from five free kits by Kay Lousberg (KayKit, kaylousberg.com): Dungeon Remastered, Halloween Bits, Medieval Hexagon Pack, Furniture Bits and Restaurant Bits. All five are CC0 1.0, public domain. Thank you, Kay.", 14)
 	para.call("Fonts", 18, UIKit.GOLD)
 	for f in CREDIT_FONTS:
 		para.call("%s: %s" % [f[0], f[1]], 14)

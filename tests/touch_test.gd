@@ -29,25 +29,25 @@ func _ready() -> void:
 	b.selected_cid = pc.id
 	b._refresh_ui()
 	await _frames(2)
-	b.cam.position = Vector2(10.5, 10.5) * b.CELL
-	b.cam.zoom = Vector2.ONE
+	b.stage.cam.position = Vector2(10.5, 10.5) * b.stage.CELL
+	b.stage.cam.zoom = Vector2.ONE
 	await _frames(2)
 
 	# == pan: one finger drags the map; nobody moves.
 	var start := _screen_of(Vector2i(12, 10))
-	var cam0: Vector2 = b.cam.position
+	var cam0: Vector2 = b.stage.cam.position
 	_touch(0, start, true)
 	check(b.touches.size() == 1, "a finger on the map reaches the map")
 	for i in 10:
 		_drag(0, start + Vector2(-10 * (i + 1), 0), Vector2(-10, 0))
 	_touch(0, start + Vector2(-100, 0), false)
 	await _frames(2)
-	check(absf(b.cam.position.x - (cam0.x + 100.0)) < 1.0, "dragging 100 px left pans the camera 100 px (%.1f)" % (b.cam.position.x - cam0.x))
+	check(absf(b.stage.cam.position.x - (cam0.x + 100.0)) < 1.0, "dragging 100 px left pans the camera 100 px (%.1f)" % (b.stage.cam.position.x - cam0.x))
 	check(Session.engine.C(pc.id).pos == Vector2i(10, 10), "a drag doesn't move the character")
 	check(b.touches.is_empty(), "lifted finger forgotten")
 
 	# == small wobble still counts as a tap (out of combat: walks straight there).
-	b.cam.position = Vector2(10.5, 10.5) * b.CELL
+	b.stage.cam.position = Vector2(10.5, 10.5) * b.stage.CELL
 	await _frames(2)
 	var dest := Vector2i(12, 10)
 	var p := _screen_of(dest)
@@ -58,11 +58,11 @@ func _ready() -> void:
 	check(Session.engine.C(pc.id).pos == dest, "a tap (with a little wobble) walks there out of combat (at %s)" % str(Session.engine.C(pc.id).pos))
 
 	# == pinch: two fingers spread apart zoom in around the point between them.
-	b.cam.zoom = Vector2.ONE * 0.6
+	b.stage.cam.zoom = Vector2.ONE * 0.6
 	await _frames(2)
 	var mid := _screen_of(Vector2i(13, 11))
-	var world_mid: Vector2 = b._screen_to_world(mid)
-	var z0: float = b.cam.zoom.x
+	var world_mid: Vector2 = b.stage.screen_to_world(mid)
+	var z0: float = b.stage.cam.zoom.x
 	_touch(0, mid + Vector2(-40, 0), true)
 	_touch(1, mid + Vector2(40, 0), true)
 	for i in 8:
@@ -72,13 +72,13 @@ func _ready() -> void:
 	_touch(0, mid + Vector2(-120, 0), false)
 	_touch(1, mid + Vector2(120, 0), false)
 	await _frames(2)
-	check(absf(b.cam.zoom.x - z0 * 3.0) < 0.01, "spreading two fingers 80 -> 240 px zooms in (%.2f -> %.2f)" % [z0, b.cam.zoom.x])
-	check(b._screen_to_world(mid).distance_to(world_mid) < 2.0, "the point between the fingers stays put (%s vs %s)" % [b._screen_to_world(mid), world_mid])
+	check(absf(b.stage.cam.zoom.x - z0 * 3.0) < 0.01, "spreading two fingers 80 -> 240 px zooms in (%.2f -> %.2f)" % [z0, b.stage.cam.zoom.x])
+	check(b.stage.screen_to_world(mid).distance_to(world_mid) < 2.0, "the point between the fingers stays put (%s vs %s)" % [b.stage.screen_to_world(mid), world_mid])
 	check(Session.engine.C(pc.id).pos == dest, "a pinch never taps")
 
 	# == a fight: moving takes two taps on the same square.
-	b.cam.zoom = Vector2.ONE
-	b.cam.position = Vector2(12.5, 10.5) * b.CELL
+	b.stage.cam.zoom = Vector2.ONE
+	b.stage.cam.position = Vector2(12.5, 10.5) * b.stage.CELL
 	Session.request({"type": "dm_start_combat"})
 	for i in 10:
 		var cur = Session.engine.current()
@@ -93,7 +93,7 @@ func _ready() -> void:
 	_tap(_screen_of(to))
 	await _frames(2)
 	check(Session.engine.C(pc.id).pos == from, "first tap in a fight only previews the move")
-	check(b.map_view.hover == to and not b.map_view.path_cells.is_empty(), "…and shows the path")
+	check(b.stage.marks.hover == to and not b.stage.marks.path_cells.is_empty(), "…and shows the path")
 	_tap(_screen_of(to))
 	await _frames(2)
 	check(Session.engine.C(pc.id).pos == to, "second tap on the same square moves (at %s)" % str(Session.engine.C(pc.id).pos))
@@ -142,7 +142,7 @@ func _ready() -> void:
 	var mo: Rect2 = b.move_ok_btn.get_global_rect()
 	var cell_sp: Vector2 = _screen_of(to2)
 	check(mo.position.y + mo.size.y <= cell_sp.y and absf(mo.get_center().x - cell_sp.x) < 4.0, "…just above the square (%s, square at %s)" % [_r(mo), cell_sp])
-	b.cam.position += Vector2(64, 0)
+	b.stage.cam.position += Vector2(64, 0)
 	await _frames(2)
 	check(absf(b.move_ok_btn.get_global_rect().get_center().x - _screen_of(to2).x) < 4.0, "…and it follows the map when it pans")
 	b.move_ok_btn.pressed.emit()
@@ -425,7 +425,7 @@ func _frames(n: int) -> void:
 		await get_tree().process_frame
 
 func _screen_of(cell: Vector2i) -> Vector2:
-	return b.get_canvas_transform() * ((Vector2(cell) + Vector2(0.5, 0.5)) * b.CELL)
+	return b.get_canvas_transform() * ((Vector2(cell) + Vector2(0.5, 0.5)) * b.stage.CELL)
 
 func _touch(idx: int, pos: Vector2, down: bool) -> void:
 	var e := InputEventScreenTouch.new()

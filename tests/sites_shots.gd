@@ -85,8 +85,8 @@ func _ready() -> void:
 		b.selected_cid = hero.id
 		b._refresh_ui()
 		var mid: Vector2i = Vector2i(Sites.center(site)) - Vector2i(int(st.stream.ox), int(st.stream.oy))
-		b.cam.zoom = Vector2(1.0, 1.0)
-		b.cam.position = (Vector2(mid) + Vector2(0.5, 0.5)) * b.CELL + Vector2(180, 60) / b.cam.zoom
+		b.stage.cam.zoom = Vector2(1.0, 1.0)
+		b.stage.cam.position = (Vector2(mid) + Vector2(0.5, 0.5)) * b.stage.CELL + Vector2(180, 60) / b.stage.cam.zoom
 		await _snap("site_%s" % kind, 1.0)
 		var thing := str(Sites.KINDS[kind].get("obj", ""))
 		if thing in ["shrine", "toll_post"]:
@@ -111,7 +111,7 @@ func _ready() -> void:
 					for i in pcs.size():
 						pcs[i].pos = _open_near(st, best + Vector2i(i % 2, i / 2)) if i > 0 else best
 					Session._broadcast([])
-					b.cam.position = (Vector2(o.pos) + Vector2(0.5, 3.5)) * b.CELL + Vector2(180, 60) / b.cam.zoom
+					b.stage.cam.position = (Vector2(o.pos) + Vector2(0.5, 3.5)) * b.stage.CELL + Vector2(180, 60) / b.stage.cam.zoom
 					await _snap("site_toll_hailed", 0.6)
 				b._refresh_ui()
 				b._open_talk(hero.id, str(o.nid))

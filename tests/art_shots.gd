@@ -90,7 +90,7 @@ func _timing() -> void:
 		var t := Time.get_ticks_usec()
 		var n := 20
 		for i in n:
-			mv.hover = Vector2i(i, i)
+			mv.marks.hover = Vector2i(i, i)
 			mv.queue_redraw()
 			await RenderingServer.frame_post_draw
 		var per := (Time.get_ticks_usec() - t) / 1000.0 / n

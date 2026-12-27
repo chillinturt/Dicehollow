@@ -896,6 +896,10 @@ static func _fill(eng: EngineBase, st: Dictionary, r: Rect2i, out: Dictionary) -
 							obj[k] = o[k]
 					if MapObjects.kind(obj).get("npc", false):
 						Quests.clean_npc_into(obj, o)
+					# Glowing fungus, crystals, lava and flowers keep their own light (5 ft bright + 15 ft dim), their
+					# name, and stay part of the picture; without this they became 20/20 ft lanterns.
+					if MapObjects.is_lamp(obj):
+						MapObjects.clean_lamp_into(obj, o)
 				# The chunk already gave the cell its terrain; place() would read it back as "under".
 				obj.id = eng.new_id("o")
 				MapObjects.list(s).append(obj)

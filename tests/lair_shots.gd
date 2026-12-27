@@ -87,14 +87,14 @@ func _ready() -> void:
 		b._refresh_ui()
 		# Look at the middle of the lair, zoomed out to take it all in.
 		var mid: Vector2i = Rect2i(l.rect).get_center() - Vector2i(int(st.stream.ox), int(st.stream.oy))
-		b.cam.zoom = Vector2(0.42, 0.42) if int(l.n) >= 3 else (Vector2(0.6, 0.6) if int(l.n) == 2 else Vector2(0.9, 0.9))
-		b.cam.position = (Vector2(mid) + Vector2(0.5, 0.5)) * b.CELL + Vector2(180, 60) / b.cam.zoom
+		b.stage.cam.zoom = Vector2(0.42, 0.42) if int(l.n) >= 3 else (Vector2(0.6, 0.6) if int(l.n) == 2 else Vector2(0.9, 0.9))
+		b.stage.cam.position = (Vector2(mid) + Vector2(0.5, 0.5)) * b.stage.CELL + Vector2(180, 60) / b.stage.cam.zoom
 		await _snap("lair_%s" % kind, 1.0)
 		if kind == "fortress":
 			# Close up on the gate and the slits beside it.
-			b.cam.zoom = Vector2(1.0, 1.0)
+			b.stage.cam.zoom = Vector2(1.0, 1.0)
 			var gw: Vector2i = Rect2i(l.rect).position + gate[0] + gate[1] * 5 - Vector2i(int(st.stream.ox), int(st.stream.oy))
-			b.cam.position = (Vector2(gw) + Vector2(0.5, 0.5)) * b.CELL + Vector2(180, 60) / b.cam.zoom
+			b.stage.cam.position = (Vector2(gw) + Vector2(0.5, 0.5)) * b.stage.CELL + Vector2(180, 60) / b.stage.cam.zoom
 			await _snap("lair_fortress_gate", 0.8)
 		if first:
 			first = false

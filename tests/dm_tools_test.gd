@@ -249,7 +249,7 @@ func _ready() -> void:
 	add_child(scene)
 	await get_tree().process_frame
 	var hidden_id: String = Session.state.reserve.keys()[0]
-	check(scene.tokens.has(hidden_id), "the DM sees a ghost token for a hidden monster")
+	check(scene.stage.tokens.has(hidden_id), "the DM sees a ghost token for a hidden monster")
 	scene._select_team("enemy")
 	check(scene._selection().size() == 1, "Select enemies picks the visible enemy")
 	scene._on_left_click(Vector2i(10, 4), false, true)

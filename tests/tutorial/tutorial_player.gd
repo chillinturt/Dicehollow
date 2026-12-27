@@ -46,8 +46,8 @@ func _tab(tabs: TabContainer, title: String) -> void:
 ## The screen rect of a map square.
 func _cell_rect(cell: Vector2i, grow := 0.0) -> Rect2:
 	var xf: Transform2D = b.get_viewport().get_canvas_transform()
-	var a: Vector2 = xf * (Vector2(cell) * b.CELL)
-	var z: Vector2 = xf * (Vector2(cell + Vector2i.ONE) * b.CELL)
+	var a: Vector2 = xf * (Vector2(cell) * b.stage.CELL)
+	var z: Vector2 = xf * (Vector2(cell + Vector2i.ONE) * b.stage.CELL)
 	return Rect2(a, z - a).grow(grow)
 
 func _mine() -> Dictionary:

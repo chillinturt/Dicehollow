@@ -17,7 +17,7 @@ func _hover(b, c: Dictionary) -> void:
 	await _hover_cell(b, Vector2i(Vector2(c.pos)))
 
 func _hover_cell(b, cell: Vector2i) -> void:
-	var world: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * b.CELL
+	var world: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * b.stage.CELL
 	var screen: Vector2 = b.get_viewport().get_canvas_transform() * world
 	get_viewport().warp_mouse(screen)
 	await get_tree().process_frame

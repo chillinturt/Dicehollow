@@ -48,14 +48,14 @@ func _ready() -> void:
 		m.erase("report")
 		Session.request({"type": "dm_load_map", "map": m})
 		await get_tree().process_frame
-		b.cam.position = Vector2(m.w, m.h) * 32 + Vector2(160, 40)
-		b.cam.zoom = Vector2.ONE * (0.42 if m.w > 40 else 0.62)
+		b.stage.cam.position = Vector2(m.w, m.h) * 32 + Vector2(160, 40)
+		b.stage.cam.zoom = Vector2.ONE * (0.42 if m.w > 40 else 0.62)
 		await _snap(e[0])
 	# A close look at the tavern furniture.
 	var tv := MapGenerator.generate({"terrain": "indoor", "interior": "tavern", "seed": 4, "w": 30, "h": 20, "include_monsters": false})
 	tv.erase("report")
 	Session.request({"type": "dm_load_map", "map": tv})
-	b.cam.position = Vector2(10, 10) * 64
-	b.cam.zoom = Vector2.ONE * 1.1
+	b.stage.cam.position = Vector2(10, 10) * 64
+	b.stage.cam.zoom = Vector2.ONE * 1.1
 	await _snap("tavern_close")
 	get_tree().quit()

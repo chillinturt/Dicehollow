@@ -2,6 +2,7 @@ extends Node2D
 ## Draws the battle grid: floor, walls, terrain, spell zones, spawn points and interaction highlights.
 
 const CELL := 64
+const MapMarks := preload("res://scripts/ui/map_marks.gd")
 
 const THEMES := {
 	"stone": {"floor_a": Color("#3b3646"), "floor_b": Color("#37323f"), "wall": Color("#17141d"), "wall_top": Color("#5a5168"), "grid": Color(1, 1, 1, 0.06)},
@@ -23,29 +24,9 @@ const THEME_CHOICES := [["stone", "Theme: Dungeon stone"], ["cave", "Theme: Cave
 	["village", "Theme: Village"], ["dwarfhold", "Theme: Dwarven hold"], ["glade", "Theme: Elven glade"], ["beach", "Theme: Coast"]]
 
 var state: Dictionary = {}
-var reach_cells: Array = []   # squares tinted as in reach (where the mover can stop; a Spiritual Weapon's flight)
-var path_cells: Array = []
-var area_cells: Array = []
-var area_color := Color(1, 0.5, 0.2)
-## The hovered move path leaves an enemy's reach (an opportunity attack): drawn in red.
-var path_danger := false
-var target_cells: Array = []
-## Cells of objects (MapObjects) the aimed action can be used on: outlined in gold.
-var object_cells: Array = []
-## Things the creature being played can use from where it stands: a soft gold frame (polish chat 5). use_hover: the
-## one under the pointer, framed brighter.
-var usable_cells: Array = []
-var use_hover := Vector2i(-1, -1)
-var range_center := Vector2.ZERO
-var range_ft := 0
-const NO_CORNER := Vector2i(-99999, -99999)
-## A point-aimed sphere's grid intersection (the top-left corner of this square), marked while aiming.
-var aim_corner := NO_CORNER
-var range_side := 1  # squares across the creature the range is measured from
-var hover := Vector2i(-1, -1)
-var show_spawns := false
-## Place names (taverns, shops, the town) drawn over the map.
-var show_labels := true
+## What the battle screen marks on the map (range, path, area, hover, ruler...; see MapMarks). The map stage
+## hands its own in, so the battle screen and this view share one; a view on its own keeps this empty one.
+var marks: MapMarks = MapMarks.new()
 ## Fog of war (a Fog.view_for result; {} = none). fog_dm: the DM sees through it, only shaded.
 var fog: Dictionary = {}
 var fog_dm := false
@@ -62,8 +43,6 @@ var bg_alpha := 1.0
 var bg_preview: Array = []
 var align_box := Rect2()
 const HANDLE := 9.0
-## The ruler (R): [from, to] cells, or empty. Distances as the game moves: every square 5 ft, diagonals too.
-var ruler: Array = []
 ## Pings on the map: [{"cell", "color", "who", "t"}], each shown for PING_TIME seconds.
 var pings: Array = []
 const PING_TIME := 2.4
@@ -71,15 +50,12 @@ const PING_TIME := 2.4
 var shared_rulers: Dictionary = {}
 const SHARED_RULER_TIME := 4.0
 
-## The line being drawn right now (map squares) and its colour (battle "draw" mode).
 ## World generation 4 (Adventure.height_at): slope light per cell (-1 shadow .. 1 lit, from the north-west) and the
 ## sides where the ground drops 10 ft or more (bits 1 east, 2 south, 4 west, 8 north), for the map in play.
 var _h_key := 0
 var _h_shade := PackedFloat32Array()
 var _h_drop := PackedByteArray()
 const SHADE_MAX := 0.16   # strongest slope tint (kept light: phones draw it too)
-var draft := PackedVector2Array()
-var draft_color := Color("#ffd166")
 
 ## Textured ground (TerrainArt + ground.gdshader): a child drawn behind this node's own drawing, one quad for the
 ## whole map. Rebuilt only when the cells, ground, theme or free-standing props change (_ground_key).
@@ -206,11 +182,11 @@ func _draw_drawings(ci: CanvasItem) -> void:
 			pv.append(Vector2(float(pts[i]), float(pts[i + 1])) * CELL)
 		var cs := str(l.get("col", "#ffd166"))
 		ci.draw_polyline(pv, Color(Color(cs) if Color.html_is_valid(cs) else Color("#ffd166"), 0.9), float(l.get("w", 3)), true)
-	if draft.size() >= 2:
+	if marks.draft.size() >= 2:
 		var dv := PackedVector2Array()
-		for p in draft:
+		for p in marks.draft:
 			dv.append(p * CELL)
-		ci.draw_polyline(dv, Color(draft_color, 0.9), 3.0, true)
+		ci.draw_polyline(dv, Color(marks.draft_color, 0.9), 3.0, true)
 
 func add_ping(cell: Vector2i, col: Color, who: String) -> void:
 	pings.append({"cell": cell, "color": col, "who": who, "t": 0.0})
@@ -271,8 +247,8 @@ static func ruler_feet(a: Vector2i, b: Vector2i) -> int:
 	return maxi(absi(a.x - b.x), absi(a.y - b.y)) * 5
 
 func _draw_ruler(ci: CanvasItem) -> void:
-	if ruler.size() >= 2:
-		_draw_one_ruler(ci, ruler[0], ruler[1], Color("#ffd166"), "", 1.0)
+	if marks.ruler.size() >= 2:
+		_draw_one_ruler(ci, marks.ruler[0], marks.ruler[1], Color("#ffd166"), "", 1.0)
 	for k in shared_rulers:
 		var r: Dictionary = shared_rulers[k]
 		var fade := clampf((SHARED_RULER_TIME - float(r.t)) / 0.5, 0.0, 1.0)
@@ -590,7 +566,7 @@ func _draw_mid(ci: CanvasItem) -> void:
 				ci.draw_rect(ar, Color(col2, 0.07))
 				ci.draw_rect(ar, Color(col2, 0.5), false, 2)
 	_draw_npcs(ci)
-	if show_labels:
+	if marks.show_labels:
 		MapDecor.draw_labels(ci, state.get("labels", []), Vector2.ZERO, CELL)
 
 ## Light and fog, drawn on the shade layer `ci` (records what it was drawn from, see redraw_changed).
@@ -610,50 +586,52 @@ func _draw_overlay(ci: CanvasItem) -> void:
 		return
 	var w: int = state.w
 	var h: int = state.h
-	if show_spawns:
+	if marks.show_spawns:
 		for p in state.get("spawns", []):
 			var r2 = cell_rect(p)
 			ci.draw_rect(r2.grow(-6), Color(0.3, 0.7, 1, 0.25))
 			ci.draw_string(ThemeDB.fallback_font, r2.position + Vector2(10, 38), "START", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(0.6, 0.85, 1))
 	# Movement range.
-	for p in reach_cells:
+	for p in marks.reach_cells:
 		ci.draw_rect(cell_rect(p).grow(-2), Color(0.35, 0.65, 1.0, 0.13))
 	# Weapon/spell range: diagonals count 5 ft, so everything within range is a square around the creature.
-	if range_ft > 0:
-		var half: float = (range_ft / 5.0 + range_side * 0.5) * CELL
-		ci.draw_rect(Rect2(range_center - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 0.85, 0.4, 0.45), false, 2)
-	for p in target_cells:
+	if marks.range_ft > 0:
+		var half: float = (marks.range_ft / 5.0 + marks.range_side * 0.5) * CELL
+		ci.draw_rect(Rect2(marks.range_center * CELL - Vector2(half, half), Vector2(half, half) * 2.0), Color(1, 0.85, 0.4, 0.45), false, 2)
+	for p in marks.target_cells:
 		ci.draw_rect(cell_rect(p).grow(-3), Color(1, 0.3, 0.25, 0.22))
-	if aim_corner != NO_CORNER and not area_cells.is_empty():
-		var ac := Vector2(aim_corner) * CELL
+	if marks.aim_corner != MapMarks.NO_CORNER and not marks.area_cells.is_empty():
+		var ac := Vector2(marks.aim_corner) * CELL
 		ci.draw_circle(ac, 7.0, Color(0, 0, 0, 0.55))
 		ci.draw_circle(ac, 5.0, Color(1, 0.75, 0.35, 0.95))
 		ci.draw_line(ac - Vector2(12, 0), ac + Vector2(12, 0), Color(1, 0.85, 0.5, 0.8), 1.5)
 		ci.draw_line(ac - Vector2(0, 12), ac + Vector2(0, 12), Color(1, 0.85, 0.5, 0.8), 1.5)
 	# Things in reach to use, and the one under the pointer.
-	for p in usable_cells:
-		if p != use_hover:
+	for p in marks.usable_cells:
+		if p != marks.use_hover:
 			var ur := cell_rect(p).grow(-3)
 			ci.draw_rect(ur, Color(1, 0.85, 0.45, 0.07))
 			ci.draw_rect(ur, Color(1, 0.85, 0.45, 0.5), false, 2)
-	if use_hover.x >= 0:
-		var hr := cell_rect(use_hover).grow(-2)
+	if marks.use_hover.x >= 0:
+		var hr := cell_rect(marks.use_hover).grow(-2)
 		ci.draw_rect(hr.grow(3), Color(1, 0.85, 0.45, 0.12), false, 5)
 		ci.draw_rect(hr, Color(1, 0.88, 0.5, 0.16))
 		ci.draw_rect(hr, Color(1, 0.88, 0.5, 0.95), false, 3)
 	# Objects the action being aimed can be used on.
-	for p in object_cells:
+	for p in marks.object_cells:
 		ci.draw_rect(cell_rect(p).grow(-4), Color(1, 0.82, 0.4, 0.85), false, 3)
-	for p in area_cells:
+	var area_color: Color = marks.area_color
+	for p in marks.area_cells:
 		ci.draw_rect(cell_rect(p), Color(area_color, 0.32))
 		ci.draw_rect(cell_rect(p), Color(area_color, 0.6), false, 1)
-	if path_cells.size() > 1:
+	if marks.path_cells.size() > 1:
 		var pts = PackedVector2Array()
-		for p in path_cells:
+		for p in marks.path_cells:
 			pts.append(Vector2(p) * CELL + Vector2(CELL, CELL) * 0.5)
-		var pc := Color(1, 0.4, 0.35) if path_danger else Color(1, 0.9, 0.5)
+		var pc := Color(1, 0.4, 0.35) if marks.path_danger else Color(1, 0.9, 0.5)
 		ci.draw_polyline(pts, Color(pc, 0.85), 4, true)
 		ci.draw_circle(pts[pts.size() - 1], 8, pc)
+	var hover: Vector2i = marks.hover
 	if hover.x >= 0 and hover.x < w and hover.y >= 0 and hover.y < h:
 		ci.draw_rect(cell_rect(hover), Color(1, 1, 1, 0.5), false, 2)
 	_draw_drawings(ci)

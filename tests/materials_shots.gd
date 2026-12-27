@@ -33,7 +33,7 @@ func _ready() -> void:
 	b._refresh_ui()
 	b._center_on(hero.id)
 	await _snap("materials_objects", 0.8)
-	var world: Vector2 = (Vector2(2, 4) + Vector2(0.5, 0.5)) * b.CELL
+	var world: Vector2 = (Vector2(2, 4) + Vector2(0.5, 0.5)) * b.stage.CELL
 	get_viewport().warp_mouse(b.get_viewport().get_canvas_transform() * world)
 	await get_tree().process_frame
 	await _snap("materials_forge_tip", 0.6)

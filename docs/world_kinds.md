@@ -1,6 +1,6 @@
 # World kinds: everything the Adventure world can put on the map
 
-This is the input list for a 3D view. It lists every kind of square, ground, object, prop, landmark and seasonal look that world generation (up to generation 9) can make, with its size in squares and a height. A 3D view needs a model or material for each entry. Rules never depend on the look: two maps that look different but have the same cells play the same.
+This is the input list for a 3D view. It lists every kind of square, ground, object, prop, landmark and seasonal look that world generation (up to generation 9) can make, with its size in squares and a height. A 3D view needs a model or material for each entry. Rules never depend on the look: two maps that look different but have the same cells play the same. The models of the objects and props (sections 5 and 6) are in `scripts/ui/props_3d.gd`; `tests/props3d_test` fails when a kind has none.
 
 **Scale.** 1 square = 5 ft. A chunk is 20 × 20 squares; a region is 4 × 4 chunks (80 × 80 squares, 400 ft). Heights are in feet above the square's ground.
 
@@ -156,7 +156,7 @@ Each landmark is planned whole over 2 × 2 chunks (40 × 40 squares, 200 × 200 
 | waterfall | Great waterfall | 40 × 40 | 220 ft | a cliff along the north (WALL) with the fall pouring down it (WATER) into a plunge pool 16 squares across (WATER, deep in the middle: G_DEEP) ringed with sand (G_SAND) and boulders, a stream south, spray at the cliff's foot, a ledge path up the west end |
 | colossus | Fallen colossus | 40 × 40 | 35 ft (lying on its back) | a giant stone figure lying broken: head (with a face looking up), chest, arms and a leg as WALL blocks of G_FLAG, rubble (DIFFICULT) all about, a few standing pillars |
 
-Each landmark has its name written on the map. A minor site of a kind that suits it stands in a chunk beside it.
+Each landmark has its name written on the map. A minor site of a kind that suits it stands in a chunk beside it. The 3D view draws each at its full height (`scripts/ui/landmarks_3d.gd`).
 
 ## 9. Seasons on the ground
 

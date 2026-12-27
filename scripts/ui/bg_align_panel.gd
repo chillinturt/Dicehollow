@@ -12,7 +12,7 @@ extends DialogPanel
 ## Every change is a dm_bg_rect request (so it works backstage too); Done (or closing) sends the last one as
 ## final, which also re-makes the stored picture at the right resolution for the placement.
 
-var battle   # the battle screen: map_view, cam, get_global_mouse_position()
+var stage   # the flat map stage (MapStage2D): map_view, cam, get_global_mouse_position()
 var key := ""
 var img_size := Vector2.ONE   # the picture as imported, in pixels (what the numbers here refer to)
 var rect: Array = []          # where it sits, in squares
@@ -42,9 +42,9 @@ var offx_spin: SpinBox
 var offy_spin: SpinBox
 var find_lbl: Label
 
-func _init(b) -> void:
+func _init(s) -> void:
 	super("📐 Align grid", Vector2(430, 700))
-	battle = b
+	stage = s
 	key = str(Session.vstate.get("bg", ""))
 	img_size = CharacterStore.bg_source_size(key)
 	if img_size.x < 1 or img_size.y < 1:
@@ -59,9 +59,9 @@ func _ready() -> void:
 	var vp := get_viewport_rect().size
 	position = Vector2(vp.x - size.x - 12, 64)
 	_clamp()
-	battle.map_view.aligning = true
-	battle.map_view.bg_alpha = alpha_slider.value
-	battle.map_view.queue_redraw()
+	stage.map_view.aligning = true
+	stage.map_view.bg_alpha = alpha_slider.value
+	stage.map_view.queue_redraw()
 
 func _build() -> void:
 	var sc := ScrollContainer.new()
@@ -83,8 +83,8 @@ func _build() -> void:
 	alpha_slider.custom_minimum_size = Vector2(120, 0)
 	alpha_slider.tooltip_text = "See the game grid through the picture while you line it up (players always see it solid)"
 	alpha_slider.value_changed.connect(func(x):
-		battle.map_view.bg_alpha = x
-		battle.map_view.queue_redraw())
+		stage.map_view.bg_alpha = x
+		stage.map_view.queue_redraw())
 	UIKit.expand(alpha_slider)
 	ar.add_child(alpha_slider)
 	v.add_child(ar)
@@ -199,14 +199,14 @@ func sync_from_state() -> void:
 		key = nk
 		img_size = CharacterStore.bg_source_size(key)
 	rect = BgAlign.to_array(BgAlign.effective_rect(Session.vstate))
-	battle.map_view.bg_preview = []
+	stage.map_view.bg_preview = []
 	_fill()
 
 func _send(extra := {}) -> void:
 	var req := {"type": "dm_bg_rect", "rect": rect.duplicate()}
 	req.merge(extra, true)
-	battle.map_view.bg_preview = rect.duplicate()
-	battle.map_view.queue_redraw()
+	stage.map_view.bg_preview = rect.duplicate()
+	stage.map_view.queue_redraw()
 	Session.request(req)
 	_fill()
 
@@ -241,7 +241,7 @@ func _apply_box() -> void:
 		rect = BgAlign.rect_from_box(img_size, box_img, sq)
 	box_img = Rect2()
 	box_apply.disabled = true
-	battle.map_view.align_box = Rect2()
+	stage.map_view.align_box = Rect2()
 	_send()
 
 func _from_fields() -> void:
@@ -260,7 +260,7 @@ func _crop() -> void:
 func _reset() -> void:
 	rect = [0.0, 0.0, float(Session.vstate.w), float(Session.vstate.h)]
 	Session.request({"type": "dm_bg_rect", "rect": []})
-	battle.map_view.bg_preview = []
+	stage.map_view.bg_preview = []
 	_fill()
 
 func close() -> void:
@@ -268,11 +268,11 @@ func close() -> void:
 		_done = true
 		if str(Session.vstate.get("bg", "")) != "" and not BgAlign.clean_rect(Session.vstate.get("bg_rect", [])).is_empty():
 			Session.request({"type": "dm_bg_rect", "rect": BgAlign.clean_rect(Session.vstate.bg_rect), "final": true})
-	if is_instance_valid(battle) and battle.map_view:
-		battle.map_view.aligning = false
-		battle.map_view.bg_preview = []
-		battle.map_view.align_box = Rect2()
-		battle.map_view.queue_redraw()
+	if is_instance_valid(stage) and stage.map_view:
+		stage.map_view.aligning = false
+		stage.map_view.bg_preview = []
+		stage.map_view.align_box = Rect2()
+		stage.map_view.queue_redraw()
 	super()
 
 # ---------------------------------------------------------------- the map while lining up
@@ -290,7 +290,7 @@ func _to_image(p: Vector2) -> Vector2:
 func map_input(ev: InputEvent) -> bool:
 	if minimized:
 		return false
-	var mouse: Vector2 = battle.get_global_mouse_position()
+	var mouse: Vector2 = stage.get_global_mouse_position()
 	if ev is InputEventMouseButton:
 		var mb := ev as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
@@ -318,7 +318,7 @@ func map_input(ev: InputEvent) -> bool:
 			KEY_UP: dir = Vector2.UP
 			KEY_DOWN: dir = Vector2.DOWN
 		if dir != Vector2.ZERO:
-			var step: float = 0.1 if ev.shift_pressed else 1.0 / (battle.cam.zoom.x * CELL)
+			var step: float = 0.1 if ev.shift_pressed else 1.0 / (stage.cam.zoom.x * CELL)
 			rect = [float(rect[0]) + dir.x * step, float(rect[1]) + dir.y * step, rect[2], rect[3]]
 			_send()
 			return true
@@ -333,10 +333,10 @@ func _begin(mouse: Vector2) -> void:
 	_rect0 = rect.duplicate()
 	if box_mode:
 		_grab = "box"
-		battle.map_view.align_box = Rect2(mouse, Vector2.ZERO)
+		stage.map_view.align_box = Rect2(mouse, Vector2.ZERO)
 		return
 	var r := _px_rect()
-	var tol: float = maxf(float(battle.map_view.HANDLE) * 1.5, 14.0 / battle.cam.zoom.x)
+	var tol: float = maxf(float(stage.map_view.HANDLE) * 1.5, 14.0 / stage.cam.zoom.x)
 	var corners := [r.position, Vector2(r.end.x, r.position.y), r.end, Vector2(r.position.x, r.end.y)]
 	for i in 4:
 		if mouse.distance_to(corners[i]) <= tol:
@@ -349,7 +349,7 @@ func _begin(mouse: Vector2) -> void:
 func _move(mouse: Vector2) -> void:
 	match _grab:
 		"box":
-			battle.map_view.align_box = Rect2(_from, Vector2.ZERO).expand(mouse)
+			stage.map_view.align_box = Rect2(_from, Vector2.ZERO).expand(mouse)
 		"move":
 			var d := (mouse - _from) / CELL
 			rect = [float(_rect0[0]) + d.x, float(_rect0[1]) + d.y, _rect0[2], _rect0[3]]
@@ -362,17 +362,17 @@ func _move(mouse: Vector2) -> void:
 				fx = (fx + fy) * 0.5
 				fy = fx
 			rect = BgAlign.scale_about(_rect0, Vector2(maxf(fx, 0.05), maxf(fy, 0.05)), _pivot)
-	battle.map_view.bg_preview = rect.duplicate()
-	battle.map_view.queue_redraw()
+	stage.map_view.bg_preview = rect.duplicate()
+	stage.map_view.queue_redraw()
 
 func _end(mouse: Vector2) -> void:
 	var was := _grab
 	_grab = ""
 	match was:
 		"box":
-			var b: Rect2 = battle.map_view.align_box
+			var b: Rect2 = stage.map_view.align_box
 			if b.size.x < 6 or b.size.y < 6:
-				battle.map_view.align_box = Rect2()
+				stage.map_view.align_box = Rect2()
 				_set_box_mode(false)
 				return
 			var a := _to_image(b.position)

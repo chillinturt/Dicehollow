@@ -49,8 +49,8 @@ func _jump(wp: Vector2i, look: Vector2i, zoom := 1.0) -> void:
 	b._refresh_ui()
 	var st: Dictionary = Session.state.stream
 	var local := look - Vector2i(int(st.ox), int(st.oy))
-	b.cam.zoom = Vector2(zoom, zoom)
-	b.cam.position = (Vector2(local) + Vector2(0.5, 0.5)) * b.CELL + Vector2(180, 60) / b.cam.zoom
+	b.stage.cam.zoom = Vector2(zoom, zoom)
+	b.stage.cam.position = (Vector2(local) + Vector2(0.5, 0.5)) * b.stage.CELL + Vector2(180, 60) / b.stage.cam.zoom
 
 func _find(kind: String) -> Array:
 	for seed in range(1, 160):

@@ -14,7 +14,7 @@ func _snap(name: String, wait := 0.0) -> void:
 	print("shot ", name)
 
 func _hover_cell(b, cell: Vector2i) -> void:
-	var world: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * b.CELL
+	var world: Vector2 = (Vector2(cell) + Vector2(0.5, 0.5)) * b.stage.CELL
 	var screen: Vector2 = b.get_viewport().get_canvas_transform() * world
 	get_viewport().warp_mouse(screen)
 	await get_tree().process_frame
@@ -80,8 +80,8 @@ func _ready() -> void:
 	Session.request({"type": "dm_trap", "at": Vector2i(13, 6), "op": "reveal"})
 	hero.passive = 1
 	Session.request({"type": "move", "cid": hero.id, "to": Vector2i(10, 5), "free": true})
-	b.cam.zoom = Vector2.ONE * 0.75
-	b.cam.position = Vector2(12, 7) * b.CELL
+	b.stage.cam.zoom = Vector2.ONE * 0.75
+	b.stage.cam.position = Vector2(12, 7) * b.stage.CELL
 	await _snap("doors_traps_dm", 0.6)
 	b.fog_preview = true
 	b._update_fog()
@@ -92,9 +92,9 @@ func _ready() -> void:
 	await _hover_cell(b, Vector2i(16, 4))
 	await _snap("doors_locked_tip", 0.3)
 	b._set_mode("ruler")
-	b.map_view.ruler = [Vector2i(10, 5), Vector2i(14, 2)]
-	b.map_view.add_ping(Vector2i(13, 6), Color("#4aa3ff"), "Pat")
-	b.map_view.queue_redraw()
+	b.stage.marks.ruler = [Vector2i(10, 5), Vector2i(14, 2)]
+	b.stage.map_view.add_ping(Vector2i(13, 6), Color("#4aa3ff"), "Pat")
+	b.stage.map_view.queue_redraw()
 	await _snap("ruler_and_ping", 0.5)
 	b._cancel_mode()
 	b.selected_cid = ""
@@ -127,8 +127,8 @@ func _ready() -> void:
 			tgt += Vector2i(0, 1)
 		Session.request({"type": "move", "cid": hero.id, "to": tgt, "free": true})
 		await get_tree().create_timer(0.5).timeout
-	b.cam.zoom = Vector2.ONE * 0.32
-	b.cam.position = Vector2(Session.state.w, Session.state.h) * b.CELL * 0.5
+	b.stage.cam.zoom = Vector2.ONE * 0.32
+	b.stage.cam.position = Vector2(Session.state.w, Session.state.h) * b.stage.CELL * 0.5
 	await _snap("endless_forest", 0.6)
 	var town := MapGenerator.generate({"terrain": "town", "seed": 9, "w": 40, "h": 30, "endless": true, "include_monsters": false, "interactables": 0.6})
 	Session.request({"type": "dm_load_map", "map": town})
@@ -139,14 +139,14 @@ func _ready() -> void:
 		tgt2 += Vector2i(0, 1)
 	Session.request({"type": "move", "cid": hero.id, "to": tgt2, "free": true})
 	await get_tree().create_timer(0.5).timeout
-	b.cam.zoom = Vector2.ONE * 0.3
-	b.cam.position = Vector2(Session.state.w, Session.state.h) * b.CELL * 0.5
+	b.stage.cam.zoom = Vector2.ONE * 0.3
+	b.stage.cam.position = Vector2(Session.state.w, Session.state.h) * b.stage.CELL * 0.5
 	await _snap("endless_town", 0.6)
 	var cave := MapGenerator.generate({"terrain": "cave", "seed": 8, "w": 30, "h": 20, "endless": true, "include_monsters": false, "interactables": 0.6})
 	Session.request({"type": "dm_load_map", "map": cave})
 	await get_tree().create_timer(0.5).timeout
-	b.cam.zoom = Vector2.ONE * 0.35
-	b.cam.position = Vector2(Session.state.w, Session.state.h) * b.CELL * 0.5
+	b.stage.cam.zoom = Vector2.ONE * 0.35
+	b.stage.cam.position = Vector2(Session.state.w, Session.state.h) * b.stage.CELL * 0.5
 	await _snap("endless_cave", 0.6)
 	Session.leave()
 	get_tree().quit()

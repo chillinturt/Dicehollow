@@ -38,7 +38,7 @@ func _ready() -> void:
 	var q: Dictionary = Quests.offers(s, Opening.NID)[0]
 	Session.request({"type": "quest_accept", "cid": hero.id, "qid": str(q.id), "npc": Opening.NID})
 	await get_tree().create_timer(0.3).timeout
-	b.cam.position = Vector2(Opening.door_cell(s.stream)) * b.CELL + Vector2(0, b.CELL * 2)
+	b.stage.cam.position = Vector2(Opening.door_cell(s.stream)) * b.stage.CELL + Vector2(0, b.stage.CELL * 2)
 	await _snap("opening_3_shed", 0.8)
 	# A fight at the shed door: the fight hint, then the first turn's arrows, and a roll toast.
 	hero.pos = Opening.door_cell(s.stream) + Vector2i(0, -1)

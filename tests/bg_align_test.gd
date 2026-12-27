@@ -179,7 +179,7 @@ func _ready() -> void:
 	check(Session.state.bg == key and not Session.state.has("bg_rect"), "a new picture starts stretched over the map")
 	req({"type": "dm_bg_rect", "rect": cal})
 	check(rect_near(Session.state.get("bg_rect", []), cal), "dm_bg_rect places it")
-	var pr: Rect2 = b.map_view.bg_pixel_rect()
+	var pr: Rect2 = b.stage.map_view.bg_pixel_rect()
 	check(near(pr.position.x, float(cal[0]) * 64.0) and near(pr.size.x, float(cal[2]) * 64.0), "the map draws it there")
 	var c := BgAlign.crop(cal)
 	req({"type": "dm_bg_rect", "rect": c.rect, "w": c.w, "h": c.h})
@@ -188,10 +188,10 @@ func _ready() -> void:
 	check(Session.state.bg == key, "Done: 70 px squares need no new copy")
 	req({"type": "dm_grid_style", "style": {"show": true, "color": "#ff0000", "alpha": 0.5}})
 	check(Session.state.get("grid_style", {}) == {"show": true, "color": "#ff0000", "alpha": 0.5}, "dm_grid_style sets the grid's look")
-	check(b.map_view._grid_color(b.map_view.THEMES.stone, true) == Color(1, 0, 0, 0.5), "and the map draws it that way")
+	check(b.stage.map_view._grid_color(b.stage.map_view.THEMES.stone, true) == Color(1, 0, 0, 0.5), "and the map draws it that way")
 	check(b.grid_color_btn.color == Color(1, 0, 0) and near(b.grid_alpha_sl.value, 0.5) and b.grid_show_chk.button_pressed, "the Map tab's grid controls follow")
 	req({"type": "dm_grid_style", "style": {"show": false, "color": "#ff0000", "alpha": 0.5}})
-	check(b.map_view._grid_color(b.map_view.THEMES.stone, true).a == 0.0 and not b.grid_show_chk.button_pressed, "the grid can be hidden")
+	check(b.stage.map_view._grid_color(b.stage.map_view.THEMES.stone, true).a == 0.0 and not b.grid_show_chk.button_pressed, "the grid can be hidden")
 	print("== save, load, scenes, backstage")
 	var snap: Dictionary = Session.map_snapshot()
 	check(rect_near(snap.get("bg_rect", []), c.rect) and snap.get("grid_style", {}).get("show", true) == false, "the map snapshot carries the rect and the grid style")
@@ -276,7 +276,7 @@ func _ready() -> void:
 	b._open_bg_align()
 	await get_tree().process_frame
 	var ap: BgAlignPanel = b.bg_align
-	check(ap != null and b.map_view.aligning, "Align grid opens; the map shows the lining-up view")
+	check(ap != null and b.stage.map_view.aligning, "Align grid opens; the map shows the lining-up view")
 	check(int(ap.n_spin.value) == 30 and int(ap.m_spin.value) == 20 and ap.name_hint.text != "", "the count is pre-filled from the file name")
 	ap._apply_count()
 	check(Session.state.w == 30 and Session.state.h == 20 and rect_near(Session.state.bg_rect, [0.0, 0.0, 30.0, 20.0]), "count: map 30 x 20, picture over it exactly")
@@ -290,7 +290,7 @@ func _ready() -> void:
 	var r0: Array = Session.state.bg_rect.duplicate()
 	ap._begin(Vector2(500, 500))
 	ap._move(Vector2(564, 532))
-	check(rect_near(b.map_view.bg_preview, [float(r0[0]) + 1.0, float(r0[1]) + 0.5, r0[2], r0[3]]), "dragging previews the move")
+	check(rect_near(b.stage.map_view.bg_preview, [float(r0[0]) + 1.0, float(r0[1]) + 0.5, r0[2], r0[3]]), "dragging previews the move")
 	ap._end(Vector2(564, 532))
 	check(rect_near(Session.state.bg_rect, [float(r0[0]) + 1.0, float(r0[1]) + 0.5, r0[2], r0[3]]), "letting go places it")
 	var r2: Array = Session.state.bg_rect.duplicate()
@@ -305,10 +305,10 @@ func _ready() -> void:
 	key_ev.keycode = KEY_RIGHT
 	key_ev.pressed = true
 	ap.map_input(key_ev)
-	check(near(float(Session.state.bg_rect[0]), float(r3[0]) + 1.0 / (b.cam.zoom.x * 64.0)), "an arrow key nudges it one screen pixel")
+	check(near(float(Session.state.bg_rect[0]), float(r3[0]) + 1.0 / (b.stage.cam.zoom.x * 64.0)), "an arrow key nudges it one screen pixel")
 	key_ev.shift_pressed = true
 	ap.map_input(key_ev)
-	check(near(float(Session.state.bg_rect[0]), float(r3[0]) + 1.0 / (b.cam.zoom.x * 64.0) + 0.1), "Shift+arrow: 0.1 square")
+	check(near(float(Session.state.bg_rect[0]), float(r3[0]) + 1.0 / (b.stage.cam.zoom.x * 64.0) + 0.1), "Shift+arrow: 0.1 square")
 	check(ap.wants_arrows(), "the camera leaves the arrow keys alone meanwhile")
 	# The box: drawn roughly on the map over 5 x 5 printed squares, then applied.
 	req({"type": "dm_bg_rect", "rect": [0.0, 0.0, 30.0, 20.0]})
@@ -336,7 +336,7 @@ func _ready() -> void:
 	ap._apply_count()
 	ap.close()
 	await get_tree().process_frame
-	check(not b._align_open() and not b.map_view.aligning, "Done closes the window and the map's lining-up view")
+	check(not b._align_open() and not b.stage.map_view.aligning, "Done closes the window and the map's lining-up view")
 	print("== the library")
 	b._open_bg_library()
 	await get_tree().process_frame

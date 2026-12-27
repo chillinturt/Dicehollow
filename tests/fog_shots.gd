@@ -38,8 +38,8 @@ func _ready() -> void:
 	var b = load("res://scenes/battle.tscn").instantiate()
 	add_child(b)
 	b.dm_tabs.current_tab = 2
-	b.cam.position = Vector2(13, 9) * 64 + Vector2(160, 40)
-	b.cam.zoom = Vector2.ONE * 0.7
+	b.stage.cam.position = Vector2(13, 9) * 64 + Vector2(160, 40)
+	b.stage.cam.zoom = Vector2.ONE * 0.7
 	await _snap("fog_dm_view")
 	b.fog_preview = true
 	b._update_fog()

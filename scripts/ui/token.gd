@@ -38,28 +38,93 @@ func setup(c: Dictionary) -> void:
 		_sprite_base = Vector2(sz, sz) * CELL * 0.5
 		sprite.position = _sprite_base + _jitter
 	sprite.visible = tex != null and c.get("form", {}).is_empty()
-	var down: bool = c.get("dead", false) or c.get("death", {}).get("dead", false) or (c.get("kind", "") == "pc" and int(c.hp) <= 0)
-	(sprite.material as ShaderMaterial).set_shader_parameter("grey", 1.0 if down else 0.0)
-	modulate.a = 0.45 if c.get("dead", false) else (0.55 if _has_cond("invisible") or c.get("hidden", false) else 1.0)
-	# Up in a Rope Trick space: a half-size ghost above the rope (battle.gd fans them out).
-	var roped: bool = _has_tag("rope_trick")
+	(sprite.material as ShaderMaterial).set_shader_parameter("grey", 1.0 if is_down(c) else 0.0)
+	modulate.a = alpha_of(c)
+	# Up in a Rope Trick space: a half-size ghost above the rope (the stage fans them out).
+	var roped := has_tag(c, "rope_trick")
 	scale = Vector2.ONE * (0.5 if roped else (RIDER_SCALE if c.has("mount") else 1.0))
-	if roped:
-		modulate.a = minf(modulate.a, 0.5)
-	visible = not _has_cond("banished")
+	visible = not has_cond(c, "banished")
 	queue_redraw()
 
-func _has_tag(tag: String) -> bool:
-	for e in data.get("effects", []):
+# ---- what a piece shows of its creature (the 3D view's standees read these too)
+
+static func has_tag(c: Dictionary, tag: String) -> bool:
+	for e in c.get("effects", []):
 		if e.get("tag", "") == tag:
 			return true
 	return false
 
-func _has_cond(cond: String) -> bool:
-	for e in data.get("effects", []):
+static func has_cond(c: Dictionary, cond: String) -> bool:
+	for e in c.get("effects", []):
 		if e.get("cond", "") == cond:
 			return true
 	return false
+
+## Dead, for good or until raised: drawn with a red cross.
+static func is_dead(c: Dictionary) -> bool:
+	return c.get("dead", false) or c.get("death", {}).get("dead", false)
+
+## Dead or dying: drawn grey.
+static func is_down(c: Dictionary) -> bool:
+	return is_dead(c) or (c.get("kind", "") == "pc" and int(c.hp) <= 0)
+
+## How solid the piece is drawn: bodies, the invisible and hidden, and those up a rope are see-through.
+static func alpha_of(c: Dictionary) -> float:
+	var a: float = 0.45 if c.get("dead", false) else (0.55 if has_cond(c, "invisible") or c.get("hidden", false) else 1.0)
+	return minf(a, 0.5) if has_tag(c, "rope_trick") else a
+
+## The health bar: {"frac", "temp" (as fractions of the full bar), "color"}. A changed form shows the form's own.
+static func health_of(c: Dictionary) -> Dictionary:
+	var hp := float(c.get("hp", 0))
+	var mx := maxf(1.0, float(c.get("max_hp", 1)))
+	var form: Dictionary = c.get("form", {})
+	if not form.is_empty():
+		hp = float(form.hp)
+		mx = maxf(1.0, float(form.max_hp))
+	var frac := clampf(hp / mx, 0.0, 1.0)
+	var col := Color("#5cc892") if frac > 0.5 else (Color("#e8b84a") if frac > 0.25 else Color("#ff5a4a"))
+	if not form.is_empty():
+		col = Color("#7fdc7f").lerp(Color("#c8a0ff"), 0.5)
+	return {"frac": frac, "temp": maxf(0.0, float(c.get("temp_hp", 0)) / mx), "color": col}
+
+## Concentration and condition badges, at most five: [[key, colour]...].
+static func badges_of(c: Dictionary) -> Array:
+	var badges: Array = []
+	if not c.get("conc", {}).is_empty():
+		badges.append(["C", Color("#c8a0ff")])
+	var seen := {}
+	for e in c.get("effects", []):
+		if badges.size() >= 5:
+			break
+		var cond: String = e.get("cond", "")
+		var key := ""
+		var bcol := Color("#e0a0ff")
+		if cond != "":
+			key = cond
+		elif e.get("tag", "") in ["rage", "bladesong", "haste", "bonded", "bardic_inspiration", "hunters_mark", "hex", "hexblade_curse"]:
+			key = str(e.tag)
+			bcol = Color("#ffd166")
+		elif e.get("spell", "") == "faerie_fire" or str(e.get("name", "")) == "Outlined" or e.get("mods", {}).get("grants_advantage", false):
+			key = "outlined"
+			bcol = Color("#ff9be8")
+		if key == "" or seen.has(key):
+			continue
+		seen[key] = true
+		badges.append([key, bcol])
+	return badges
+
+## One badge, centred on bp, 16 pixels across.
+static func draw_badge(ci: CanvasItem, key: String, col: Color, bp: Vector2) -> void:
+	ci.draw_circle(bp, 8, Color(0, 0, 0, 0.8))
+	ci.draw_circle(bp, 7, Color(col, 0.9))
+	if not _draw_glyph(ci, key, bp):
+		var txt := key if key == "C" else key.substr(0, 2).capitalize()
+		ci.draw_string(ThemeDB.fallback_font, bp + Vector2(-6, 4), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.BLACK)
+
+## Initials for a creature with neither picture nor icon (its form's name, when changed).
+static func initials_of(c: Dictionary) -> String:
+	var form: Dictionary = c.get("form", {})
+	return UIKit.initials(str((c if form.is_empty() else form).get("name", "?")))
 
 ## Squeezing into a space one size smaller (EngineBase.squeezed; battle.gd sets it before setup).
 var squeeze := false
@@ -136,9 +201,7 @@ func _draw() -> void:
 			draw_texture_rect(icon, Rect2(c - Vector2(half, half) + Vector2(1.5, 2), Vector2(half, half) * 2.0), false, Color(0, 0, 0, 0.45))
 			draw_texture_rect(icon, Rect2(c - Vector2(half, half), Vector2(half, half) * 2.0), false, Color(1, 1, 1, 0.95))
 		else:
-			var label = UIKit.initials(str(data.get("name", "?")))
-			if not data.get("form", {}).is_empty():
-				label = UIKit.initials(str(data.form.get("name", "?")))
+			var label := initials_of(data)
 			var fs = int(r * 0.8)
 			var font = ThemeDB.fallback_font
 			var ts = font.get_string_size(label, HORIZONTAL_ALIGNMENT_CENTER, -1, fs)
@@ -149,52 +212,17 @@ func _draw() -> void:
 	if is_selected:
 		draw_arc(c, r + 4, 0, TAU, 48, Color(1, 1, 1, 0.9), 2)
 	# HP bar.
-	var hp = float(data.get("hp", 0))
-	var mx = maxf(1.0, float(data.get("max_hp", 1)))
-	var form: Dictionary = data.get("form", {})
-	if not form.is_empty():
-		hp = float(form.hp)
-		mx = maxf(1.0, float(form.max_hp))
+	var hpb := health_of(data)
 	var bw = size - 14.0
 	var by = size - 9.0
 	draw_rect(Rect2(7, by, bw, 7), Color(0, 0, 0, 0.75))
-	var frac = clampf(hp / mx, 0.0, 1.0)
-	var hc = Color("#5cc892") if frac > 0.5 else (Color("#e8b84a") if frac > 0.25 else Color("#ff5a4a"))
-	if not form.is_empty():
-		hc = Color("#7fdc7f").lerp(Color("#c8a0ff"), 0.5)
-	draw_rect(Rect2(8, by + 1, (bw - 2) * frac, 5), hc)
-	if int(data.get("temp_hp", 0)) > 0:
-		draw_rect(Rect2(8, by - 4, minf(bw - 2, (bw - 2) * float(data.temp_hp) / mx), 3), Color("#8fd0ff"))
+	draw_rect(Rect2(8, by + 1, (bw - 2) * hpb.frac, 5), hpb.color)
+	if hpb.temp > 0.0:
+		draw_rect(Rect2(8, by - 4, minf(bw - 2, (bw - 2) * hpb.temp), 3), Color("#8fd0ff"))
 	# Concentration and condition badges.
-	var badges: Array = []
-	if not data.get("conc", {}).is_empty():
-		badges.append(["C", Color("#c8a0ff")])
-	var seen := {}
-	for e in data.get("effects", []):
-		if badges.size() >= 5:
-			break
-		var cond: String = e.get("cond", "")
-		var key := ""
-		var bcol := Color("#e0a0ff")
-		if cond != "":
-			key = cond
-		elif e.get("tag", "") in ["rage", "bladesong", "haste", "bonded", "bardic_inspiration", "hunters_mark", "hex", "hexblade_curse"]:
-			key = str(e.tag)
-			bcol = Color("#ffd166")
-		elif e.get("spell", "") == "faerie_fire" or str(e.get("name", "")) == "Outlined" or e.get("mods", {}).get("grants_advantage", false):
-			key = "outlined"
-			bcol = Color("#ff9be8")
-		if key == "" or seen.has(key):
-			continue
-		seen[key] = true
-		badges.append([key, bcol])
+	var badges := badges_of(data)
 	for i in badges.size():
-		var bp = Vector2(10 + i * 17, 10)
-		draw_circle(bp, 8, Color(0, 0, 0, 0.8))
-		draw_circle(bp, 7, Color(badges[i][1], 0.9))
-		if not _draw_glyph(str(badges[i][0]), bp):
-			var txt := str(badges[i][0]) if str(badges[i][0]) == "C" else str(badges[i][0]).substr(0, 2).capitalize()
-			draw_string(ThemeDB.fallback_font, bp + Vector2(-6, 4), txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color.BLACK)
+		draw_badge(self, str(badges[i][0]), badges[i][1], Vector2(10 + i * 17, 10))
 	# Height tag: a small up-arrow and the feet above the ground.
 	if up > 0:
 		var txt2 := "%d ft" % up
@@ -207,46 +235,46 @@ func _draw() -> void:
 		var ay: float = box.position.y + 7.5
 		draw_colored_polygon(PackedVector2Array([Vector2(ax - 4, ay + 3), Vector2(ax + 4, ay + 3), Vector2(ax, ay - 4)]), Color("#8fd0ff"))
 		draw_string(font2, Vector2(box.position.x + 13, box.position.y + 11.5), txt2, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color.WHITE)
-	if data.get("dead", false) or data.get("death", {}).get("dead", false):
+	if is_dead(data):
 		draw_line(c - Vector2(r, r) * 0.6, c + Vector2(r, r) * 0.6, Color("#ff3030"), 5)
 		draw_line(c + Vector2(-r, r) * 0.6, c + Vector2(r, -r) * 0.6, Color("#ff3030"), 5)
 
 
 ## Small vector glyphs for status badges, centred on p. Returns false if there is no glyph for the key.
-func _draw_glyph(key: String, p: Vector2) -> bool:
+static func _draw_glyph(ci: CanvasItem, key: String, p: Vector2) -> bool:
 	var k := Color.BLACK
 	match key:
 		"outlined":  # Faerie Fire: a glowing starburst.
 			for i in 4:
 				var a := PI * 0.25 * i
 				var d := Vector2(cos(a), sin(a)) * 5.5
-				draw_line(p - d, p + d, k, 1.5)
-			draw_circle(p, 2.0, k)
+				ci.draw_line(p - d, p + d, k, 1.5)
+			ci.draw_circle(p, 2.0, k)
 		"restrained", "grappled":  # Web: spokes plus a ring.
 			for i in 4:
 				var a2 := PI * 0.25 * i
 				var d2 := Vector2(cos(a2), sin(a2)) * 5.5
-				draw_line(p - d2, p + d2, k, 1.0)
-			draw_arc(p, 3.0, 0, TAU, 12, k, 1.0)
+				ci.draw_line(p - d2, p + d2, k, 1.0)
+			ci.draw_arc(p, 3.0, 0, TAU, 12, k, 1.0)
 		"frightened":
-			draw_line(p + Vector2(0, -5), p + Vector2(0, 1), k, 2.0)
-			draw_circle(p + Vector2(0, 4), 1.3, k)
+			ci.draw_line(p + Vector2(0, -5), p + Vector2(0, 1), k, 2.0)
+			ci.draw_circle(p + Vector2(0, 4), 1.3, k)
 		"poisoned":
-			draw_colored_polygon(PackedVector2Array([p + Vector2(0, -5), p + Vector2(3.5, 1), p + Vector2(0, 5), p + Vector2(-3.5, 1)]), k)
+			ci.draw_colored_polygon(PackedVector2Array([p + Vector2(0, -5), p + Vector2(3.5, 1), p + Vector2(0, 5), p + Vector2(-3.5, 1)]), k)
 		"prone":
-			draw_line(p + Vector2(-5, 3), p + Vector2(5, 3), k, 2.0)
-			draw_circle(p + Vector2(-3.5, -1), 1.8, k)
+			ci.draw_line(p + Vector2(-5, 3), p + Vector2(5, 3), k, 2.0)
+			ci.draw_circle(p + Vector2(-3.5, -1), 1.8, k)
 		"blinded":
-			draw_arc(p, 4.0, PI, TAU, 8, k, 1.5)
-			draw_arc(p, 4.0, 0, PI, 8, k, 1.5)
-			draw_line(p + Vector2(-5, 5), p + Vector2(5, -5), k, 1.5)
+			ci.draw_arc(p, 4.0, PI, TAU, 8, k, 1.5)
+			ci.draw_arc(p, 4.0, 0, PI, 8, k, 1.5)
+			ci.draw_line(p + Vector2(-5, 5), p + Vector2(5, -5), k, 1.5)
 		"paralyzed", "stunned", "unconscious", "petrified", "incapacitated":
-			draw_rect(Rect2(p + Vector2(-3.5, -4), Vector2(2.5, 8)), k)
-			draw_rect(Rect2(p + Vector2(1, -4), Vector2(2.5, 8)), k)
+			ci.draw_rect(Rect2(p + Vector2(-3.5, -4), Vector2(2.5, 8)), k)
+			ci.draw_rect(Rect2(p + Vector2(1, -4), Vector2(2.5, 8)), k)
 		"charmed":
-			draw_circle(p + Vector2(-2, -1.5), 2.3, k)
-			draw_circle(p + Vector2(2, -1.5), 2.3, k)
-			draw_colored_polygon(PackedVector2Array([p + Vector2(-4.2, -0.5), p + Vector2(4.2, -0.5), p + Vector2(0, 4.5)]), k)
+			ci.draw_circle(p + Vector2(-2, -1.5), 2.3, k)
+			ci.draw_circle(p + Vector2(2, -1.5), 2.3, k)
+			ci.draw_colored_polygon(PackedVector2Array([p + Vector2(-4.2, -0.5), p + Vector2(4.2, -0.5), p + Vector2(0, 4.5)]), k)
 		_:
 			return false
 	return true

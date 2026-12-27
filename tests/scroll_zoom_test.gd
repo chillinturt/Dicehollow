@@ -29,8 +29,8 @@ func _ready() -> void:
 	b.selected_cid = pc.id
 	b._refresh_ui()
 	await _frames(2)
-	b.cam.position = Vector2(10.5, 10.5) * b.CELL
-	b.cam.zoom = Vector2.ONE
+	b.stage.cam.position = Vector2(10.5, 10.5) * b.stage.CELL
+	b.stage.cam.zoom = Vector2.ONE
 	await _frames(2)
 
 	# A tall list on the HUD (stands in for any scrolling panel).
@@ -52,13 +52,13 @@ func _ready() -> void:
 	_rest()
 	_hover(on_map)
 	await _frames(1)
-	var z0: float = b.cam.zoom.x
+	var z0: float = b.stage.cam.zoom.x
 	_wheel(on_map, MOUSE_BUTTON_WHEEL_DOWN)
 	await _frames(1)
-	check(b.cam.zoom.x < z0 - 0.01, "the wheel on the map zooms out (%.2f -> %.2f)" % [z0, b.cam.zoom.x])
+	check(b.stage.cam.zoom.x < z0 - 0.01, "the wheel on the map zooms out (%.2f -> %.2f)" % [z0, b.stage.cam.zoom.x])
 
 	# == a list at its end: more wheel stays the list's, the map doesn't zoom.
-	b.cam.zoom = Vector2.ONE
+	b.stage.cam.zoom = Vector2.ONE
 	sc.scroll_vertical = 100000
 	await _frames(2)
 	var end_at: int = sc.scroll_vertical
@@ -69,7 +69,7 @@ func _ready() -> void:
 	for i in 6:
 		_wheel(on_list, MOUSE_BUTTON_WHEEL_DOWN)
 		await _frames(1)
-	check(is_equal_approx(b.cam.zoom.x, 1.0), "scrolling past the list's end doesn't zoom the map (%.2f)" % b.cam.zoom.x)
+	check(is_equal_approx(b.stage.cam.zoom.x, 1.0), "scrolling past the list's end doesn't zoom the map (%.2f)" % b.stage.cam.zoom.x)
 	check(sc.scroll_vertical == end_at, "the list stays at its end")
 
 	# == the list still scrolls when it can.
@@ -79,14 +79,14 @@ func _ready() -> void:
 	_wheel(on_list, MOUSE_BUTTON_WHEEL_DOWN)
 	await _frames(2)
 	check(sc.scroll_vertical > 0, "the wheel on the list scrolls it (%d)" % sc.scroll_vertical)
-	check(is_equal_approx(b.cam.zoom.x, 1.0), "…and doesn't zoom")
+	check(is_equal_approx(b.stage.cam.zoom.x, 1.0), "…and doesn't zoom")
 
 	# == a list scroll that drifts onto the map, without a rest: no zoom.
 	_hover(on_map)
 	await _frames(1)
 	_wheel(on_map, MOUSE_BUTTON_WHEEL_DOWN)
 	await _frames(1)
-	check(is_equal_approx(b.cam.zoom.x, 1.0), "a list scroll carried onto the map doesn't zoom (%.2f)" % b.cam.zoom.x)
+	check(is_equal_approx(b.stage.cam.zoom.x, 1.0), "a list scroll carried onto the map doesn't zoom (%.2f)" % b.stage.cam.zoom.x)
 
 	# == and the other way: a zoom that drifts onto the list keeps zooming, the list stays put.
 	_rest()
@@ -94,14 +94,14 @@ func _ready() -> void:
 	await _frames(2)
 	_wheel(on_map, MOUSE_BUTTON_WHEEL_DOWN)
 	await _frames(1)
-	var z1: float = b.cam.zoom.x
+	var z1: float = b.stage.cam.zoom.x
 	check(z1 < 0.99, "zooming on the map")
 	_hover(on_list)
 	await _frames(1)
 	_wheel(on_list, MOUSE_BUTTON_WHEEL_DOWN)
 	await _frames(2)
 	check(sc.scroll_vertical == 0, "a zoom carried onto the list doesn't scroll it (%d)" % sc.scroll_vertical)
-	check(b.cam.zoom.x < z1 - 0.01, "…the map keeps zooming (%.2f -> %.2f)" % [z1, b.cam.zoom.x])
+	check(b.stage.cam.zoom.x < z1 - 0.01, "…the map keeps zooming (%.2f -> %.2f)" % [z1, b.stage.cam.zoom.x])
 
 	# == after a rest, the wheel on the list is the list's again.
 	_rest()
@@ -109,8 +109,8 @@ func _ready() -> void:
 	await _frames(2)
 	check(sc.scroll_vertical > 0, "after a pause the list scrolls again")
 	sc.queue_free()
-	b.cam.zoom = Vector2.ONE
-	b.cam.position = Vector2(10.5, 10.5) * b.CELL
+	b.stage.cam.zoom = Vector2.ONE
+	b.stage.cam.position = Vector2(10.5, 10.5) * b.stage.CELL
 	await _frames(2)
 
 	# == the initiative strip: a click picks the creature and never walks anyone.
@@ -166,7 +166,7 @@ func _rest() -> void:
 	b._wheel_ms = -100000
 
 func _screen_of(cell: Vector2i) -> Vector2:
-	return b.get_canvas_transform() * ((Vector2(cell) + Vector2(0.5, 0.5)) * b.CELL)
+	return b.get_canvas_transform() * ((Vector2(cell) + Vector2(0.5, 0.5)) * b.stage.CELL)
 
 func _hover(p: Vector2) -> void:
 	var e := InputEventMouseMotion.new()

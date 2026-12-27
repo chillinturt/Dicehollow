@@ -35,6 +35,8 @@ var auto_build := true
 
 var _cache := {}
 var _building := {}
+var _tasks := {}       # loop name -> the WorkerThreadPool task building it
+var _stop := false     # the game is closing: loops still being built give up
 var _players: Array[AudioStreamPlayer] = []
 var _amb_players: Array[AudioStreamPlayer] = []
 var _cur := 0
@@ -252,16 +254,29 @@ func _fade_to(pl: Array[AudioStreamPlayer], stream: AudioStream, amb: bool) -> v
 			_cur = 1 - cur
 
 func _build_async(name: String) -> void:
-	if _building.has(name):
+	if _building.has(name) or _stop:
 		return
 	_building[name] = true
-	WorkerThreadPool.add_task(func():
+	_tasks[name] = WorkerThreadPool.add_task(func():
 		var buf := _render(name)
+		if _stop:
+			return
 		var wav := _to_wav(buf)
 		call_deferred("_built", name, wav))
 
+## The game is closing. A loop still being built on another thread must end first: left running, it carried on
+## using this node after it was freed, and the game crashed as it quit.
+func _exit_tree() -> void:
+	_stop = true
+	for id in _tasks.values():
+		WorkerThreadPool.wait_for_task_completion(id)
+	_tasks.clear()
+
 func _built(name: String, wav: AudioStreamWAV) -> void:
 	_building.erase(name)
+	if _tasks.has(name):
+		WorkerThreadPool.wait_for_task_completion(_tasks[name])
+		_tasks.erase(name)
 	_cache[name] = wav
 	if name == mood:
 		_fade_to(_players, wav, false)
@@ -510,6 +525,8 @@ func _song(rng: RandomNumberGenerator, bpm: int, beats: int, root: int, scale: A
 		return int((b * bar + off * beat) * RATE)
 	var bars := prog.size()
 	for b in bars:
+		if _stop:
+			return buf
 		var d: int = prog[b]
 		var ch := _chord(root, scale, d)
 		match style:
@@ -598,6 +615,8 @@ func _amb_wind(rng: RandomNumberGenerator, gain: float, sec := 24.0) -> PackedFl
 	var lp := 0.0
 	var lp2 := 0.0
 	for i in n:
+		if _stop and (i & 4095) == 0:
+			return out
 		var t := float(i) / n
 		# Two slow swells that complete whole cycles in the loop, so it wraps without a seam.
 		var sw := 0.55 + 0.3 * sin(TAU * t * 2.0) + 0.15 * sin(TAU * t * 5.0 + 1.0)

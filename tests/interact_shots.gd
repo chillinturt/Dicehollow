@@ -38,7 +38,7 @@ func _ready() -> void:
 	b._center_on(hero.id)
 	await get_tree().create_timer(0.6).timeout
 	var tr: Transform2D = b.get_viewport().get_canvas_transform()
-	var at := func(cell: Vector2i) -> Vector2: return tr * ((Vector2(cell) + Vector2(0.5, 0.5)) * b.CELL)
+	var at := func(cell: Vector2i) -> Vector2: return tr * ((Vector2(cell) + Vector2(0.5, 0.5)) * b.stage.CELL)
 	get_viewport().warp_mouse(at.call(Vector2i(9, 7)))
 	await get_tree().process_frame
 	b._thing_menu(Vector2i(9, 7))

@@ -33,6 +33,9 @@ class Fx extends Node2D:
 		fn.call(self, clampf(t / dur, 0.0, 1.0))
 
 static func _fx(root: Node, pos: Vector2, dur: float, fn: Callable, z := 45) -> Fx:
+	if root is Node3D:
+		root.vfx(pos, dur, fn)   # the 3D view draws it on a board facing the camera (Effects3D)
+		return null
 	var f = Fx.new()
 	f.position = pos
 	f.dur = dur
@@ -52,6 +55,9 @@ static func _ease_out(k: float) -> float:
 
 ## One burst of square particles. opts: life, size, gravity, spread, dir, damping, radius, explosive.
 static func particles(root: Node, pos: Vector2, col: Color, amount := 14, speed := 120.0, opts := {}) -> void:
+	if root is Node3D:
+		root.motes(pos, col, amount, speed, opts)
+		return
 	var p = CPUParticles2D.new()
 	p.position = pos
 	p.z_index = 46
@@ -188,8 +194,7 @@ static func projectile(root: Node, from: Vector2, to: Vector2, style: String, co
 			n.draw_polyline(pts, Color(1, 1, 1, a), 2.5))
 		impact(root, to, style, col)
 		return 0.12
-	var speed = {"bow": 1500.0, "crossbow": 2000.0, "throw": 950.0}.get(style, 1000.0)
-	var travel = clampf(dist / speed, 0.08, 0.5)
+	var travel = travel_time(dist, style)
 	match style:
 		"bow", "crossbow":
 			var L = 24.0 if style == "bow" else 16.0
@@ -225,6 +230,12 @@ static func projectile(root: Node, from: Vector2, to: Vector2, style: String, co
 		if is_instance_valid(root):
 			impact(root, to, style, col))
 	return travel
+
+## Seconds a projectile takes over so many pixels (which the caller waits before what it does shows).
+static func travel_time(dist: float, style: String) -> float:
+	if style == "lightning":
+		return 0.12
+	return clampf(dist / {"bow": 1500.0, "crossbow": 2000.0, "throw": 950.0}.get(style, 1000.0), 0.08, 0.5)
 
 ## The small splash where a projectile lands.
 static func impact(root: Node, pos: Vector2, style: String, col: Color) -> void:

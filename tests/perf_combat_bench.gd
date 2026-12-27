@@ -188,7 +188,7 @@ func _frames(label: String, n: int, redraw: bool) -> void:
 	await get_tree().process_frame
 	for i in n:
 		if redraw:
-			b.map_view.queue_redraw()
+			b.stage.map_view.queue_redraw()
 		var t0 := Time.get_ticks_usec()
 		await get_tree().process_frame
 		rows.append([label, (Time.get_ticks_usec() - t0) / 1000.0])

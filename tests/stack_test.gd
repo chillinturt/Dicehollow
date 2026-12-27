@@ -14,13 +14,13 @@ func check(ok: bool, what: String) -> void:
 
 ## Is a's token drawn over b's?
 func over(a: String, bb: String) -> bool:
-	return b.tokens[a].get_index() > b.tokens[bb].get_index() and b.tokens[a].z_index >= b.tokens[bb].z_index
+	return b.stage.tokens[a].get_index() > b.stage.tokens[bb].get_index() and b.stage.tokens[a].z_index >= b.stage.tokens[bb].z_index
 
 ## Rebuild every token, so creation order is the order of `ids`.
 func rebuild(ids: Array) -> void:
-	for id in b.tokens.keys():
-		b.tokens[id].free()
-	b.tokens.clear()
+	for id in b.stage.tokens.keys():
+		b.stage.tokens[id].free()
+	b.stage.tokens.clear()
 	var all: Dictionary = Session.vstate.combatants
 	var copy := {}
 	for id in ids:
@@ -66,7 +66,7 @@ func _ready() -> void:
 			rebuild(order)
 			var how: String = "body made first" if order[0] == body else "living made first"
 			check(over(live, body), "%s: the living one is on top" % how)
-			check(b._token_at(spot) == b.tokens[live], "%s: an effect at the square goes to the living one" % how)
+			check(b._piece_at(spot) == live, "%s: an effect at the square goes to the living one" % how)
 			check(str(b._creature_at_pointer(spot).get("id", "")) == live, "%s: a click picks the living one" % how)
 		# Coming back up and going down again re-stacks tokens that already exist.
 		cb.death.dead = false
@@ -87,7 +87,7 @@ func _ready() -> void:
 	for order in [[one, two], [two, one]]:
 		rebuild(order)
 		check(over(two, one), "someone standing is drawn over someone unconscious")
-		check(b._token_at(spot) == b.tokens[two], "effects go to the one standing")
+		check(b._piece_at(spot) == two, "effects go to the one standing")
 		check(str(b._creature_at_pointer(spot).get("id", "")) == two, "a click picks the one standing")
 	var dead: Dictionary = eng.C(third)
 	dead.pos = spot
@@ -97,7 +97,7 @@ func _ready() -> void:
 	check(over(one, third) and over(two, one), "body, then unconscious, then standing")
 	up.pos = Vector2i(14, 8)
 	rebuild([one, third, two])
-	check(b._token_at(spot) == b.tokens[one], "with nobody standing, effects go to the unconscious one over the body")
+	check(b._piece_at(spot) == one, "with nobody standing, effects go to the unconscious one over the body")
 	check(str(b._creature_at_pointer(spot).get("id", "")) == one, "and so does a click")
 
 	print("== raising the dead picks the body")
@@ -125,7 +125,7 @@ func _ready() -> void:
 	for order in [[one, two], [two, one]]:
 		rebuild(order)
 		check(over(one, two), "the rider is drawn over its mount")
-		check(b._token_at(mount.pos) == b.tokens[two], "effects at the square go to the mount")
+		check(b._piece_at(mount.pos) == two, "effects at the square go to the mount")
 
 	print("STACK DONE errors=%d" % errors)
 	get_tree().quit()

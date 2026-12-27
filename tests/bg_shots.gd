@@ -58,8 +58,8 @@ func _ready() -> void:
 		if b.dm_tabs.get_tab_title(t) == "Map":
 			b.dm_tabs.current_tab = t
 	Session.request({"type": "dm_background", "key": key, "fit": false})
-	b.cam.position = Vector2(12, 8) * 64 + Vector2(160, 40)
-	b.cam.zoom = Vector2.ONE * 0.55
+	b.stage.cam.position = Vector2(12, 8) * 64 + Vector2(160, 40)
+	b.stage.cam.zoom = Vector2.ONE * 0.55
 	await _snap("bg_stretched")
 	b._open_bg_align()
 	await get_tree().process_frame
@@ -77,7 +77,7 @@ func _ready() -> void:
 	await _snap("bg_align_cropped")
 	ap.close()
 	Session.request({"type": "dm_grid_style", "style": {"show": false, "color": "#ffffff", "alpha": 0.2}})
-	b.cam.position = Vector2(14, 9) * 64 + Vector2(160, 40)
+	b.stage.cam.position = Vector2(14, 9) * 64 + Vector2(160, 40)
 	await _snap("bg_aligned_grid_hidden")
 	Session.request({"type": "dm_grid_style", "style": {}})
 	b._open_bg_library()
@@ -98,9 +98,9 @@ func _ready() -> void:
 	b._import_vtt(vp)
 	DirAccess.remove_absolute(vp)
 	made.append(CharacterStore.bg_original_of(str(Session.state.bg)))
-	b.map_view.terrain_hint = true
-	b.cam.position = Vector2(5, 4) * 64 + Vector2(160, 40)
-	b.cam.zoom = Vector2.ONE * 1.0
+	b.stage.map_view.terrain_hint = true
+	b.stage.cam.position = Vector2(5, 4) * 64 + Vector2(160, 40)
+	b.stage.cam.zoom = Vector2.ONE * 1.0
 	b._refresh_ui()
 	await _snap("bg_vtt_import")
 	Session.request({"type": "dm_background", "key": ""})

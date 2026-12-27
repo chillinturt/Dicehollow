@@ -384,6 +384,24 @@ func _in_play() -> void:
 	check(ps.get("stream", {}) is Dictionary and not ps.stream.has("realms"), "players' copy of the state leaves the other realms' records with the host")
 	var saved := MapStream.clean(st)
 	check(str(saved.get("realm", "")) == "underdark" and saved.get("realms", {}).has("surface") and saved.has("surface_light"), "a save made below keeps where the party is and the light above")
+	# What glows down here keeps its own light on ground put on the map (it used to turn into 20/20 ft lanterns).
+	var glow_at := func() -> Array:
+		return Session.state.get("objects", []).filter(func(ob): return str(ob.get("k", "")) == "lamp" and str(ob.get("name", "")) != "City lamp")
+	var glowing: Array = glow_at.call()
+	for step in range(1, 9):
+		if not glowing.is_empty():
+			break
+		MapStream.relocate(eng, here + Vector2i(60 * step, 0))
+		glowing = glow_at.call()
+	print("     %d glowing things on the map" % glowing.size())
+	check(not glowing.is_empty(), "something glows on the map down here")
+	check(glowing.all(func(ob): return bool(ob.get("on_picture", false)) and str(ob.get("name", "")) != ""), "each is part of the picture, with its name (%s)" % (str(glowing[0].get("name", "?")) if not glowing.is_empty() else "-"))
+	check(glowing.all(func(ob): return int(ob.bright) <= 10 and int(ob.dim) <= 20 and int(ob.bright) < int(ob.dim)), "and gives its own small light, 5 ft bright and 15 ft dim (lava 10 and 20), not a lantern's 20 and 20")
+	var lit: Array = Lighting.sources(eng).filter(func(src): return not glowing.is_empty() and src.pos == glowing[0].pos)
+	check(lit.size() == 1 and int(lit[0].ft) == int(glowing[0].bright) + int(glowing[0].dim), "the light rules use it")
+	if eng.C(a.id).pos + Vector2i(int(st.ox), int(st.oy)) != here:
+		MapStream.relocate(eng, here)
+		up = Quests.npc_by_nid(Session.state, "x%s:ascent" % str(best.key))
 	# Back up.
 	Session.request({"type": "site_use", "cid": a.id, "npc": str(up.nid), "act": "cross"})
 	check(Realms.realm_of(st) == "" and not st.has("realm"), "climbing back up returns the party to the surface")

@@ -204,7 +204,7 @@ func _screen() -> void:
 	check(b.hint_card != null and b.hint_skip.visible and not b.hint_got.visible, "Skip the intro, no Got it")
 	var vp: Vector2 = b.ui.get_viewport_rect().size
 	check(b.hint_card != null and Rect2(Vector2.ZERO, vp).encloses(b.hint_card.get_global_rect()), "the card is on screen")
-	check(b.goal_ring != null and b.goal_ring.visible and b.goal_ring.position == Vector2(Opening.ring_cell(s.stream)) * b.CELL + Vector2(b.CELL, b.CELL) * 0.5, "a ring glows on the road")
+	check(b.stage.goal_ring != null and b.stage.goal_ring.visible and b.stage.goal_ring.position == Vector2(Opening.ring_cell(s.stream)) * b.stage.CELL + Vector2(b.stage.CELL, b.stage.CELL) * 0.5, "a ring glows on the road")
 	# A one-time hint takes the card, then the intro line comes back.
 	b.hint_queue.append(["fight", {}])
 	b._hint_dismiss()
@@ -238,9 +238,9 @@ func _screen() -> void:
 	b._refresh_hotbar()
 	check(b.end_btn.text == "End Turn" and b.hotbar.find_child("ArrowedAttack", true, false) == null, "they go when the hint does")
 	# The roll toast.
-	var n0: int = b.fx_root.get_children().filter(func(x): return x.name.begins_with("RollToast")).size()
+	var n0: int = b.stage.fx_root.get_children().filter(func(x): return x.name.begins_with("RollToast")).size()
 	var big: bool = b._roll_toast({"t": "dice", "cid": hero.id, "tid": "", "label": "Longsword · AC 12", "dice": [{"s": 20, "v": 20}], "mod": 5, "total": 25, "result": "CRIT", "kind": "d20"})
-	var n1: int = b.fx_root.get_children().filter(func(x): return x.name.begins_with("RollToast")).size()
+	var n1: int = b.stage.fx_root.get_children().filter(func(x): return x.name.begins_with("RollToast")).size()
 	check(n1 == n0 + 1 or not Hints.toast_on(), "a roll toast appears by the token")
 	check(big or not Hints.toast_on(), "a natural 20 is a big moment")
 	check(not b._roll_toast({"t": "dice", "cid": hero.id, "label": "Damage", "dice": [{"s": 8, "v": 5}], "mod": 3, "total": 8, "kind": "damage"}), "no toast for damage")
@@ -250,7 +250,7 @@ func _screen() -> void:
 	await _frames(3)
 	check(not Opening.active(s.stream), "Skip the intro ends it")
 	check(b.hint_now != "intro", "the intro card goes")
-	check(b.goal_ring == null or not b.goal_ring.visible, "and the ring")
+	check(b.stage.goal_ring == null or not b.stage.goal_ring.visible, "and the ring")
 	b.queue_free()
 	await _frames(1)
 	Session.leave()

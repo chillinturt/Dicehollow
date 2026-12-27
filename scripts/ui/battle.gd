@@ -1,10 +1,10 @@
 extends Node2D
 ## The play screen shared by DM and players: battle map, tokens, hotbar, initiative, log and DM tools.
 
-const CELL := 64
-const MapViewScript := preload("res://scripts/ui/map_view.gd")
+const MapStage := preload("res://scripts/ui/map_stage.gd")
+const MapStage2D := preload("res://scripts/ui/map_stage_2d.gd")
+const MapStage3D := preload("res://scripts/ui/map_stage_3d.gd")
 const MonsterEditorScript := preload("res://scripts/ui/monster_editor.gd")
-const TokenScript := preload("res://scripts/ui/token.gd")
 const Vfx := preload("res://scripts/ui/vfx.gd")
 const RIGHT_W := 380   # inspect / log column
 const BOTTOM_H := 214  # card / hotbar bar
@@ -12,11 +12,18 @@ const DM_W := 350      # DM toolbox
 const EDGE_W := 28     # the tab on a screen edge that brings a hidden side panel back
 const CAT_COLORS := {"attack": Color("#b5523b"), "spell": Color("#6b4fb0"), "feature": Color("#b08a2e"), "basic": Color("#4a5a6e"), "toggle": Color("#2f7a6a")}
 
-var map_view: Node2D
-var tokens_root: Node2D
-var fx_root: Node2D
-var cam: Camera2D
-var tokens := {}
+## The map and everything on it. The battle screen reaches it only through MapStage's functions and its marks
+## (places in squares, screen positions in pixels); the stage owns the drawing, the camera and the creatures' pieces.
+var stage: MapStage
+var old_stages: Array = []        # stages changed away from, freed once no event being played waits on them
+var view_box: HBoxContainer       # the 2D/3D button and, in 3D, low walls and north
+var view_btn: Button
+var low_btn: Button
+var north_btn: Button
+var turning := false              # right-drag in 3D: turn and tilt the view
+var sliding := false              # left-drag in 3D: slide it
+var held := {}                    # a mouse button held down on the 3D map, not yet known to be a click or a drag (_press_3d)
+var align_from_3d := false        # the align tool is open and took the view back to 2D for a while
 
 # HUD
 var hud: CanvasLayer
@@ -94,6 +101,8 @@ var panning := false
 # finger dragging the map pans it instead of clicking where it landed.
 const TOUCH_DRAG_MODES := ["paint", "draw", "ruler"]
 const TOUCH_SLOP := 14.0          # how far a finger may wander (screen px) and still count as a tap
+const TILT_SLOP := 14.0           # 3D: how far two fingers go before it is told whether they tilt or pinch
+const TWIST_SLOP := 0.12          # and how far they turn (radians) before the view turns with them
 const TOUCH_HOLD_MS := 550        # held this long without moving = long press (cancel / look)
 var touches := {}                 # finger index -> screen position, for fingers that landed on the map
 var touch_start := Vector2.ZERO
@@ -103,6 +112,10 @@ var touch_multi := false          # a second finger joined (pinch): no tap eithe
 var touch_held := false           # the long press already happened
 var touch_gap := 0.0              # pinch: distance between the two fingers last time (0 = start afresh)
 var touch_mid := Vector2.ZERO     # pinch: the point between them last time
+var touch_from := []              # two fingers on the 3D map: where each came down (or was when the other left)
+var touch_way := ""               # what the two are doing there: "" not clear yet, "pinch" (zoom, turn, slide), "tilt"
+var touch_line := Vector2.ZERO    # from the one finger to the other last time
+var touch_twist := 0.0            # how far they have turned, until it is enough to turn the view
 var touch_armed := Vector2i(-1, -1)   # tap-again-to-confirm: the cell the last tap previewed
 # Phones (polish chat 6): a map-first layout below UIKit.COMPACT_W x COMPACT_H design pixels. The top bar keeps the
 # initiative, 🌍 Map, End Turn and a ☰ menu; the hotbar is one row of big buttons with a More drawer; the details,
@@ -142,15 +155,10 @@ const PHONE_BTN_H := 52
 const SHEET_HANDLE_H := 46
 var event_queue: Array = []
 var playing := false
-# Tokens walking on screen: cid -> {"pts": Array of world points still to reach, "step": seconds per square}.
-# Moved along in _process, so a map shift can move the points too, and several tokens can walk at once.
-var walks := {}
 const WALK_STEP := 0.08          # seconds per square in a fight
 const TRAVEL_STEP := 0.05        # seconds per square outside a fight (a whole party walks together)
 const TRAVEL_MAX := 1.6          # the longest a walk outside a fight takes on screen, however far it goes
-var _step_sfx_ms := 0
 var _group_step := TRAVEL_STEP
-var _cam_tw: Tween
 var last_turn_id := ""
 var monster_filter := ""
 var mon_fill: Callable
@@ -344,15 +352,8 @@ func _ready() -> void:
 	RenderingServer.set_default_clear_color(UIKit.BG)
 	# The hand cursor over a usable thing (_hover_usable) never outlives the battle screen.
 	tree_exiting.connect(func(): Input.set_default_cursor_shape(Input.CURSOR_ARROW))
-	map_view = MapViewScript.new()
-	add_child(map_view)
-	tokens_root = Node2D.new()
-	add_child(tokens_root)
-	fx_root = Node2D.new()
-	add_child(fx_root)
-	cam = Camera2D.new()
-	add_child(cam)
-	cam.make_current()
+	stage = _new_stage(bool(_view_get("3d", false)))
+	add_child(stage)
 	_build_hud()
 	Session.state_changed.connect(_on_state)
 	Session.chat_received.connect(func(t): log_rt.append_text("\n[color=#9fe6ff]%s[/color]" % t))
@@ -364,7 +365,7 @@ func _ready() -> void:
 	Session.scene_view_arrived.connect(_on_scene_view)
 	Session.handout_shown.connect(_show_handout)
 	Session.pinged.connect(_on_ping)
-	Session.ruler_shared.connect(func(peer, from, to, who, col): map_view.set_shared_ruler(peer, from, to, who, Color(col) if Color.html_is_valid(col) else UIKit.GOLD))
+	Session.ruler_shared.connect(func(peer, from, to, who, col): stage.set_shared_ruler(peer, from, to, who, Color(col) if Color.html_is_valid(col) else UIKit.GOLD))
 	Session.players_changed.connect(_fill_chat_to)
 	Session.scenes_changed.connect(func(): _fill_scene_imports(); _refresh_scenes())
 	Session.campaign_saved.connect(func(_ok): _refresh_dm())
@@ -385,10 +386,10 @@ func _ready() -> void:
 			if get_window().files_dropped.is_connected(_on_files_dropped):
 				get_window().files_dropped.disconnect(_on_files_dropped))
 	Session.bg_progress.connect(_on_bg_progress)
-	map_view.set_state(Session.vstate)
+	stage.set_state(Session.vstate)
 	_update_fog()
-	cam.position = Vector2(Session.vstate.w, Session.vstate.h) * CELL * 0.5
-	cam.zoom = Vector2.ONE * 0.8
+	stage.center_on(Vector2(Session.vstate.w, Session.vstate.h) * 0.5)
+	stage.set_zoom(0.8)
 	_sync_tokens([])
 	for line in Session.vstate.get("log", []):
 		log_rt.append_text("\n" + line)
@@ -733,6 +734,7 @@ func _build_hud() -> void:
 	bottom.resized.connect(_layout_hud)
 	get_viewport().size_changed.connect(_layout_hud)
 	_layout_hud.call_deferred()
+	_build_view_box()
 	# Floating helpers.
 	tip = UIKit.rich("", true)
 	tip.autowrap_mode = TextServer.AUTOWRAP_OFF
@@ -891,6 +893,21 @@ func _fill_view_menu(pm: PopupMenu) -> void:
 		pm.add_item("Map only: hide both panels   F3", 5)
 		pm.add_item("Show every panel", 6)
 	pm.add_separator()
+	pm.add_check_item("3D view" if compact else "3D view   V", 16)
+	pm.set_item_checked(pm.get_item_index(16), stage.is_3d())
+	if stage.is_3d():
+		pm.add_check_item("Low walls", 17)
+		pm.set_item_checked(pm.get_item_index(17), bool(_view_get("low_walls", false)))
+		pm.add_item("North up" if compact else "North up   Home", 18)
+		for q in MapStage3D.QUALITIES:
+			var picked: bool = int(_view_get("quality", MapStage3D.AUTO)) == int(q[0])
+			pm.add_radio_check_item("3D quality: " + str(q[1]) + (" (now %s)" % stage.quality_word() if picked and int(q[0]) == MapStage3D.AUTO else ""), 20 + int(q[0]))
+			pm.set_item_checked(pm.get_item_index(20 + int(q[0])), picked)
+			if int(q[0]) == MapStage3D.AUTO:
+				pm.set_item_tooltip(pm.get_item_index(20 + int(q[0])), "Starts at High on a computer and Low on a phone, and draws more simply by itself when frames are slow.")
+		pm.add_check_item("Frame rate", 23)
+		pm.set_item_checked(pm.get_item_index(23), rate_lbl != null)
+	pm.add_separator()
 	pm.add_item("Open every section", 7)
 	pm.add_item("Fold every section", 8)
 	pm.add_separator()
@@ -936,6 +953,11 @@ func _on_view_menu(id: int) -> void:
 		12: _set_admin(not admin_on)
 		15: _pop_out_table_view()
 		14: Hints.set_toast(not Hints.toast_on())
+		16: _set_view_3d(not stage.is_3d())
+		17: _toggle_low_walls()
+		18: stage.north_up()
+		19, 20, 21, 22: _set_view_quality(id - 20)
+		23: _toggle_rate()
 		13:
 			_classic = 0 if _classic_bar() else 1
 			_ui_set("classic_bar", _classic == 1)
@@ -953,7 +975,7 @@ func _toggle_draw() -> void:
 	_set_mode("draw")
 
 func _map_point() -> Vector2:
-	return get_global_mouse_position() / CELL
+	return stage.pointer_point()   # the ground itself: a line goes past a piece standing in 3D, not up it
 
 func _draw_erase_at(p: Vector2) -> void:
 	var me: String = "DM" if Session.is_dm() else Session.my_name
@@ -965,14 +987,14 @@ func _draw_erase_at(p: Vector2) -> void:
 
 func _finish_line() -> void:
 	drawing = false
-	if map_view.draft.size() >= 2:
+	if stage.marks.draft.size() >= 2:
 		var pts: Array = []
-		for p in map_view.draft:
+		for p in stage.marks.draft:
 			pts.append(p.x)
 			pts.append(p.y)
 		Session.request({"type": "draw", "pts": pts, "col": Drawings.COLORS[draw_col], "w": 3})
-	map_view.draft = PackedVector2Array()
-	map_view.queue_redraw()
+	stage.marks.draft = PackedVector2Array()
+	stage.redraw_marks()
 
 ## Opens or folds the combat log under the details panel.
 func _set_log(on: bool) -> void:
@@ -1074,6 +1096,149 @@ func _ui_set(key: String, value) -> void:
 	cfg.set_value("ui", key, value)
 	cfg.save(SETTINGS)
 
+# ---------------------------------------------------------------- the 2D map or the 3D view
+# Each player picks, on their own device: V, the button over the map, ☰ View, or Options on the main menu. The table
+# view window keeps its own choice beside the DM's ([ui] table_3d...; the DM's are view_3d...).
+
+func _view_key(key: String) -> String:
+	return ("table_" if Session.watching else "view_") + key
+
+func _view_get(key: String, default):
+	return _ui_get(_view_key(key), default)
+
+func _view_set(key: String, value) -> void:
+	var cfg := ConfigFile.new()   # not _ui_set: the table view does keep these
+	cfg.load(SETTINGS)
+	cfg.set_value("ui", _view_key(key), value)
+	cfg.save(SETTINGS)
+
+func _new_stage(three_d: bool) -> MapStage:
+	if not three_d:
+		return MapStage2D.new()
+	var s := MapStage3D.new()
+	s.set_quality(int(_view_get("quality", MapStage3D.AUTO)))
+	s.quality_changed.connect(func(why: String): _flash(why))
+	s.world.low_walls = bool(_view_get("low_walls", false))
+	return s
+
+## Change between the flat map and the 3D view, in the middle of anything: the new one looks at the same spot from
+## as near, and the pieces stand where they stood.
+func _set_view_3d(on: bool, remember := true) -> void:
+	if on == stage.is_3d():
+		return
+	if on and _align_open():
+		_flash("Finish lining up the picture first: that tool works on the 2D map.")
+		return
+	var old := stage
+	stage = _new_stage(on)
+	stage.use_marks(old.marks)
+	add_child(stage)
+	move_child(stage, 0)
+	stage.set_state(Session.vstate)
+	_update_fog()
+	stage.center_on(old.view_point())
+	stage.set_zoom(old.view_zoom())
+	_sync_tokens([])
+	for id in old.creature_ids():
+		if stage.has_creature(id) and _seat_of(stage.creature_data(id)).is_empty():
+			stage.place_creature(id, old.creature_spot(id))
+	_update_goal_ring()
+	_refresh_highlights()
+	old.retire()
+	old_stages.append(old)
+	turning = false
+	sliding = false
+	panning = false
+	held = {}
+	_touch_pinch_start()
+	pointer_cid = ""
+	if on and _tips_on() and not _said_3d:
+		_said_3d = true
+		_flash("3D view: drag to move the map, pinch to zoom, twist two fingers to turn it, slide two fingers up or down to tilt it." if compact or MapStage3D.phone
+			else "3D view: drag to move, right-drag to turn and tilt, wheel to zoom. A click without dragging acts, as on the flat map.")
+	if remember:
+		_view_set("3d", on)
+	_update_view_box()
+
+var _said_3d := false
+
+func _toggle_low_walls() -> void:
+	var on: bool = not bool(_view_get("low_walls", false))
+	_view_set("low_walls", on)
+	stage.set_low_walls(on)
+	_update_view_box()
+
+func _set_view_quality(q: int) -> void:
+	_view_set("quality", q)
+	MapStage3D.start_over()
+	stage.set_quality(q)
+
+## A small count of the 3D view's frames, to see how a device copes.
+var rate_lbl: Label
+var _rate_ms := PackedFloat32Array()
+
+func _toggle_rate() -> void:
+	if rate_lbl != null:
+		rate_lbl.queue_free()
+		rate_lbl = null
+		return
+	rate_lbl = UIKit.lbl("", 14, UIKit.GOLD)
+	rate_lbl.name = "FrameRate"
+	rate_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_rate_ms.clear()
+	ui.add_child(rate_lbl)
+
+func _count_frame(delta: float) -> void:
+	_rate_ms.append(delta * 1000.0)
+	if _rate_ms.size() < 120:
+		return
+	var sum := 0.0
+	for ms in _rate_ms:
+		sum += ms
+	_rate_ms.sort()
+	rate_lbl.text = "%d FPS, slowest %d   %s" % [roundi(120000.0 / sum), roundi(1000.0 / _rate_ms[118]), "3D " + stage.quality_word() if stage.is_3d() else "2D"]
+	rate_lbl.position = Vector2(_left_edge() + 8.0, top_bar.size.y + 8.0)
+	_rate_ms.clear()
+
+func _build_view_box() -> void:
+	view_box = UIKit.hbox(4)
+	view_box.name = "ViewBox"
+	low_btn = UIKit.btn("Low walls", _toggle_low_walls, "Squash walls and trees down to stumps, to see past them")
+	low_btn.name = "LowWalls"
+	low_btn.toggle_mode = true
+	north_btn = UIKit.btn("⬆ North", func(): stage.north_up(), "Turn the view back to north up (Home). Again: look straight down; once more: tilt back.")
+	north_btn.name = "NorthUp"
+	view_btn = UIKit.btn("3D", func(): _set_view_3d(not stage.is_3d()), "")
+	view_btn.name = "View3D"
+	for b in [low_btn, north_btn, view_btn]:
+		b.focus_mode = Control.FOCUS_NONE
+		view_box.add_child(b)
+	ui.add_child(view_box)
+	ui.move_child(view_box, 0)   # messages and cards go over it
+	_update_view_box()
+
+func _update_view_box() -> void:
+	if view_box == null:
+		return
+	var three: bool = stage.is_3d()
+	low_btn.visible = three and not compact   # (a small screen has it in its ☰ menu)
+	north_btn.text = "⬆" if compact else "⬆ North"
+	low_btn.set_pressed_no_signal(bool(_view_get("low_walls", false)))
+	north_btn.visible = three
+	view_btn.text = "2D" if three else "3D"
+	view_btn.tooltip_text = "Back to the flat map (V)" if three else "See the map in 3D (V). Drag or WASD moves it, right-drag turns and tilts, the wheel zooms, Z and X turn."
+	_place_view_box()
+
+## Over the map's top right corner, beside the details panel.
+func _place_view_box() -> void:
+	if view_box == null or top_bar == null:
+		return
+	view_box.reset_size()
+	var y := top_bar.size.y + 8.0
+	if compact and prompt_box.visible:
+		y += prompt_box.size.y + 8.0   # (a small screen has what to do next along the top)
+	view_box.position = Vector2(_right_edge() - view_box.size.x - 6.0, y)
+
 ## Fit the side panels into the space the top and bottom bars leave, whatever their real heights.
 func _layout_hud() -> void:
 	if top_bar == null:
@@ -1102,6 +1267,8 @@ func _layout_hud() -> void:
 	_place_prompt()
 	_place_hint()
 	_place_stage()
+	if view_box != null:
+		_update_view_box()
 
 ## Centres the action prompt over the map, just under the top bar, wrapping it if the map is narrow.
 func _place_prompt() -> void:
@@ -1143,7 +1310,7 @@ func _on_backstage(e: Dictionary) -> void:
 	paint_buffer = []
 	_place_stage()
 	_show_banner(("✏ " if e.get("on", false) else "📍 ") + str(e.get("name", "")))
-	cam.position = Vector2(Session.vstate.w, Session.vstate.h) * CELL * 0.5
+	stage.center_on(Vector2(Session.vstate.w, Session.vstate.h) * 0.5)
 
 ## Make every label and check box under `node` wrap within its column instead of widening it.
 ## Only text stacked in a column (or set to expand) wraps: a short label beside buttons in a row keeps its width.
@@ -1284,7 +1451,7 @@ func _build_dm() -> void:
 	mpv.add_child(bh)
 	mpv.add_child(UIKit.btn("Clear terrain", func(): Session.request({"type": "dm_clear_map"})))
 	mpv = UIKit.section(mtab, "Size, look & background", "dm.map.setup", false)
-	mpv.add_child(UIKit.option(MapViewScript.THEME_CHOICES, Session.vstate.get("theme", "stone"), func(id): Session.request({"type": "dm_theme", "theme": id})))
+	mpv.add_child(UIKit.option(MapStage.THEME_CHOICES, Session.vstate.get("theme", "stone"), func(id): Session.request({"type": "dm_theme", "theme": id})))
 	var rs = UIKit.hbox()
 	map_w_spin = UIKit.spin(BgAlign.MIN_MAP, BgAlign.MAX_MAP_W, Session.vstate.w)
 	map_h_spin = UIKit.spin(BgAlign.MIN_MAP, BgAlign.MAX_MAP_H, Session.vstate.h)
@@ -1391,9 +1558,9 @@ func _build_dm() -> void:
 	_fill_npc_lib()
 	# Place names (taverns, shops, the town...) on the map, renamable.
 	mpv = UIKit.section(mtab, "Place names", "dm.map.labels", false)
-	mpv.get_meta("header").add_child(UIKit.check("Show", map_view.show_labels, func(p):
-		map_view.show_labels = p
-		map_view.queue_redraw()))
+	mpv.get_meta("header").add_child(UIKit.check("Show", stage.marks.show_labels, func(p):
+		stage.marks.show_labels = p
+		stage.redraw()))
 	labels_box = UIKit.vbox(4)
 	mpv.add_child(labels_box)
 	_fill_labels()
@@ -1755,8 +1922,15 @@ func _open_bg_align() -> void:
 		return
 	if mode != "":
 		_user_cancel()
-	bg_align = BgAlignPanel.new(self)
+	# It lines the picture up on the flat map (MapStage2D): a 3D view goes back to 2D while it is open.
+	align_from_3d = stage.is_3d()
+	_set_view_3d(false, false)
+	bg_align = BgAlignPanel.new(stage)
 	ui.add_child(bg_align)
+	bg_align.tree_exited.connect(func():
+		if align_from_3d and is_inside_tree() and not is_queued_for_deletion():
+			align_from_3d = false
+			_set_view_3d.call_deferred(true, false))
 
 func _open_bg_library() -> void:
 	if is_instance_valid(bg_library) and not bg_library.is_queued_for_deletion():
@@ -2407,7 +2581,7 @@ func _on_state_in(events: Array) -> void:
 		if e.get("t", "") == "backstage":
 			_on_backstage(e)
 	_place_stage()
-	map_view.set_state(Session.vstate)
+	stage.set_state(Session.vstate)
 	Music.follow(Session.vstate)
 	_refresh_gear_windows()
 	_update_fog()
@@ -2432,24 +2606,8 @@ func _on_state_in(events: Array) -> void:
 			_center_on(me)
 
 func _apply_map_shift(d: Vector2i) -> void:
-	var px := Vector2(d) * CELL
-	# A camera glide still on its way would land in the old frame: stop it where it is (shifted below).
-	if _cam_tw != null and _cam_tw.is_valid():
-		_cam_tw.kill()
-	cam.position += px
-	for id in tokens:
-		tokens[id].position += px
-	# Walks still playing head for the same squares, which have just moved.
-	for id in walks:
-		walks[id].from += px
-		var pts: Array = walks[id].pts
-		for i in pts.size():
-			pts[i] += px
-	for n in fx_root.get_children():
-		if n is Node2D or n is Control:
-			n.position += px
+	stage.shift(d)
 	MapStream.shift_in_place(event_queue, d)
-	map_view.hover += d
 	paint_buffer = []
 
 func _sync_tokens(events: Array) -> void:
@@ -2464,29 +2622,18 @@ func _sync_tokens(events: Array) -> void:
 		shown += Session.vstate.get("reserve", {}).values()
 	for c in shown:
 		seen[c.id] = true
-		var tk = tokens.get(c.id)
-		if tk == null:
-			tk = TokenScript.new()
-			tk.cid = c.id
-			tokens_root.add_child(tk)
-			tokens[c.id] = tk
-			tk.position = _token_pos(c)
-		tk.squeeze = Session.vengine != null and Session.vengine.squeezed(c)
-		tk.setup(c)
-		if _is_hidden(c.id):
-			tk.modulate.a = 0.35
-			tk.visible = not fog_preview
-		else:
-			tk.visible = _seen(c)
-		if not moving.has(c.id) and not playing:
-			tk.position = _token_pos(c)
-	for id in tokens.keys():
+		var ghost: bool = _is_hidden(c.id)
+		# A piece on its way somewhere (walking, or events still playing) is left where it is.
+		var place: bool = not stage.has_creature(c.id) or (not moving.has(c.id) and not playing)
+		stage.put_creature(c, Vector2(c.pos), {"seat": _seat_of(c),
+			"squeeze": Session.vengine != null and Session.vengine.squeezed(c), "ghost": ghost,
+			"visible": (not fog_preview) if ghost else _seen(c), "place": place})
+	for id in stage.creature_ids():
 		if not seen.has(id):
-			tokens[id].queue_free()
-			tokens.erase(id)
-	_stack_tokens()
+			stage.remove_creature(id)
+	stage.restack(_stack_rank)   # bodies first, then the unconscious, the standing, and riders last
 
-## Who a token is, when several share a square: the higher number is drawn on top.
+## Who a creature is, when several share a square: the higher number is drawn on top (MapStage.restack).
 const STACK_BODY := 0    # dead, or away in Maze's demiplane: under everyone
 const STACK_DOWN := 1    # unconscious
 const STACK_UP := 2
@@ -2501,17 +2648,6 @@ func _stack_rank(c: Dictionary) -> int:
 	if eng != null and (eng.has_cond(c, "unconscious") or (int(c.get("hp", 1)) <= 0 and not eng.beyond_death(c))):
 		return STACK_DOWN
 	return STACK_UP
-
-## Tokens are drawn in child order: bodies first, then the unconscious, the standing, and riders last.
-## (Child order rather than z_index, so hit effects and numbers still draw over every token.)
-func _stack_tokens() -> void:
-	var by_rank: Array = [[], [], [], []]
-	for tk in tokens_root.get_children():
-		if not tk.is_queued_for_deletion():
-			by_rank[_stack_rank(tk.data)].append(tk)
-	for group in by_rank:
-		for tk in group:
-			tokens_root.move_child(tk, -1)
 
 ## Fog of war for this screen. Players see what their side (or, with vision not shared, their own
 ## characters) can see; the DM sees everything, with the party's blind spots shaded, unless previewing.
@@ -2529,25 +2665,19 @@ func _update_fog_in() -> void:
 	# Players see it through their characters' eyes (darkvision lifts the shade); the DM sees the true light,
 	# or the party's view when previewing the fog.
 	if Lighting.all_bright(eng):
-		map_view.light = PackedByteArray()
+		stage.set_light(PackedByteArray())
 	elif Session.is_dm() and not fog_preview:
-		map_view.light = Lighting.grid(eng)
+		stage.set_light(Lighting.grid(eng))
 	else:
-		map_view.light = Lighting.view_grid(eng, Fog.sources(eng, 0 if Session.is_dm() or Session.watching else Session.my_peer()))
+		stage.set_light(Lighting.view_grid(eng, Fog.sources(eng, 0 if Session.is_dm() or Session.watching else Session.my_peer())))
 	if Session.is_dm():
 		var party: Dictionary = Fog.view_for(eng, 0)
 		fog_view = party if fog_preview else {}
-		map_view.fog = party
-		map_view.fog_dm = not fog_preview
-		map_view.show_secrets = not fog_preview
-		map_view.terrain_hint = not fog_preview
+		stage.set_fog(party, not fog_preview, not fog_preview, not fog_preview)
 	else:
 		fog_view = Fog.view_for(eng, 0 if Session.watching else Session.my_peer())   # the table view: the whole party's eyes
-		map_view.fog = fog_view
-		map_view.fog_dm = false
-		map_view.show_secrets = false
-		map_view.terrain_hint = false
-	map_view.redraw_changed()   # only the layers whose inputs changed (MapView)
+		stage.set_fog(fog_view, false, false, false)
+	stage.redraw_changed()   # only what changed is drawn again
 	# Players lose sight of (and their selection of) a creature that slips into the fog.
 	if not fog_view.is_empty() and selected_cid != "" and not _seen(_find(selected_cid)):
 		selected_cid = ""
@@ -2558,7 +2688,7 @@ func _seen(c: Dictionary) -> bool:
 
 func _play_events() -> void:
 	playing = true
-	while not event_queue.is_empty() or not walks.is_empty():
+	while not event_queue.is_empty() or stage.walking():
 		if event_queue.is_empty():
 			# Nothing more to play yet: let the walks finish (new events may come in meanwhile).
 			await _walks_done(true)
@@ -2575,28 +2705,22 @@ func _play_events() -> void:
 				_show_banner(str(e.get("text", "")))
 				Sfx.play("danger" if str(e.get("kind", "")) == "warn" else "combat_start", 0.0)
 			"move":
-				var tk = tokens.get(e.cid)
-				if tk:
+				if stage.has_creature(str(e.cid)):
 					var travel: bool = not Session.vstate.get("in_combat", false)
 					var step := WALK_STEP
 					if travel:
 						# Everyone in this group of walks keeps the same pace, so a column stays a column:
 						# quick, and a long trip still takes at most TRAVEL_MAX.
-						if walks.is_empty():
+						if not stage.walking():
 							_group_step = clampf(TRAVEL_MAX / maxf(1.0, float(_group_len(e))), 0.02, TRAVEL_STEP)
 						step = _group_step
-					_walk(str(e.cid), e.path, step)
+					stage.walk(str(e.cid), e.path, step)
 					if not travel:
 						await _walks_done()
 			"teleport":
-				var tk2 = tokens.get(e.cid)
-				if tk2:
+				if stage.has_creature(str(e.cid)):
 					Sfx.play("teleport")
-					var tw2 = create_tween()
-					tw2.tween_property(tk2, "modulate:a", 0.0, 0.12)
-					tw2.tween_callback(func(): tk2.position = Vector2(e.to) * CELL)
-					tw2.tween_property(tk2, "modulate:a", 1.0, 0.12)
-					await tw2.finished
+					await stage.blink_to(str(e.cid), Vector2(e.to))
 			"objfloat":
 				_spawn_float({"pos": e.pos, "text": e.text, "color": "#ffb347"})
 				await get_tree().create_timer(0.1).timeout
@@ -2628,14 +2752,13 @@ func _play_events() -> void:
 						await get_tree().create_timer(DiceTray.ROLL_TIME * 0.85).timeout
 			"sfx":
 				Sfx.play(str(e.get("name", "")))
-				var ctk = tokens.get(str(e.get("cid", "")))
-				if ctk and e.get("name", "") == "cast":
-					Vfx.cast_circle(fx_root, ctk.center(), Color("#c8a0ff"))
+				var cast_cid := str(e.get("cid", ""))
+				if stage.has_creature(cast_cid) and e.get("name", "") == "cast" and stage.creature_shown(cast_cid):   # never where an unseen caster stands
+					stage.fx_cast_circle(stage.creature_center(cast_cid), Color("#c8a0ff"))
 	playing = false
 	for c in Session.vstate.combatants.values() + (Session.vstate.get("reserve", {}).values() if Session.is_dm() else []):
-		var tk3 = tokens.get(c.id)
-		if tk3:
-			tk3.position = _token_pos(c)
+		if stage.has_creature(c.id):
+			stage.place_creature(c.id, Vector2(c.pos))
 
 ## Sound for an fx event the server didn't name one for, guessed from its kind and colour.
 func _fx_sfx(e: Dictionary) -> String:
@@ -2697,8 +2820,7 @@ func _show_dice(e: Dictionary) -> bool:
 	var mine: bool = mine_target or (not roller.is_empty() and int(roller.get("owner", 0)) == me)
 	if not DiceTray.wants(mine):
 		return false
-	var tk = tokens.get(str(e.get("cid", "")))
-	if roller.is_empty() or ((tk == null or not tk.visible) and not mine_target):
+	if roller.is_empty() or (not stage.creature_shown(str(e.get("cid", ""))) and not mine_target):
 		return false
 	var col := Color("#8fd0ff") if roller.get("team", "") == "party" else Color("#ff9c8f")
 	dice_tray.add_roll(e, str(roller.get("name", "?")), col)
@@ -2754,128 +2876,96 @@ func _build_volume() -> Control:
 	return h
 
 func _spawn_float(e: Dictionary) -> void:
-	var tk = tokens.get(e.get("cid", ""))
+	var cid := str(e.get("cid", ""))
+	var spot: Vector2
 	if e.has("pos"):
-		# A number over an object (MapObjects damage): a stand-in "token" at that cell.
+		# A number over an object (MapObjects damage): on that square, not on a creature.
 		if not Fog.cell_visible(fog_view, Session.vengine, e.pos):
 			return
-		tk = {"position": Vector2(e.pos) * CELL, "visible": true}
-	if tk == null or not tk.visible:
+		cid = ""
+		spot = Vector2(e.pos)
+	elif stage.creature_shown(cid):
+		spot = stage.creature_spot(cid)
+	else:
 		return
 	var text := str(e.text)
 	var crit: bool = text.begins_with("-") and str(e.get("color", "")).to_lower() == "#ffd166"
-	var l = Label.new()
-	l.text = text + ("!" if crit else "")
-	l.add_theme_font_size_override("font_size", 34 if crit else 26)
-	l.add_theme_color_override("font_color", Color(e.get("color", "#ffffff")))
-	l.add_theme_color_override("font_outline_color", Color.BLACK)
-	l.add_theme_constant_override("outline_size", 7 if crit else 6)
-	# A little sideways scatter so several numbers on one creature don't print over each other.
-	l.position = tk.position + Vector2(CELL * 0.5 - 20 + randf_range(-12.0, 12.0), -10)
-	l.z_index = 50
-	fx_root.add_child(l)
-	l.pivot_offset = l.get_combined_minimum_size() * 0.5
-	var tw = create_tween()
-	tw.set_parallel(true)
-	if crit or text.begins_with("-") or text.begins_with("+"):
-		# Numbers pop in, then drift up and fade.
-		l.scale = Vector2.ONE * (1.6 if crit else 1.25)
-		tw.tween_property(l, "scale", Vector2.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tw.tween_property(l, "position:y", l.position.y - 50, 1.2 if crit else 1.1)
-	tw.tween_property(l, "modulate:a", 0.0, 1.1).set_delay(0.6 if crit else 0.4)
-	tw.chain().tween_callback(l.queue_free)
-	_float_vfx(e, tk)
+	stage.float_text(spot, text, Color(e.get("color", "#ffffff")), crit)
+	_float_vfx(e, cid, spot)
 
-## Hit sparks, heal motes and death puffs that go with a floating number or label.
-func _float_vfx(e: Dictionary, tk) -> void:
+## Hit sparks, heal motes and death puffs that go with a floating number or label. cid: the creature it is
+## over, or "" for a number over an object on the square at `spot`.
+func _float_vfx(e: Dictionary, cid: String, spot: Vector2) -> void:
 	var text = str(e.get("text", ""))
 	var col = str(e.get("color", "")).to_lower()
-	# Object damage passes a stand-in Dictionary {position, visible} rather than a token.
-	var is_token: bool = not (tk is Dictionary)
-	var pos: Vector2 = tk.center() if is_token else tk.position + Vector2(CELL, CELL) * 0.5
+	var pos: Vector2 = stage.creature_center(cid) if cid != "" else spot + Vector2(0.5, 0.5)
 	if text.begins_with("-"):
 		var crit = col == "#ffd166"
 		var spark = Color("#ffd166") if crit else _last_hit_col
-		Vfx.hit(fx_root, pos, spark, crit)
-		if is_token:
-			tk.hit_react(Color(1, 0.3, 0.25), 2.0 if crit else 1.0)
+		stage.fx_hit(pos, spark, crit)
+		if cid != "":
+			stage.hit_react(cid, Color(1, 0.3, 0.25), 2.0 if crit else 1.0)
 		if crit:
-			_shake_camera(8.0)
+			stage.shake(8.0)
 	elif text.begins_with("+"):
-		Vfx.burst(fx_root, pos, Color(col), "heal")
+		stage.fx_burst(pos, Color(col), "heal")
 	elif text in ["Down!", "Slain", "Dead"]:
-		Vfx.death(fx_root, pos)
+		stage.fx_death(pos)
 	elif text == "Nat 20!":
-		Vfx.burst(fx_root, pos, Color("#ffd166"), "radiant")
+		stage.fx_burst(pos, Color("#ffd166"), "radiant")
 
-func _shake_camera(strength: float) -> void:
-	var tw = create_tween()
-	for i in 6:
-		var amt = strength * (1.0 - i / 6.0)
-		tw.tween_property(cam, "offset", Vector2(randf_range(-amt, amt), randf_range(-amt, amt)), 0.03)
-	tw.tween_property(cam, "offset", Vector2.ZERO, 0.04)
-
-## Pixel centre of whichever token has its top-left on this cell, or of the cell itself.
+## The middle (a point, in squares) of whichever creature's piece has its top-left on this cell, or of the cell itself.
 func _center_at(p) -> Vector2:
-	var tk = _token_at(p)
-	if tk != null:
-		return tk.center()
-	return Vector2(Vector2i(Vector2(p))) * CELL + Vector2(CELL, CELL) * 0.5
+	var cid := _piece_at(p)
+	if cid != "":
+		return stage.creature_center(cid)
+	return Vector2(Vector2i(Vector2(p))) + Vector2(0.5, 0.5)
 
-## The token in cell `p`, for effects aimed at that square: whoever is standing there before a rider, a ghost
-## up a rope, someone unconscious, and last of all a body.
-func _token_at(p):
+## The creature (its id, or "") in cell `p`, for effects aimed at that square: whoever is standing there before
+## a rider, a ghost up a rope, someone unconscious, and last of all a body.
+func _piece_at(p) -> String:
 	var cell = Vector2i(Vector2(p))
-	var best = null
+	var best := ""
 	var best_want := -1
 	const WANT := [0, 1, 3, 2]   # by stack rank: standing first, then above, down, body
 	for c in Session.vstate.combatants.values():
-		if Vector2i(Vector2(c.pos)) == cell and tokens.has(c.id):
+		if Vector2i(Vector2(c.pos)) == cell and stage.has_creature(c.id):
 			var want: int = WANT[_stack_rank(c)]
 			if want > best_want:
 				best_want = want
-				best = tokens[c.id]
+				best = c.id
 	return best
 
-## Where a creature's token sits. Creatures up in a Rope Trick space are drawn half-size,
-## stacked two abreast from the rope's cell upwards.
-func _token_pos(c: Dictionary) -> Vector2:
-	var base = Vector2(c.pos) * CELL
+## What a creature sits on, if not the ground of its square: {"mount": its mount's id}, or up in a Rope Trick
+## space {"rope": how many are up there before it}. The stage works out where that puts its piece.
+func _seat_of(c: Dictionary) -> Dictionary:
 	var eng: CombatEngine = Session.vengine
-	# A rider is drawn smaller, sitting on the middle of its mount (see token.gd RIDER_SCALE).
-	if eng != null and c.has("mount"):
-		var m: Dictionary = eng.mount_of(c)
-		if not m.is_empty():
-			return Vector2(m.pos) * CELL + _rider_offset(c, m)
-	if eng == null or not eng.in_rope(c):
-		return base
-	var i: int = 0
+	if eng == null:
+		return {}
+	if c.has("mount") and not eng.mount_of(c).is_empty():
+		return {"mount": str(c.mount)}
+	if not eng.in_rope(c):
+		return {}
+	var i := 0
 	for o in eng.rope_occupants(eng.rope_space(c)):
 		if o.id == c.id:
 			break
 		i += 1
-	return base + Vector2((i % 2) * CELL * 0.5, -(i / 2) * CELL * 0.5)
-
-## Where a rider's (smaller) token sits on its mount's: centred, riding high on its top edge so the mount's
-## own picture or initials stay readable underneath.
-func _rider_offset(c: Dictionary, m: Dictionary) -> Vector2:
-	var msz: float = float(m.get("form", {}).get("sz", m.get("sz", 1))) if not m.get("form", {}).is_empty() else float(m.get("sz", 1))
-	if msz > 1.0 and Session.vengine != null and Session.vengine.squeezed(m):
-		msz -= 1.0
-	var rsz: float = float(c.get("sz", 1)) * TokenScript.RIDER_SCALE
-	return Vector2((msz - rsz) * 0.5, -0.16 * msz) * CELL
+	return {"rope": i}
 
 ## Whoever the pointer is on: a creature up in a Rope Trick space or a rider if it is over that creature's
-## (smaller) token, otherwise whoever stands in `cell` (for a mounted pair, the mount).
+## (smaller) piece, otherwise whoever stands in `cell` (for a mounted pair, the mount).
 func _creature_at_pointer(cell: Vector2i) -> Dictionary:
 	var eng: CombatEngine = Session.vengine
-	var mp = get_global_mouse_position()
+	# In 3D the pointer can be on a piece itself: then it is that one, whoever shares its square.
+	if pointer_cid != "" and Vector2i(pointer_at.floor()) == cell:
+		var on: Dictionary = eng.C(pointer_cid)
+		if not on.is_empty() and not on.get("dead", false) and _seen(on):
+			return on
 	for c in Session.vstate.combatants.values():
 		var small: bool = eng.in_rope(c) or (c.has("mount") and not eng.mount_of(c).is_empty())
-		if small and not c.get("dead", false) and tokens.has(c.id):
-			var tk = tokens[c.id]
-			if Rect2(tk.position, Vector2.ONE * tk.cells() * CELL * tk.scale.x).has_point(mp) and _seen(c):
-				return c
+		if small and not c.get("dead", false) and stage.pointer_on_creature(c.id) and _seen(c):
+			return c
 	var o: Dictionary = eng.creature_at(cell)
 	# Someone on their feet before someone unconscious, should they share the square.
 	if not o.is_empty() and _stack_rank(o) == STACK_DOWN:
@@ -2913,30 +3003,21 @@ func _spawn_fx(e: Dictionary, style: String) -> float:
 	_last_hit_col = col if style in Vfx.MAGIC else Color("#ffcf8a")
 	match e.get("kind", ""):
 		"slash":
-			_lunge(_token_at(e.from), to - from)
-			Vfx.melee(fx_root, from, to, style if style in Vfx.MELEE_STYLES or style in Vfx.MAGIC else "sword", col)
+			stage.lunge(_piece_at(e.from), to - from)   # the attacker steps into its swing and back
+			stage.fx_melee(from, to, style if style in Vfx.MELEE_STYLES or style in Vfx.MAGIC else "sword", col)
 			return 0.12
 		"bolt":
-			return Vfx.projectile(fx_root, from, to, style, col)
+			return stage.fx_projectile(from, to, style, col)
 		"area":
 			var cells: Array = e.get("cells", [])
 			if cells.is_empty():
 				cells = [e.to]
-			Vfx.area(fx_root, to, cells, col, style)
+			stage.fx_area(to, cells, col, style)
 			if cells.size() >= 9:
-				_shake_camera(5.0)
+				stage.shake(5.0)
 		"burst":
-			Vfx.burst(fx_root, to, col, style)
+			stage.fx_burst(to, col, style)
 	return 0.0
-
-## The attacker steps into its swing and back.
-func _lunge(tk, dir: Vector2) -> void:
-	if tk == null or dir == Vector2.ZERO:
-		return
-	var base: Vector2 = tk.position
-	var tw = create_tween()
-	tw.tween_property(tk, "position", base + dir.normalized() * 14.0, 0.07).set_ease(Tween.EASE_OUT)
-	tw.tween_property(tk, "position", base, 0.12).set_ease(Tween.EASE_IN)
 
 # ================================================================ UI refresh
 
@@ -3088,8 +3169,8 @@ func _refresh_ui_in() -> void:
 	_refresh_inspect()
 	_refresh_highlights()
 	# Keep the hover tip true to the new state (an enemy stepped up, a resource was spent).
-	if tip.visible and map_view.hover.x >= 0:
-		_preview_at(map_view.hover)
+	if tip.visible and stage.marks.hover.x >= 0:
+		_preview_at(stage.marks.hover)
 	_check_pending_hit()
 	_check_pending_fix()
 	_refresh_undo()
@@ -4730,7 +4811,7 @@ func _show_handout(h: Dictionary) -> void:
 
 ## Someone pinged a square: a ring there for a moment, and a chime.
 func _on_ping(cell: Vector2i, who: String, col: String) -> void:
-	map_view.add_ping(cell, Color(col) if Color.html_is_valid(col) else UIKit.GOLD, who)
+	stage.add_ping(cell, Color(col) if Color.html_is_valid(col) else UIKit.GOLD, who)
 	Sfx.play("ping", 0.0)
 
 func _build_cover_row(dm: bool, sel: Array, c: Dictionary) -> void:
@@ -5054,46 +5135,42 @@ func _remove_selected() -> void:
 func _refresh_highlights() -> void:
 	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
-	map_view.reach_cells = []
+	stage.marks.reach_cells = []
 	move_reach = null
-	map_view.path_cells = []
-	map_view.area_cells = []
-	map_view.target_cells = []
-	map_view.object_cells = []
-	map_view.range_ft = 0
-	map_view.show_spawns = _dm() and not Session.vstate.in_combat
-	for id in tokens:
-		var tk = tokens[id]
-		tk.is_current = Session.vstate.in_combat and eng.current().get("id", "") == id
-		tk.is_selected = id == selected_cid or id == control_cid or id in selected_ids
-		tk.is_targetable = false
-		tk.queue_redraw()
+	stage.marks.path_cells = []
+	stage.marks.area_cells = []
+	stage.marks.target_cells = []
+	stage.marks.object_cells = []
+	stage.marks.range_ft = 0
+	stage.marks.show_spawns = _dm() and not Session.vstate.in_combat
+	for id in stage.creature_ids():
+		stage.mark_creature(id, Session.vstate.in_combat and eng.current().get("id", "") == id, id == selected_cid or id == control_cid or id in selected_ids)
 	if c.is_empty():
-		map_view.redraw_overlay()
+		stage.redraw_marks()
 		return
 	if mode == "target":
 		var a: Dictionary = pending.action
-		map_view.range_center = eng.center_of(c) * CELL
-		map_view.range_side = int(sqrt(eng.occupied_cells(c).size()))
-		map_view.range_ft = int(a.range)
+		stage.marks.range_center = eng.center_of(c)
+		stage.marks.range_side = int(sqrt(eng.occupied_cells(c).size()))
+		stage.marks.range_ft = int(a.range)
 		# Spiritual Weapon: its reach is measured from where it floats; the squares it can fly to are lit up.
 		if a.get("via_weapon", false) and eng.sw_pos(c).x >= 0:
-			map_view.range_center = (Vector2(eng.sw_pos(c)) + Vector2(0.5, 0.5)) * CELL
-			map_view.range_side = 1
+			stage.marks.range_center = Vector2(eng.sw_pos(c)) + Vector2(0.5, 0.5)
+			stage.marks.range_side = 1
 			if a.target == "point":
-				map_view.reach_cells = eng.sw_reach(c).keys()
+				stage.marks.reach_cells = eng.sw_reach(c).keys()
 		for o in Session.vstate.combatants.values():
 			if _valid_target(c, a, o):
-				tokens[o.id].is_targetable = true
+				stage.set_targetable(o.id, true)
 		if a.target == "object":
 			for ob in MapObjects.valid_targets(eng, c, a):
 				if Fog.cell_visible(fog_view, eng, ob.pos):
-					map_view.object_cells.append(ob.pos)
+					stage.marks.object_cells.append(ob.pos)
 	elif mode == "" and Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c):
 		# The search itself, not reachable()'s Dictionary: building that took about a third of the time.
 		move_reach = eng.flood(c, eng.move_budget(c))
-		map_view.reach_cells = move_reach.stop_cells()
-	map_view.redraw_overlay()
+		stage.marks.reach_cells = move_reach.stop_cells()
+	stage.redraw_marks()
 
 func _valid_target(c: Dictionary, a: Dictionary, o: Dictionary) -> bool:
 	var eng: CombatEngine = Session.vengine
@@ -5137,40 +5214,41 @@ func _preview_at(cell: Vector2i) -> void:
 func _preview_at_in(cell: Vector2i) -> void:
 	var eng: CombatEngine = Session.vengine
 	var c = eng.C(control_cid)
-	map_view.hover = cell
+	stage.marks.hover = cell
+	stage.marks.piece = pointer_cid if Vector2i(pointer_at.floor()) == cell else ""
 	_hover_usable(c, cell)
-	map_view.path_cells = []
-	map_view.path_danger = false
-	map_view.area_cells = []
-	map_view.aim_corner = map_view.NO_CORNER
+	stage.marks.path_cells = []
+	stage.marks.path_danger = false
+	stage.marks.area_cells = []
+	stage.marks.aim_corner = stage.marks.NO_CORNER
 	tip.visible = false
 	if c.is_empty() and mode == "":
 		# Nobody to play (yet): hovering a creature still says who it is.
 		var oc = _creature_at_pointer(cell)
 		if not oc.is_empty():
 			_show_tip(_creature_tip(oc))
-		map_view.redraw_overlay()
+		stage.redraw_marks()
 		return
 	if c.is_empty():
-		map_view.redraw_overlay()
+		stage.redraw_marks()
 		return
 	if mode == "aim_light":
-		map_view.area_cells = Lighting.beam_cells(eng, c, cell)
-		map_view.area_color = Color("#ffe08a")
+		stage.marks.area_cells = Lighting.beam_cells(eng, c, cell)
+		stage.marks.area_color = Color("#ffe08a")
 		if cell != c.pos:
 			_show_tip("[b]Aim the beam here[/b]\nClick to turn %s (free). Right-click or Esc to cancel." % _bb(str(c.name)))
 	elif mode == "target":
-		map_view.area_color = Color(1, 0.5, 0.2)
+		stage.marks.area_color = Color(1, 0.5, 0.2)
 		var a: Dictionary = pending.action
 		var area: Dictionary = _aim_area(a)
 		var pt: Vector2i = _aim_point(a, cell)
 		if a.target in ["point", "self_area"] or (a.target == "self" and not area.is_empty()):
 			if not area.is_empty():
 				var from_self: bool = a.target == "self_area" or area.get("shape", "") in ["cone", "line", "emanation"]
-				map_view.area_cells = eng.area_cells(c, area, pt, from_self)
+				stage.marks.area_cells = eng.area_cells(c, area, pt, from_self)
 				if EngineBase.corner_area(area, from_self) and a.target == "point":
-					map_view.aim_corner = pt
-				var hits: Array = eng.creatures_in_cells(map_view.area_cells, c.id if from_self else "").filter(_seen)
+					stage.marks.aim_corner = pt
+				var hits: Array = eng.creatures_in_cells(stage.marks.area_cells, c.id if from_self else "").filter(_seen)
 				var foes = hits.filter(func(o): return eng.hostile(c, o)).size()
 				var friends = hits.size() - foes
 				var txt := "[b]%s[/b]\n%d %s in the area" % [_bb(a.name), foes, "enemy" if foes == 1 else "enemies"]
@@ -5178,7 +5256,7 @@ func _preview_at_in(cell: Vector2i) -> void:
 					txt += "\n[color=#ff9c8f]⚠ %d all%s caught in it too[/color]" % [friends, "y is" if friends == 1 else "ies are"]
 				_show_tip(txt, Color("#ff9c8f") if friends > 0 else UIKit.GOLD)
 			else:
-				map_view.area_cells = [cell]
+				stage.marks.area_cells = [cell]
 			if a.target == "point" and int(a.range) > 0 and eng.dist_to_point(c, pt, area) > int(a.range) and not a.get("no_los", false) and not (a.get("kind", "") == "spell" and eng._cast_from_mind(c, a, cell, {})):
 				_show_tip("[color=#ff9c8f]Out of range[/color] (%d ft max)" % int(a.range), UIKit.BAD)
 			elif a.target == "point" and a.get("via_weapon", false):
@@ -5191,7 +5269,7 @@ func _preview_at_in(cell: Vector2i) -> void:
 			if ob.is_empty():
 				if not MapObjects.at(Session.vstate, cell).is_empty() and Fog.cell_visible(fog_view, eng, cell):
 					_show_tip("[color=#ff9c8f]%s can't be used on that[/color]" % _bb(a.name), UIKit.BAD)
-			elif map_view.object_cells.has(cell):
+			elif stage.marks.object_cells.has(cell):
 				var txt := "[b]%s[/b] → %s" % [_bb(a.name), MapObjects.tip(ob, _dm())]
 				if a.has("atk"):
 					var pw: int = 5 if eng.power_attack_on(c, a.atk, a.atk.get("melee", true)) else 0
@@ -5226,7 +5304,7 @@ func _preview_at_in(cell: Vector2i) -> void:
 			_show_tip(_spirit_weapon_tip(cell))
 		elif Session.vstate.in_combat and eng.is_turn_of(c) and _can_control(c) and in_reach and not reach.occupied_at(cell):
 			var path: Array = reach.path_to(cell)
-			map_view.path_cells = [c.pos] + path
+			stage.marks.path_cells = [c.pos] + path
 			var cost := reach.cost_at(cell)
 			var txt := "Move %d ft  ·  %d ft left after" % [cost, maxi(0, eng.move_budget(c) - cost)]
 			# Leaving an enemy's reach provokes an opportunity attack: say so before the click.
@@ -5238,23 +5316,23 @@ func _preview_at_in(cell: Vector2i) -> void:
 				txt += "\n[color=#ff9c8f]⚠ Opportunity attack from %s[/color]" % ", ".join(names)
 				if _tips_on():
 					txt += "\n[color=#a59cb5]Leaving an enemy's reach lets it strike you.\nDisengage first to move away safely.[/color]"
-				map_view.path_danger = true
+				stage.marks.path_danger = true
 			# A trap the party knows about on the square: say so (the move would set it off).
 			if MapObjects.avoids(eng, c, cell):
 				txt += "\n[color=#ff9c8f]⚠ A known trap is on that square: stepping there sets it off.[/color]"
-				map_view.path_danger = true
+				stage.marks.path_danger = true
 				threats.append(c)
 			_show_tip(txt, UIKit.BAD if not threats.is_empty() else UIKit.GOLD)
 	elif mode == "paint" or mode == "spawn" or mode == "place_monster" or mode == "place_object" or mode == "pick_object":
-		map_view.area_cells = _brush_cells(cell) if mode == "paint" else [cell]
-		map_view.area_color = Color(0.6, 0.8, 1.0)
-	map_view.redraw_overlay()
+		stage.marks.area_cells = _brush_cells(cell) if mode == "paint" else [cell]
+		stage.marks.area_color = Color(0.6, 0.8, 1.0)
+	stage.redraw_marks()
 
 ## The hover text for a floating spiritual weapon on `cell` ("" when there is none, or it is out of sight).
 func _spirit_weapon_tip(cell: Vector2i) -> String:
 	if not Fog.cell_visible(fog_view, Session.vengine, cell):
 		return ""
-	for sw in MapViewScript.spirit_weapons(Session.vstate):
+	for sw in MapStage.spirit_weapons(Session.vstate):
 		if sw.pos == cell:
 			return "[b]Spiritual Weapon[/b] (%s's)\n[color=#a59cb5]A floating spectral weapon, not a creature. On its caster's turn, a bonus action: it flies up to 20 ft and strikes a creature within 5 ft of it.[/color]" % _bb(sw.caster)
 	return ""
@@ -5614,7 +5692,7 @@ func _set_mode(m: String) -> void:
 			mode_lbl.text = "Ruler: drag on the map to measure (R or Esc to stop)"
 		"draw":
 			mode_lbl.text = "Drawing in %s: drag to draw · Shift+click a line to erase it · [ ] colour (P or Esc to stop)" % Drawings.COLOR_NAMES[draw_col]
-			map_view.draft_color = Color(Drawings.COLORS[draw_col])
+			stage.marks.draft_color = Color(Drawings.COLORS[draw_col])
 	cancel_btn.text = "✕ Cancel" if m in ["target", "aim_light"] else "✕ Stop"
 	if m == "target" and _card_aim != "":
 		_card_autotarget.call_deferred()   # the enemy card's Attack, after a slot or choice popup
@@ -5646,13 +5724,13 @@ func _cancel_mode() -> void:
 	mode = ""
 	pending = {}
 	ruler_drag = false
-	if drawing or not map_view.draft.is_empty():
+	if drawing or not stage.marks.draft.is_empty():
 		drawing = false
-		map_view.draft = PackedVector2Array()
-		map_view.queue_redraw()
-	if not map_view.ruler.is_empty():
-		map_view.ruler = []
-		map_view.queue_redraw()
+		stage.marks.draft = PackedVector2Array()
+		stage.redraw_marks()
+	if not stage.marks.ruler.is_empty():
+		stage.marks.ruler = []
+		stage.redraw_marks()
 		Session.share_ruler(Vector2i(-1, -1), Vector2i(-1, -1))   # put it away on everyone's screen too
 	prompt_box.visible = false
 	confirm_btn.visible = false
@@ -5667,13 +5745,13 @@ const RULER_SEND_MS := 60
 var _ruler_sent_ms := -100000
 
 func _share_ruler(now: bool) -> void:
-	if map_view.ruler.size() < 2:
+	if stage.marks.ruler.size() < 2:
 		return
 	var t := Time.get_ticks_msec()
 	if not now and t - _ruler_sent_ms < RULER_SEND_MS:
 		return
 	_ruler_sent_ms = t
-	Session.share_ruler(map_view.ruler[0], map_view.ruler[1])
+	Session.share_ruler(stage.marks.ruler[0], stage.marks.ruler[1])
 
 func _brush_cells(cell: Vector2i) -> Array:
 	var out: Array = []
@@ -5684,13 +5762,94 @@ func _brush_cells(cell: Vector2i) -> Array:
 
 # ================================================================ input
 
-## The pointer's last map position (mouse or finger), for snapping point-aimed spheres to a grid corner.
-var pointer_world := Vector2.ZERO
+## The pointer's last place on the map (mouse or finger; a point, in squares), for snapping point-aimed spheres to
+## a grid corner.
+var pointer_at := Vector2.ZERO
+## The creature whose standing piece it was on (3D; on the flat map always "": there a piece is its square).
+var pointer_cid := ""
+
+## Modes that act on the ground: a piece standing in the way (3D) doesn't stand for its square then.
+const GROUND_MODES := ["paint", "draw", "spawn", "place_monster", "place_object"]
 
 func _cell_under_mouse() -> Vector2i:
-	var p = get_global_mouse_position()
-	pointer_world = p
-	return Vector2i(floori(p.x / CELL), floori(p.y / CELL))
+	var pieces: bool = not mode in GROUND_MODES
+	pointer_at = stage.pointer_point(pieces)
+	pointer_cid = stage.pointer_creature() if pieces else ""
+	return Vector2i(floori(pointer_at.x), floori(pointer_at.y))
+
+## How far (screen pixels) the mouse may move with a button down and still click, on the 3D map.
+const CLICK_SLOP := 6.0
+
+## A mouse button on the 3D map does nothing until it is let go or has moved. Moved more than CLICK_SLOP it drags the
+## view: the left one slides it, the right one turns and tilts it. Let go before that, it is the click it is on the
+## flat map. So turning or sliding the view never puts an aimed spell away, opens a menu or walks anyone anywhere.
+## (Tools that draw with a drag keep the left button, and alt+click pings at once.) True when the event is taken.
+func _press_3d(mb: InputEventMouseButton) -> bool:
+	if not mb.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT]:
+		return false
+	if not mb.pressed:
+		return _drag_3d(mb)
+	if mb.button_index == MOUSE_BUTTON_LEFT and (mode in TOUCH_DRAG_MODES or mb.alt_pressed):
+		return false
+	if held.is_empty() or held.button == mb.button_index:
+		held = {"button": mb.button_index, "at": mb.position, "shift": mb.shift_pressed, "ctrl": mb.ctrl_pressed or mb.meta_pressed}
+		turning = false
+		sliding = false
+	return true
+
+## The rest of it: the mouse moving with a button held on the 3D map, and the button let go. Called before the HUD
+## gets the event (_input), so a drag goes on over the panels. True when the event is taken.
+func _drag_3d(event: InputEvent) -> bool:
+	if not stage.is_3d():
+		return false
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if panning:
+			stage.drag(mm.position - mm.relative, mm.position)
+			return true
+		if held.is_empty():
+			return false
+		var from: Vector2 = mm.position - mm.relative
+		if not (turning or sliding):
+			if mm.position.distance_to(held.at) <= CLICK_SLOP:
+				return true
+			turning = held.button == MOUSE_BUTTON_RIGHT
+			sliding = not turning
+			from = held.at
+			tip.visible = false
+		var by := mm.position - from
+		if turning:
+			stage.turn(-by.x * 0.008)
+			stage.tilt(by.y * 0.006)
+		else:
+			stage.drag(from, mm.position)
+		return true
+	if event is InputEventMouseButton and not event.pressed and not held.is_empty() and held.button == event.button_index:
+		var h := held
+		held = {}
+		if turning or sliding:
+			turning = false
+			sliding = false
+			if not _pointer_on_hud():
+				_preview_at(_cell_under_mouse())
+		elif h.button == MOUSE_BUTTON_LEFT:
+			_on_left_click(_cell_under_mouse(), h.shift, h.ctrl)
+		elif mode != "":
+			_user_cancel()
+		else:
+			_thing_menu(_cell_under_mouse())
+		return true
+	return false
+
+## The camera of a 3D view moved under a mouse that lies still: what is under the pointer may have changed.
+func _follow_view() -> void:
+	if not stage.view_moved() or not _mouse_on_map or not held.is_empty() or panning or not touches.is_empty() or get_viewport().gui_get_hovered_control() != null:
+		return
+	var cell := _cell_under_mouse()
+	if cell != stage.marks.hover or pointer_cid != stage.marks.piece:
+		_preview_at(cell)
+
+var _mouse_on_map := false   # the last the mouse did was move over the map
 
 ## The area an aimed action would place (a zone being moved previews the spell's own area).
 func _aim_area(a: Dictionary) -> Dictionary:
@@ -5702,9 +5861,9 @@ func _aim_area(a: Dictionary) -> Dictionary:
 func _aim_point(a: Dictionary, cell: Vector2i) -> Vector2i:
 	if a.get("target", "") != "point" or not EngineBase.corner_area(_aim_area(a)):
 		return cell
-	if Vector2i(floori(pointer_world.x / CELL), floori(pointer_world.y / CELL)) != cell:
+	if Vector2i(floori(pointer_at.x), floori(pointer_at.y)) != cell:
 		return cell   # not from the pointer (a token click): the square's top-left corner
-	return Vector2i(roundi(pointer_world.x / CELL), roundi(pointer_world.y / CELL))
+	return Vector2i(roundi(pointer_at.x), roundi(pointer_at.y))
 
 ## The mouse wheel belongs to whatever it started on until it rests for WHEEL_LATCH_MS: the map (zoom) or the HUD
 ## (a list scrolls). So a list scrolled to its end doesn't go on to zoom the map, and a zoom that drifts over a panel
@@ -5730,7 +5889,17 @@ func _pointer_on_hud() -> bool:
 func _on_top_bar(p: Vector2) -> bool:
 	return top_bar != null and top_bar.is_visible_in_tree() and top_bar.get_global_rect().has_point(p)
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		# Another window took the mouse: the button may be let go there.
+		held = {}
+		turning = false
+		sliding = false
+
 func _input(event: InputEvent) -> void:
+	if event is InputEventMouse and event.device != InputEvent.DEVICE_ID_EMULATION and _drag_3d(event):
+		get_viewport().set_input_as_handled()
+		return
 	if not _is_wheel(event) or not (event as InputEventMouseButton).pressed:
 		return
 	var now := Time.get_ticks_msec()
@@ -5745,7 +5914,7 @@ func _input(event: InputEvent) -> void:
 		get_viewport().set_input_as_handled()
 		var mb := event as InputEventMouseButton
 		if not _align_open() and mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
-			_zoom(1.1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.1)
+			stage.zoom_at_pointer(1.1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1.0 / 1.1)
 
 func _unhandled_input(event: InputEvent) -> void:
 	# The wheel on a list (scrolled to its end) or on the HUD: the list's, never the map's zoom.
@@ -5768,10 +5937,12 @@ func _unhandled_input(event: InputEvent) -> void:
 		return   # a finger pretending to be the mouse: _touch_input has it
 	if event is InputEventMouseButton:
 		var mb = event as InputEventMouseButton
+		if stage.is_3d() and _press_3d(mb):
+			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			_zoom(1.1)
+			stage.zoom_at_pointer(1.1)
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			_zoom(1.0 / 1.1)
+			stage.zoom_at_pointer(1.0 / 1.1)
 		elif mb.button_index == MOUSE_BUTTON_MIDDLE:
 			panning = mb.pressed
 		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed:
@@ -5797,8 +5968,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				_finish_line()
 	elif event is InputEventMouseMotion:
 		var mm = event as InputEventMouseMotion
+		if _drag_3d(mm):
+			return
 		if panning:
-			cam.position -= mm.relative / cam.zoom
+			stage.pan(-mm.relative)
+		_mouse_on_map = true
 		var cell = _cell_under_mouse()
 		if painting and mode == "paint":
 			for p in _brush_cells(cell):
@@ -5806,15 +5980,15 @@ func _unhandled_input(event: InputEvent) -> void:
 					paint_buffer.append(p)
 		if drawing and mode == "draw":
 			var mp := _map_point()
-			if map_view.draft.is_empty() or mp.distance_to(map_view.draft[map_view.draft.size() - 1]) >= 0.15:
-				if map_view.draft.size() < Drawings.MAX_POINTS:
-					map_view.draft.append(mp)
-				map_view.queue_redraw()
-		if ruler_drag and mode == "ruler" and (map_view.ruler.size() < 2 or map_view.ruler[1] != cell):
-			map_view.ruler = [ruler_from, cell]
+			if stage.marks.draft.is_empty() or mp.distance_to(stage.marks.draft[stage.marks.draft.size() - 1]) >= 0.15:
+				if stage.marks.draft.size() < Drawings.MAX_POINTS:
+					stage.marks.draft.append(mp)
+				stage.redraw_marks()
+		if ruler_drag and mode == "ruler" and (stage.marks.ruler.size() < 2 or stage.marks.ruler[1] != cell):
+			stage.marks.ruler = [ruler_from, cell]
 			_share_ruler(false)
-			map_view.queue_redraw()
-		if cell != map_view.hover or mode == "target":
+			stage.redraw_marks()
+		if cell != stage.marks.hover or mode == "target" or pointer_cid != stage.marks.piece:
 			_preview_at(cell)
 	elif event is InputEventKey and event.pressed and not event.echo:
 		if _typing():
@@ -5842,6 +6016,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				_map_only(side_shown or (dm_box != null and dm_shown))
 			KEY_F11:
 				_toggle_fullscreen()
+			KEY_V:
+				_set_view_3d(not stage.is_3d())
+			KEY_HOME:
+				stage.north_up()
 			KEY_E:
 				if not end_btn.disabled:
 					Session.request({"type": "end_turn"})
@@ -5910,24 +6088,6 @@ func _typing() -> bool:
 			return true
 	return false
 
-## Start (or extend) the on-screen walk of `cid`'s token along `path` (cells), `step` seconds a square.
-func _walk(cid: String, path: Array, step: float) -> void:
-	var tk = tokens.get(cid)
-	if tk == null:
-		return
-	var w: Dictionary = walks.get(cid, {})
-	if w.is_empty():
-		w = {"pts": [], "step": step, "from": tk.position, "t": 0.0}
-		walks[cid] = w
-	w.step = step
-	for p in path:
-		var q := Vector2(p) * CELL
-		var last: Vector2 = w.pts[-1] if not w.pts.is_empty() else w.from
-		if q.distance_squared_to(last) > 1.0:
-			w.pts.append(q)
-	if w.pts.is_empty():
-		walks.erase(cid)
-
 ## The most squares any walk takes in the run of walks starting with move event `e` (and the ones queued right
 ## after it), so the whole group can share one pace.
 func _group_len(e: Dictionary) -> int:
@@ -5946,52 +6106,29 @@ func _walks_done(one_frame := false) -> void:
 	if one_frame:
 		await get_tree().process_frame
 		return
-	while not walks.is_empty():
+	while stage.walking():
 		await get_tree().process_frame
 
-## Move walking tokens along; outside a fight the camera keeps the walker you control in view.
-func _step_walks(delta: float) -> void:
-	for id in walks.keys():
-		var tk = tokens.get(id)
-		if tk == null or not is_instance_valid(tk):
-			walks.erase(id)
-			continue
-		var w: Dictionary = walks[id]
-		w.t += delta
-		while w.t >= w.step and not w.pts.is_empty():
-			w.from = w.pts.pop_front()
-			w.t -= w.step
-			if Time.get_ticks_msec() - _step_sfx_ms >= 150:
-				_step_sfx_ms = Time.get_ticks_msec()
-				Sfx.play("step", 0.15)
-		if w.pts.is_empty():
-			tk.position = w.from
-			walks.erase(id)
-		else:
-			tk.position = (w.from as Vector2).lerp(w.pts[0], w.t / w.step)
-	var me = tokens.get(control_cid)
-	if walks.has(control_cid) and me != null and me.visible and not Session.vstate.get("in_combat", false):
-		var vp := get_viewport_rect().size
-		var off: Vector2 = (me.center() - cam.position) * cam.zoom
-		if absf(off.x) < vp.x * 0.5 and absf(off.y) < vp.y * 0.5:
-			var lim := vp * 0.3
-			var push := Vector2(signf(off.x) * maxf(0.0, absf(off.x) - lim.x), signf(off.y) * maxf(0.0, absf(off.y) - lim.y))
-			cam.position += push / cam.zoom * minf(1.0, delta * 8.0)
-
 func _process(delta: float) -> void:
-	_step_walks(delta)
+	if not old_stages.is_empty() and not playing:
+		for s in old_stages:
+			s.queue_free()
+		old_stages.clear()
+	stage.step_walks(delta)
+	# Outside a fight the camera keeps the walker you control in view.
+	if stage.is_walking(control_cid) and stage.creature_shown(control_cid) and not Session.vstate.get("in_combat", false):
+		stage.keep_in_view(control_cid, delta)
 	# A ruler left out stays on the other screens (they drop one that hasn't been heard of in 4 s).
-	if map_view.ruler.size() >= 2 and Time.get_ticks_msec() - _ruler_sent_ms > 1500:
+	if stage.marks.ruler.size() >= 2 and Time.get_ticks_msec() - _ruler_sent_ms > 1500:
 		_share_ruler(true)
 	# The map's hover tip goes away while the pointer is over the HUD.
 	if tip.visible and get_viewport().gui_get_hovered_control() != null:
 		tip.visible = false
-	# A rider's token stays on its mount's while the mount is moving.
-	for id in tokens:
-		var rtk = tokens[id]
-		if rtk.data.has("mount") and tokens.has(str(rtk.data.mount)):
-			var mtk = tokens[str(rtk.data.mount)]
-			rtk.position = mtk.position + _rider_offset(rtk.data, mtk.data)
+	_follow_view()
+	if rate_lbl != null:
+		_count_frame(delta)
+	if compact:
+		_place_view_box()
 	_place_move_ok()
 	if enemy_card != null and not compact:
 		_place_enemy_card()
@@ -6007,28 +6144,23 @@ func _process(delta: float) -> void:
 	if Input.is_key_pressed(KEY_W) or (arrows and Input.is_key_pressed(KEY_UP)): dir.y -= 1
 	if Input.is_key_pressed(KEY_S) or (arrows and Input.is_key_pressed(KEY_DOWN)): dir.y += 1
 	if dir != Vector2.ZERO:
-		cam.position += dir * 700.0 * delta / cam.zoom.x
-
-func _zoom(f: float) -> void:
-	var before = get_global_mouse_position()
-	cam.zoom = (cam.zoom * f).clamp(Vector2.ONE * 0.3, Vector2.ONE * 2.5)
-	var after = get_global_mouse_position()
-	cam.position += before - after
-
-## Zoom keeping the map point under `screen` (viewport coordinates) where it is: pinching.
-func _zoom_at(f: float, screen: Vector2) -> void:
-	var before := _screen_to_world(screen)
-	cam.zoom = (cam.zoom * f).clamp(Vector2.ONE * 0.3, Vector2.ONE * 2.5)
-	cam.position = before - (screen - get_viewport_rect().size * 0.5) / cam.zoom
-
-## Screen (viewport) point -> map point, from the camera itself (the canvas transform lags a frame behind it).
-func _screen_to_world(p: Vector2) -> Vector2:
-	return cam.position + (p - get_viewport_rect().size * 0.5) / cam.zoom
+		stage.pan(dir * 700.0 * delta)
+	# Turning a 3D view: Z and X (E is End Turn), Page Up and Page Down tilt.
+	if stage.is_3d() and not (Input.is_key_pressed(KEY_CTRL) or Input.is_key_pressed(KEY_META)):
+		var by := float(Input.is_key_pressed(KEY_X)) - float(Input.is_key_pressed(KEY_Z))
+		var lean := float(Input.is_key_pressed(KEY_PAGEUP)) - float(Input.is_key_pressed(KEY_PAGEDOWN))
+		if by != 0.0:
+			stage.turn(by * 1.8 * delta)
+		if lean != 0.0:
+			stage.tilt(lean * 1.2 * delta)
 
 func _touch_cell(p: Vector2) -> Vector2i:
-	var w := _screen_to_world(p)
-	pointer_world = w
-	return Vector2i(floori(w.x / CELL), floori(w.y / CELL))
+	var pieces: bool = not mode in GROUND_MODES
+	var w := stage.point_at(p, pieces)
+	pointer_at = w
+	pointer_cid = stage.creature_at(p) if pieces else ""
+	_mouse_on_map = false
+	return Vector2i(floori(w.x), floori(w.y))
 
 ## Fingers on the map. One finger: tap = click, drag = pan, hold = cancel the action / look at the square.
 ## Two fingers: pinch to zoom, move both to pan. Fingers that land on the HUD never get here (the GUI takes them).
@@ -6061,24 +6193,70 @@ func _touch_input(event: InputEvent) -> void:
 			var ids: Array = touches.keys()
 			var a: Vector2 = touches[ids[0]]
 			var b: Vector2 = touches[ids[1]]
+			if stage.is_3d():
+				_two_fingers(a, b)
+				return
 			var gap := a.distance_to(b)
 			var mid := (a + b) / 2.0
 			if touch_gap > 0.0 and gap > 1.0:
-				cam.position -= (mid - touch_mid) / cam.zoom
-				_zoom_at(gap / touch_gap, mid)
+				stage.pan(touch_mid - mid)
+				stage.zoom_about(gap / touch_gap, mid)
 			touch_gap = gap
 			touch_mid = mid
 		elif not (mode in TOUCH_DRAG_MODES) and not _align_open():
+			if stage.is_3d():
+				# The ground under the finger stays under it.
+				var from := sd.position - sd.relative
+				if not touch_moved and (touch_multi or sd.position.distance_to(touch_start) > TOUCH_SLOP):
+					touch_moved = true
+					from = from if touch_multi else touch_start
+				if touch_moved:
+					stage.drag(from, sd.position)
+				return
 			if not touch_moved and (touch_multi or sd.position.distance_to(touch_start) > TOUCH_SLOP):
 				touch_moved = true
 				if not touch_multi:
-					cam.position -= (sd.position - touch_start - sd.relative) / cam.zoom   # catch up the slop
+					stage.pan(-(sd.position - touch_start - sd.relative))   # catch up the slop
 			if touch_moved:
-				cam.position -= sd.relative / cam.zoom
+				stage.pan(-sd.relative)
+
+## Two fingers on the 3D map. Both going up or down together tilt the view; anything else zooms it by how far apart they
+## are, turns it as they turn and slides it as they go, the ground between them staying there. Which it is shows in
+## the first bit of the way and holds until a finger lifts, so a pinch never tilts the view by the way.
+func _two_fingers(a: Vector2, b: Vector2) -> void:
+	var mid := (a + b) * 0.5
+	if touch_way == "":
+		var da: Vector2 = a - touch_from[0]
+		var db: Vector2 = b - touch_from[1]
+		var far := maxf(da.length(), db.length())
+		var near := minf(da.length(), db.length())
+		# (Fingers report one after the other: one may have gone a little way before the other is heard of.)
+		if far < TILT_SLOP or (near < far * 0.35 and far < TILT_SLOP * 2.5):
+			return
+		var level := near >= far * 0.35 and da.y * db.y > 0.0 and absf(da.y) > absf(da.x) * 1.5 and absf(db.y) > absf(db.x) * 1.5
+		touch_way = "tilt" if level else "pinch"
+	elif touch_way == "tilt":
+		stage.tilt((mid.y - touch_mid.y) * 5.4 / maxf(1.0, get_viewport().get_visible_rect().size.y))
+	else:
+		if touch_gap > 1.0 and a.distance_to(b) > 1.0:
+			var by := touch_line.angle_to(b - a)
+			if absf(touch_twist) < TWIST_SLOP:
+				touch_twist += by
+				by = 0.0
+			stage.drag(touch_mid, mid)
+			stage.zoom_about(a.distance_to(b) / touch_gap, mid)
+			if by != 0.0:
+				stage.turn_about(by, mid)
+	touch_gap = a.distance_to(b)
+	touch_line = b - a
+	touch_mid = mid
 
 ## Measure the pinch from where the first two fingers are now (or stop pinching with fewer than two).
 func _touch_pinch_start() -> void:
 	touch_gap = 0.0
+	touch_way = ""
+	touch_twist = 0.0
+	touch_from = touches.values().slice(0, 2)
 	if touches.size() >= 2:
 		var ids: Array = touches.keys()
 		touch_gap = (touches[ids[0]] as Vector2).distance_to(touches[ids[1]])
@@ -6204,14 +6382,14 @@ func _on_left_click(cell: Vector2i, shift: bool, ctrl := false) -> void:
 				_draw_erase_at(_map_point())
 			else:
 				drawing = true
-				map_view.draft = PackedVector2Array([_map_point()])
+				stage.marks.draft = PackedVector2Array([_map_point()])
 			return
 		"ruler":
 			ruler_from = cell
 			ruler_drag = true
-			map_view.ruler = [cell, cell]
+			stage.marks.ruler = [cell, cell]
 			_share_ruler(true)
-			map_view.queue_redraw()
+			stage.redraw_marks()
 			return
 		"target":
 			_target_click(cell)
@@ -6314,9 +6492,9 @@ func _refresh_usable() -> void:
 				var r: Dictionary = MapObjects.verbs_at(eng, c, p, acts)
 				if not r.is_empty() and not r.main.is_empty() and r.main.get("reach", false):
 					cells.append(p)
-	if cells != map_view.usable_cells:
-		map_view.usable_cells = cells
-		map_view.queue_redraw()
+	if cells != stage.marks.usable_cells:
+		stage.marks.usable_cells = cells
+		stage.redraw_marks()
 
 static func _cheb(a: Vector2i, b: Vector2i) -> int:
 	return maxi(absi(a.x - b.x), absi(a.y - b.y))
@@ -6329,7 +6507,7 @@ func _hover_usable(c: Dictionary, cell: Vector2i) -> void:
 		if eng.in_bounds(cell) and Fog.cell_visible(fog_view, eng, cell):
 			var r: Dictionary = MapObjects.verbs_at(eng, c, cell)
 			on = not r.is_empty() and not r.main.is_empty()
-	map_view.use_hover = cell if on else Vector2i(-1, -1)
+	stage.marks.use_hover = cell if on else Vector2i(-1, -1)
 	Input.set_default_cursor_shape(Input.CURSOR_POINTING_HAND if on else Input.CURSOR_ARROW)
 
 ## A click on a thing: its main verb. False when the click should walk instead (nothing to use there, or in a
@@ -6454,7 +6632,8 @@ func _verb_menu(c: Dictionary, r: Dictionary, verbs: Array, title: String, kind 
 	pm.popup_hide.connect(pm.queue_free)
 	ui.add_child(pm)
 	# Beside the thing itself (just right of its square), so a prompt never opens far from what it's about.
-	var pos: Vector2 = at if at.x >= 0 else get_viewport().get_canvas_transform() * ((Vector2(r.get("cell", Vector2i.ZERO)) + Vector2(1.05, 0.0)) * CELL)
+	var sq := stage.square_rect(r.get("cell", Vector2i.ZERO), "", true)
+	var pos: Vector2 = at if at.x >= 0 else sq.position + Vector2(sq.size.x * 1.05, 0.0)
 	pm.popup(Rect2i(Vector2i(pos), Vector2i(260, 0)))
 	return pm
 
@@ -6505,9 +6684,9 @@ func _target_click(cell: Vector2i) -> void:
 		_send_action(a, {"cell": _aim_point(a, cell), "slot": pending.slot, "opts": pending.opts, "targets": []})
 		return
 	if a.target == "object":
-		if not map_view.object_cells.has(cell):
+		if not stage.marks.object_cells.has(cell):
 			Sfx.play("error", 0.0)
-			_flash("Pick a highlighted object." if not map_view.object_cells.is_empty() else "Nothing within reach to %s." % str(a.name).to_lower())
+			_flash("Pick a highlighted object." if not stage.marks.object_cells.is_empty() else "Nothing within reach to %s." % str(a.name).to_lower())
 			return
 		Sfx.play("click", 0.0)
 		_send_action(a, {"cell": cell, "targets": []})
@@ -6553,10 +6732,7 @@ func _flush_paint() -> void:
 func _center_on(cid: String) -> void:
 	var c = Session.vengine.C(cid)
 	if not c.is_empty() and _seen(c):
-		if _cam_tw != null and _cam_tw.is_valid():
-			_cam_tw.kill()
-		_cam_tw = create_tween()
-		_cam_tw.tween_property(cam, "position", (Vector2(c.pos) + Vector2(0.5, 0.5)) * CELL + Vector2(180, 60) / cam.zoom, 0.3)
+		stage.glide_to(Vector2(c.pos) + Vector2(0.5, 0.5), Vector2(180, 60))
 
 func _show_banner(text: String) -> void:
 	banner.text = text
@@ -7928,8 +8104,6 @@ var hint_skip: Button
 var hint_queue: Array = []   # [[id, fill]] waiting their turn (Hints.detect)
 var hint_now := ""           # the hint showing: an id, "intro" (the opening's step), or ""
 var _hint_memo := {}
-var goal_ring: Node2D
-var _goal_tw: Tween
 var _hint_arrows := false    # the first turn: arrows on an attack and on End Turn
 
 ## After every state: the opening's goal ring, new hints, and the card.
@@ -8055,25 +8229,7 @@ func _skip_intro() -> void:
 ## The opening's goal: a pulsing gold ring on the cell its step points at (the road, the villager, the shed door,
 ## the chest).
 func _update_goal_ring() -> void:
-	var p := Opening.goal_cell(Session.vstate)
-	if p.x < 0:
-		if goal_ring != null:
-			goal_ring.visible = false
-		return
-	if goal_ring == null:
-		goal_ring = Node2D.new()
-		goal_ring.name = "GoalRing"
-		goal_ring.draw.connect(func():
-			goal_ring.draw_arc(Vector2.ZERO, CELL * 0.62, 0.0, TAU, 48, Color("#ffd166"), 4.0, true)
-			goal_ring.draw_arc(Vector2.ZERO, CELL * 0.44, 0.0, TAU, 40, Color(1.0, 0.82, 0.4, 0.55), 2.0, true))
-		map_view.add_child(goal_ring)
-		_goal_tw = create_tween().set_loops()
-		_goal_tw.tween_property(goal_ring, "scale", Vector2.ONE * 1.18, 0.6).set_trans(Tween.TRANS_SINE)
-		_goal_tw.parallel().tween_property(goal_ring, "modulate:a", 0.55, 0.6)
-		_goal_tw.tween_property(goal_ring, "scale", Vector2.ONE, 0.6).set_trans(Tween.TRANS_SINE)
-		_goal_tw.parallel().tween_property(goal_ring, "modulate:a", 1.0, 0.6)
-	goal_ring.visible = true
-	goal_ring.position = Vector2(p) * CELL + Vector2(CELL, CELL) * 0.5
+	stage.set_goal(Opening.goal_cell(Session.vstate))
 
 ## A d20 roll as one line by the roller's token ("Longsword: d20 14 + 5 = 19 vs AC 15: Hit"), fading after
 ## 1.5 s. Returns whether it was a natural 20 (a big moment: the caller holds a little longer).
@@ -8085,9 +8241,8 @@ func _roll_toast(e: Dictionary) -> bool:
 		return false
 	var roller: Dictionary = _find(str(e.get("cid", "")))
 	var target: Dictionary = _find(str(e.get("tid", "")))
-	var tk = tokens.get(str(e.get("cid", "")))
 	var mine_target: bool = not target.is_empty() and int(target.get("owner", 0)) == Session.my_peer()
-	if roller.is_empty() or tk == null or (not tk.visible and not mine_target):
+	if roller.is_empty() or not stage.has_creature(str(e.get("cid", ""))) or (not stage.creature_shown(str(e.get("cid", ""))) and not mine_target):
 		return false
 	var big := Hints.nat20(e)
 	var res := str(e.get("result", ""))
@@ -8100,15 +8255,7 @@ func _roll_toast(e: Dictionary) -> bool:
 	l.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	pc.z_index = 60
 	pc.name = "RollToast"
-	fx_root.add_child(pc)
-	pc.reset_size()
-	# Stack over any toast still showing on the same token.
-	var n := 0
-	for other in fx_root.get_children():
-		if other != pc and other.has_meta("toast_cid") and str(other.get_meta("toast_cid")) == str(e.cid):
-			n += 1
-	pc.set_meta("toast_cid", str(e.cid))
-	pc.position = tk.position + Vector2(CELL * 0.5 - pc.size.x * 0.5, -pc.size.y - 6.0 - n * (pc.size.y + 2.0))
+	stage.add_toast(pc, str(e.cid))   # just above the roller, over any toast still showing there
 	pc.modulate.a = 0.0
 	var tw := create_tween()
 	tw.tween_property(pc, "modulate:a", 1.0, 0.1)
@@ -8474,11 +8621,10 @@ func _place_move_ok() -> void:
 	if move_ok_btn == null or not move_ok_btn.visible:
 		return
 	var vp := ui.get_viewport_rect().size
-	var w := (Vector2(touch_armed) + Vector2(0.5, 0.0)) * CELL
-	var sp := (w - cam.position) * cam.zoom + vp * 0.5
-	var p := sp - Vector2(move_ok_btn.size.x * 0.5, move_ok_btn.size.y + 8.0)
+	var sq := stage.square_rect(touch_armed)
+	var p := Vector2(sq.get_center().x, sq.position.y) - Vector2(move_ok_btn.size.x * 0.5, move_ok_btn.size.y + 8.0)
 	if p.y < top_bar.size.y + 4.0:
-		p.y = sp.y + CELL * cam.zoom.y + 8.0   # no room above: under the square instead
+		p.y = sq.end.y + 8.0   # no room above: under the square instead
 	p.x = clampf(p.x, _left_edge(), maxf(_left_edge(), _right_edge() - move_ok_btn.size.x))
 	p.y = clampf(p.y, top_bar.size.y + 4.0, maxf(top_bar.size.y + 4.0, _map_bottom() - move_ok_btn.size.y - 4.0))
 	move_ok_btn.position = p
@@ -8621,8 +8767,8 @@ func _place_enemy_card() -> void:
 		p = Vector2((vp.x - sz.x) * 0.5, bottom - sz.y)
 	else:
 		var o: Dictionary = Session.vengine.C(enemy_card_cid)
-		var w := (Vector2(o.get("pos", Vector2i.ZERO)) + Vector2(1.2, 0.0)) * CELL
-		p = (w - cam.position) * cam.zoom + vp * 0.5
+		var sq := stage.square_rect(o.get("pos", Vector2i.ZERO), enemy_card_cid)
+		p = sq.position + Vector2(sq.size.x * 1.2, 0.0)
 	p.x = clampf(p.x, left, maxf(left, right - sz.x))
 	p.y = clampf(p.y, top, maxf(top, bottom - sz.y))
 	enemy_card.position = p

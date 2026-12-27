@@ -36,23 +36,23 @@ func _ready() -> void:
 		for i in 41:
 			p.append(c.pos + Vector2i(i, 0))
 		starts[id] = c.pos
-		b.tokens[id].position = Vector2(c.pos) * b.CELL
+		b.stage.tokens[id].position = Vector2(c.pos) * b.stage.CELL
 		evs.append({"t": "move", "cid": id, "path": p})
 	var t0 := Time.get_ticks_msec()
 	b._on_state(evs)
 	await get_tree().process_frame
-	check(b.walks.size() == ids.size(), "the whole party walks at once (%d of %d)" % [b.walks.size(), ids.size()])
+	check(b.stage.walks.size() == ids.size(), "the whole party walks at once (%d of %d)" % [b.stage.walks.size(), ids.size()])
 	await get_tree().create_timer(0.4).timeout
 	var a: String = ids[0]
-	var before: float = b.tokens[a].position.x / b.CELL
+	var before: float = b.stage.tokens[a].position.x / b.stage.CELL
 	check(before > float(starts[a].x) + 3.0, "walking quickly (%.1f squares in 0.4 s)" % (before - starts[a].x))
 	# The endless map grows 10 squares to the west in the middle of the walk.
 	b._apply_map_shift(Vector2i(10, 0))
 	var worst := 0.0
 	var frames := 0
-	while not b.walks.is_empty() and frames < 600:
-		for id in b.walks:
-			var x: float = b.tokens[id].position.x / b.CELL
+	while not b.stage.walks.is_empty() and frames < 600:
+		for id in b.stage.walks:
+			var x: float = b.stage.tokens[id].position.x / b.stage.CELL
 			# Never back behind where it was (shifted), never past the shifted end.
 			worst = maxf(worst, maxf((before + 10.0 - 0.01) - x if id == a else 0.0, x - (float(starts[id].x) + 50.0)))
 		await get_tree().process_frame
@@ -67,10 +67,10 @@ func _ready() -> void:
 	for id in ids.slice(0, 2):
 		var c2: Dictionary = Session.vengine.C(id)
 		evs2.append({"t": "move", "cid": id, "path": [c2.pos, c2.pos + Vector2i(1, 0), c2.pos + Vector2i(2, 0)]})
-		b.tokens[id].position = Vector2(c2.pos) * b.CELL
+		b.stage.tokens[id].position = Vector2(c2.pos) * b.stage.CELL
 	b._on_state(evs2)
 	await get_tree().process_frame
-	check(b.walks.size() == 1, "in a fight one creature walks at a time")
+	check(b.stage.walks.size() == 1, "in a fight one creature walks at a time")
 	while b.playing:
 		await get_tree().process_frame
 	print("WALK ANIM DONE errors=%d" % errors)

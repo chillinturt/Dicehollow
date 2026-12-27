@@ -29,8 +29,8 @@ func _ready() -> void:
 	var b = load("res://scenes/battle.tscn").instantiate()
 	add_child(b)
 	b.dm_tabs.current_tab = 2
-	b.cam.position = Vector2(13, 9) * 64 + Vector2(160, 40)
-	b.cam.zoom = Vector2.ONE * 0.7
+	b.stage.cam.position = Vector2(13, 9) * 64 + Vector2(160, 40)
+	b.stage.cam.zoom = Vector2.ONE * 0.7
 	b._update_fog()
 	await _snap("light_dark")
 	eng.add_effect(pc, {"name": "Torch (lit)", "src": pc.id, "light_uid": "t1", "light_ft": 40, "light_bright": 20, "light_id": "torch", "rounds": 600, "tick_cid": pc.id})

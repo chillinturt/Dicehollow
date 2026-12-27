@@ -63,7 +63,7 @@ func _battle(tag: String) -> void:
 		b.hint_card.visible = false
 	var me: Dictionary = eng.C(b.control_cid)
 	b._center_on(me.id)
-	b.cam.position = (Vector2(me.pos) + Vector2(0.5, 0.5)) * b.CELL
+	b.stage.cam.position = (Vector2(me.pos) + Vector2(0.5, 0.5)) * b.stage.CELL
 	await _snap("phone_%s_2_fight" % tag, 0.6)
 	# A tap on open ground: the path and ✓ Move here.
 	var free: Vector2i = me.pos + Vector2i(-2, 0)
